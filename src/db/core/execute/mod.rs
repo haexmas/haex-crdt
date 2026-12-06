@@ -6,7 +6,7 @@
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_FUNCTION_NAME, HLC_TIMESTAMP_COLUMN,
 };
-use crate::crdt::hlc::HlcService;
+use crate::crdt::hlc::{HlcError, HlcService};
 use crate::crdt::transformer::CrdtTransformer;
 use crate::crdt::trigger::is_crdt_trigger;
 use crate::db::core::parsing::parse_single_statement;
@@ -136,7 +136,7 @@ pub(crate) fn transform_write(
 /// inside one transaction goes through this so the transformer's SQL literal
 /// and the `current_hlc()` UDF (used by triggers) return the same value.
 fn tx_scoped_hlc(tx: &Transaction, hlc_service: &HlcService) -> Result<Timestamp, DatabaseError> {
-    let hlc_str: String = tx
+    let hlc_str: Option<String> = tx
         .query_row(&format!("SELECT {HLC_FUNCTION_NAME}()"), [], |row| {
             row.get(0)
         })
@@ -144,6 +144,7 @@ fn tx_scoped_hlc(tx: &Transaction, hlc_service: &HlcService) -> Result<Timestamp
             step: format!("read {HLC_FUNCTION_NAME}()"),
             source,
         })?;
+    let hlc_str = hlc_str.ok_or(HlcError::NotInitialized)?;
 
     let timestamp = Timestamp::from_str(&hlc_str).map_err(|e| DatabaseError::InvalidHlc {
         reason: format!("from {HLC_FUNCTION_NAME}(): {e:?}"),

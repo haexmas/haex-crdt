@@ -2,8 +2,8 @@
 //! already stored must still get its CRDT triggers: on reopen, and through
 //! the public `apply_migrations`. A table definition the CRDT transform
 //! cannot parse fails the migration instead of creating an unsynced table.
-//! A migration runs with foreign keys off and a `foreign_key_check` at the
-//! end.
+//! Deletes a migration makes are logged and stamped like its inserts, and a
+//! migration runs with foreign keys off and a `foreign_key_check` at the end.
 
 use std::sync::{Arc, Mutex};
 
@@ -160,6 +160,30 @@ fn count(db: &Database, sql: &str) -> i64 {
             .map_err(crate::Error::from)
     })
     .unwrap()
+}
+
+#[test]
+fn a_later_migration_that_deletes_synced_rows_logs_stamped_deletes() {
+    let fx = Fixture::with_source(source(&[ITEMS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    db.write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('a', 'x')", &[]))
+        .unwrap();
+    drop(db);
+
+    // The delete trigger runs before the HLC is initialized on open.
+    let db = reopen_with(fx, &[ITEMS, ("0002_purge", "DELETE FROM items;")]).unwrap();
+
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM items"), 0);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM haex_deleted_rows \
+             WHERE haex_hlc_no_sync IS NOT NULL \
+             AND json_extract(haex_column_hlcs_no_sync, '$.row_pks') IS NOT NULL"
+        ),
+        1,
+        "the delete must be logged and stamped so it ships"
+    );
 }
 
 const TAGS: (&str, &str) = (

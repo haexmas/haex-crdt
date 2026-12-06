@@ -4,7 +4,9 @@
 //! data, run before [`HlcService::initialize_in_place`]. Their rows land
 //! with a NULL row-level HLC and a NULL column-HLC map, since the insert
 //! trigger only fires `WHEN` the row HLC is set. The scanner skips a column
-//! with no usable HLC, so a peer could never reconstruct those rows.
+//! with no usable HLC, so a peer could never reconstruct those rows. A row
+//! they delete from a synced table is logged in the delete log with a NULL
+//! HLC (`current_hlc()` is NULL until the HLC exists), the same way.
 //!
 //! This pass gives each such row what the insert trigger would have given
 //! it had the HLC existed: one fresh HLC for the whole pass as the row HLC,
@@ -14,7 +16,7 @@
 
 use rusqlite::{Connection, TransactionBehavior};
 
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::partition_columns;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
@@ -37,8 +39,10 @@ pub(super) fn stamp_unstamped_rows(conn: &mut Connection, hlc: &HlcService) -> R
     let mut pending: Vec<(String, Vec<String>)> = Vec::new();
     for table_name in discover_crdt_tables(&tx)? {
         // `discover_crdt_tables` identifies CRDT tables by their metadata
-        // columns; tables that remain local never have those columns.
-        if table_name == DELETED_ROWS_TABLE || !is_safe_identifier(&table_name) {
+        // columns; tables that remain local never have those columns. The
+        // delete log is one of them: a delete before the HLC existed logs
+        // its entry with a NULL HLC.
+        if !is_safe_identifier(&table_name) {
             continue;
         }
         let schema = get_table_schema(&tx, &table_name).map_err(DatabaseError::from)?;

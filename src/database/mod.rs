@@ -45,7 +45,8 @@
 //! 6. Stamp rows written before the HLC existed — by the bootstrap hook or
 //!    a data-seeding migration — with one fresh HLC and a full column-HLC
 //!    map, and mark their tables dirty, so they sync like any other row.
-//!    Rows that already carry an HLC are left alone.
+//!    The delete-log entries of rows they deleted from a synced table are
+//!    stamped the same way. Rows that already carry an HLC are left alone.
 
 pub mod config;
 pub mod guard;

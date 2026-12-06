@@ -11,7 +11,7 @@ SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Lo
 Provided by this crate:
 
 - Encrypted SQLite storage (SQLCipher).
-- A migration engine with two journals — crate-owned CRDT bookkeeping and consumer-owned schema, per [plan §4.3](../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each migration runs with foreign keys off and a `PRAGMA foreign_key_check` before its commit, so a table rebuild does not cascade into child tables.
+- A migration engine with two journals — crate-owned CRDT bookkeeping and consumer-owned schema, per [plan §4.3](../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each migration runs with foreign keys off and a `PRAGMA foreign_key_check` before its commit, so a table rebuild does not cascade into child tables; rows a migration inserts or deletes in a synced table sync like any other write.
 - HLC service (uhlc-based Hybrid Logical Clocks with SQLite-persisted state).
 - Column-level LWW CRDT infrastructure: schema transformer, trigger installer, scanner, apply pipeline.
 - Cleanup / retention utilities for deleted-row logs.
