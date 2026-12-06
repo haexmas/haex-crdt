@@ -273,7 +273,6 @@ impl CrdtTransformer {
                                     .to_string(),
                             });
                         }
-                        // Hard Delete: Kein Schema-Lookup mehr nötig (kein ON CONFLICT)
                         let insert_transformer = InsertTransformer::new();
                         insert_transformer.transform_insert(insert_stmt, hlc_timestamp)?;
                     }
@@ -282,6 +281,18 @@ impl CrdtTransformer {
             }
             Statement::Update(update) => {
                 if let TableFactor::Table { name, .. } = &update.table.relation {
+                    // A UNIQUE conflict under OR REPLACE deletes the other row
+                    // without firing the delete trigger, like INSERT OR REPLACE.
+                    if self.is_crdt_sync_table(name)
+                        && matches!(update.or, Some(SqliteOnConflict::Replace))
+                    {
+                        return Err(DatabaseError::UnsupportedStatement {
+                            sql: update.to_string(),
+                            reason: "UPDATE OR REPLACE removes a conflicting row without a \
+                                     delete-log entry; DELETE the conflicting row first"
+                                .to_string(),
+                        });
+                    }
                     // An UPDATE confined to `_no_sync` columns changes nothing
                     // that syncs (the update trigger tracks no other column), so
                     // it must not move the row HLC: delete propagation compares
