@@ -1,4 +1,5 @@
-installed: []
+installed:
+- reuse
 settings:
   auto_execute_hooks: true
 hooks:
@@ -33,6 +34,14 @@ hooks:
     optional: true
     prompt: Commit outstanding changes before planning?
     description: Auto-commit before implementation planning
+    condition: null
+  - extension: reuse
+    command: speckit.reuse.plan
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.plan?
+    description: Match the feature against existing code before planning
     condition: null
   before_tasks:
   - extension: git

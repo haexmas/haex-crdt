@@ -24,6 +24,20 @@
         "speckit-git-commit"
       ],
       "installed_at": "2026-09-24T09:52:31.128751+00:00"
+    },
+    "reuse": {
+      "version": "0.1.0",
+      "source": "local",
+      "manifest_hash": "sha256:ff57bca2874825ed7267d700956087491649729a28a16c3af9da22eb2cba2a45",
+      "enabled": true,
+      "priority": 10,
+      "registered_commands": {
+        "claude": [
+          "speckit.reuse.plan"
+        ]
+      },
+      "registered_skills": [],
+      "installed_at": "2026-12-06T21:01:30.523375+00:00"
     }
   }
 }

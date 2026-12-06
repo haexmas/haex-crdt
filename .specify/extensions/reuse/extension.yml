@@ -1,0 +1,24 @@
+schema_version: "1.0"
+
+extension:
+  id: reuse
+  name: "Reuse Before Planning"
+  version: "0.1.0"
+  description: "Makes every plan name the existing code it reuses, extends or adds"
+  author: haexmas
+  repository: https://github.com/haexmas/atoms
+
+requires:
+  speckit_version: ">=1.0.0"
+
+provides:
+  commands:
+    - name: speckit.reuse.plan
+      file: commands/speckit.reuse.plan.md
+      description: "Name the existing code a feature reuses, extends or adds, before planning"
+
+hooks:
+  before_plan:
+    command: speckit.reuse.plan
+    optional: false
+    description: "Match the feature against existing code before planning"

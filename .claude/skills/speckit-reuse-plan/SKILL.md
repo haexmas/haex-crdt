@@ -1,0 +1,1 @@
+../../../.specify/extensions/reuse/.specify-dev/agent-commands/claude/speckit-reuse-plan/SKILL.md
