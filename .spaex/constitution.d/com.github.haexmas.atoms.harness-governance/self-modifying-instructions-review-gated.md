@@ -1,7 +1,7 @@
 ---
 id: self-modifying-instructions-review-gated
 kind: constitution_fragment
-atom_source: atoms.spaex-constitution
+atom_source: atoms.harness-governance
 modality: MUST
 tags: [governance, review-gate]
 ---

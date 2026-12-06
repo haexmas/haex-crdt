@@ -1,7 +1,7 @@
 ---
 id: external-sources-opt-in-per-project
 kind: constitution_fragment
-atom_source: atoms.spaex-constitution
+atom_source: atoms.harness-governance
 modality: MUST_NOT
 tags: [governance, opt-in]
 ---
