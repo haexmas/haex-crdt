@@ -222,6 +222,13 @@ impl CrdtTransformer {
             });
         }
 
+        if replaces_rows_on_conflict(&create_table.to_string()) {
+            return Err(DatabaseError::UnsupportedStatement {
+                sql: create_table.to_string(),
+                reason: REPLACE_CONSTRAINT_REASON.to_string(),
+            });
+        }
+
         self.columns
             .add_to_table_definition(&mut create_table.columns);
         Ok(())
@@ -371,6 +378,28 @@ impl CrdtTransformer {
             .collect::<Vec<_>>()
             .join("; "))
     }
+}
+
+/// Why a synced table may not declare a REPLACE conflict clause.
+pub(crate) const REPLACE_CONSTRAINT_REASON: &str =
+    "a PRIMARY KEY or UNIQUE constraint with ON CONFLICT REPLACE removes the old row \
+     without a delete-log entry; use the default conflict resolution";
+
+/// Whether a table definition lets a PRIMARY KEY or UNIQUE conflict replace
+/// the existing row: SQLite then deletes that row without firing the delete
+/// trigger. `NOT NULL ON CONFLICT REPLACE` only substitutes the column
+/// default and stays allowed. Works on the text, because sqlparser does not
+/// parse table-level conflict clauses that SQLite accepts.
+pub(crate) fn replaces_rows_on_conflict(table_sql: &str) -> bool {
+    let words: Vec<String> = table_sql
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_uppercase)
+        .collect();
+    words.windows(3).enumerate().any(|(i, window)| {
+        window == ["ON", "CONFLICT", "REPLACE"]
+            && !(i >= 2 && words[i - 2] == "NOT" && words[i - 1] == "NULL")
+    })
 }
 
 #[cfg(test)]

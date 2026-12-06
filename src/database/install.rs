@@ -14,10 +14,11 @@
 //! *inside* this transaction. From peers' point of view the whole legacy
 //! dataset materialised "just now, at once".
 
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::hlc::HlcService;
+use crate::crdt::transformer::{replaces_rows_on_conflict, REPLACE_CONSTRAINT_REASON};
 use crate::crdt::trigger::{
     ensure_crdt_columns_and_triggers, get_table_schema, is_safe_identifier, CrdtSetupError,
 };
@@ -66,6 +67,21 @@ pub fn install_crdt(
         .map_err(DatabaseError::from)?;
 
     migrate_legacy_metadata_columns(&tx)?;
+
+    let table_sql: Option<String> = tx
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [table_name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(DatabaseError::from)?;
+    if table_sql.is_some_and(|sql| replaces_rows_on_conflict(&sql)) {
+        return Err(DatabaseError::ValidationError {
+            reason: format!("install_crdt: '{table_name}': {REPLACE_CONSTRAINT_REASON}"),
+        }
+        .into());
+    }
 
     let already_managed = {
         let cols = get_table_schema(&tx, table_name).map_err(DatabaseError::from)?;

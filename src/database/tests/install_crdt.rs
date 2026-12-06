@@ -182,3 +182,23 @@ fn install_crdt_refuses_no_sync_tables_and_leaves_them_untouched() {
         .unwrap();
     assert_eq!(columns, 2, "the refused table must not gain CRDT columns");
 }
+
+#[test]
+fn install_crdt_refuses_a_table_whose_key_conflicts_replace_rows() {
+    let fx = Fixture::with_source(source(&[]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    create_plain(
+        &db,
+        "CREATE TABLE contacts (id TEXT, email TEXT, PRIMARY KEY (id), UNIQUE (email) ON CONFLICT REPLACE);",
+    );
+    let err = db
+        .install_crdt("contacts", InstallCrdtOptions::default())
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::Error::Database(crate::db::error::DatabaseError::ValidationError { .. })
+        ),
+        "got {err:?}"
+    );
+}
