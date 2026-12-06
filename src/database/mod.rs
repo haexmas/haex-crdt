@@ -187,7 +187,7 @@ impl Database {
 
     /// Tells `observer` which tables each committed transaction changed, whatever wrote them: a
     /// [`Self::write`], a remote batch applied by the apply pipeline, or raw SQL through
-    /// [`Self::with_connection`]. Replaces the previous observer.
+    /// `with_connection` (feature `raw-connection`). Replaces the previous observer.
     ///
     /// The observer runs on the writing thread inside SQLite's commit hook, with the connection
     /// still locked: it must return quickly, must not touch this `Database`, and should only

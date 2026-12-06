@@ -181,8 +181,9 @@ pub struct ScanFilters<'a> {
 ///
 /// Primary-key columns and `_no_sync` columns are never emitted; the
 /// crate's three structural metadata columns carry that suffix, so the same
-/// rule covers them. Every other column is emitted. See
-/// [`partition_columns`].
+/// rule covers them. Every other column is emitted. The trigger installer
+/// ([`crate::crdt::trigger::setup_triggers_for_table`]) tracks exactly the
+/// same columns.
 ///
 /// # Filters
 ///
