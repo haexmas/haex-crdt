@@ -9,6 +9,7 @@
 //! covers the `ApplyPolicy` extension points themselves.
 
 mod blob;
+mod corrupt_meta;
 mod delete;
 mod drift;
 mod lww;

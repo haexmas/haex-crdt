@@ -222,13 +222,20 @@ pub(super) fn fetch_existing_hlcs(
         let row_hlc: Option<String> = row.get(1)?;
         Ok((hlcs, row_hlc))
     }) {
-        Ok((hlcs_str, row_hlc)) => Ok(Some((
-            row_hlc.unwrap_or_default(),
-            hlcs_str
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default(),
-        ))),
+        Ok((hlcs_str, row_hlc)) => {
+            // A corrupt map must not read as empty: every remote column would
+            // then win LWW and the write would drop the other columns' HLCs.
+            let hlcs = match hlcs_str.as_deref() {
+                None => serde_json::Map::new(),
+                Some(raw) => serde_json::from_str(raw).map_err(|source| {
+                    DatabaseError::SerializationError {
+                        context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                        source,
+                    }
+                })?,
+            };
+            Ok(Some((row_hlc.unwrap_or_default(), hlcs)))
+        }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(Error::Sqlite(e)),
     }

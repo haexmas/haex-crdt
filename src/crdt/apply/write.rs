@@ -242,11 +242,19 @@ fn merge_sigs_json(
         .map(|v| v as &dyn rusqlite::ToSql)
         .collect();
     let mut stmt = tx.prepare(&sql)?;
-    let existing: String = stmt
-        .query_row(&*param_refs, |r| r.get::<_, String>(0))
-        .unwrap_or_else(|_| "{}".to_string());
-    let mut map: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&existing).unwrap_or_default();
+    // The row exists (the caller only merges for an UPDATE); a NULL map is
+    // empty, but a read error or corrupt map must not wipe the other
+    // columns' signatures.
+    let existing: Option<String> = stmt.query_row(&*param_refs, |r| r.get(0))?;
+    let mut map: serde_json::Map<String, serde_json::Value> = match existing.as_deref() {
+        None => serde_json::Map::new(),
+        Some(raw) => {
+            serde_json::from_str(raw).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_SIGS_COLUMN} of a row in '{table_name}'"),
+                source,
+            })?
+        }
+    };
     for s in staged {
         match &s.signature {
             SignatureWrite::Replace(Some(sig)) => {

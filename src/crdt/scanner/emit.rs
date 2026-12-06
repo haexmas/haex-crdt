@@ -79,19 +79,27 @@ pub(super) fn emit_row_changes(
         }
     }
 
+    // A corrupt map must not read as empty: every column would then fall
+    // back to the row HLC and could overwrite newer values on the peers.
     let column_hlcs: HashMap<String, String> = match row_map.get(COLUMN_HLCS_COLUMN) {
-        Some(JsonValue::String(s)) => serde_json::from_str(s).unwrap_or_default(),
+        Some(JsonValue::String(s)) => {
+            serde_json::from_str(s).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                source,
+            })?
+        }
         _ => HashMap::new(),
     };
-    let column_sigs_map: serde_json::Map<String, JsonValue> = row_map
-        .get(COLUMN_SIGS_COLUMN)
-        .and_then(JsonValue::as_str)
-        .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
-        .and_then(|v| match v {
-            JsonValue::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default();
+    let column_sigs_map: serde_json::Map<String, JsonValue> = match row_map.get(COLUMN_SIGS_COLUMN)
+    {
+        Some(JsonValue::String(raw)) => {
+            serde_json::from_str(raw).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_SIGS_COLUMN} of a row in '{table_name}'"),
+                source,
+            })?
+        }
+        _ => serde_json::Map::new(),
+    };
 
     let row_hlc = match row_map.get(HLC_TIMESTAMP_COLUMN) {
         Some(JsonValue::String(s)) if !s.is_empty() => Some(s.as_str()),
