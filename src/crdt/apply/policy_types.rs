@@ -82,16 +82,16 @@ pub enum SignatureWrite {
 }
 
 /// One column actually written by the core, handed to
-/// [`super::ApplyPolicy::after_row`] / `on_insert_constraint`.
+/// [`super::ApplyPolicy::after_row`] / `on_constraint`.
 pub struct WrittenColumn<'a> {
     pub input_index: usize,
     pub change: &'a ColumnChange,
-    /// The value that was written (or, for `on_insert_constraint`, attempted).
+    /// The value that was written (or, for `on_constraint`, attempted).
     pub value: &'a rusqlite::types::Value,
 }
 
 /// A row's write, after core selection. Passed to `after_row` once the write
-/// has actually succeeded, or to `on_insert_constraint` for the write that
+/// has actually succeeded, or to `on_constraint` for the write that
 /// was attempted and rolled back.
 pub struct RowWrite<'a> {
     pub table_name: &'a str,
@@ -102,12 +102,10 @@ pub struct RowWrite<'a> {
     pub row_hlc: &'a str,
 }
 
-/// A policy's verdict after a NOT NULL / UNIQUE / PRIMARY KEY INSERT
-/// failure.
+/// A policy's verdict after a row's INSERT or UPDATE failed a constraint.
 pub enum ConstraintDecision {
-    /// Drop the row (recorded as `SkipReason::InsertNotNull` /
-    /// `InsertUnique` / `InsertPrimaryKey`) and continue with the rest of
-    /// the batch.
+    /// Drop the row (recorded as [`super::SkipReason::Constraint`]) and
+    /// continue with the rest of the batch.
     SkipRow,
     /// Abort the whole batch, surfacing the original SQL error.
     Abort,

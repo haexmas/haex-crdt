@@ -52,12 +52,11 @@ pub struct ApplyReport {
     /// [`super::RowDecision::Skip`] (whole row, every still-eligible column)
     /// or [`super::ColumnDecision::Skip`] (one column).
     pub skipped_policy: usize,
-    /// INSERT failed a NOT NULL, UNIQUE, or PRIMARY KEY constraint and the
-    /// policy's [`super::ApplyPolicy::on_insert_constraint`] returned
-    /// [`super::ConstraintDecision::SkipRow`]. See [`SkipReason::InsertNotNull`]
-    /// / [`SkipReason::InsertUnique`] / [`SkipReason::InsertPrimaryKey`] in
-    /// `skipped` for which kind.
-    pub skipped_insert_constraint: usize,
+    /// A row's INSERT or UPDATE failed a NOT NULL, UNIQUE, PRIMARY KEY or
+    /// CHECK constraint and the policy's [`super::ApplyPolicy::on_constraint`]
+    /// returned [`super::ConstraintDecision::SkipRow`]. See
+    /// [`SkipReason::Constraint`] in `skipped` for which write and kind.
+    pub skipped_constraint: usize,
     /// A column-accepting decision lost to a *later* change on the same
     /// column within the same call (last-in-HLC-order wins). Distinct from
     /// [`Self::skipped_stale`], which counts a loss against the value already
@@ -87,6 +86,7 @@ pub struct SkippedChange {
 /// Why one `ColumnChange` did not land. See [`ApplyReport`]'s fields for the
 /// aggregate counter each reason folds into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SkipReason {
     /// The table does not exist locally.
     MissingTable,
@@ -112,18 +112,37 @@ pub enum SkipReason {
     ShadowedByDelete,
     /// The [`super::ApplyPolicy`] skipped this row or column.
     Policy,
-    /// INSERT failed a NOT NULL constraint and the policy chose to skip the
-    /// row rather than abort the batch.
-    InsertNotNull,
-    /// INSERT failed a UNIQUE constraint and the policy chose to skip the
-    /// row rather than abort the batch.
-    InsertUnique,
-    /// INSERT failed a PRIMARY KEY constraint — the row's own identity
-    /// already exists — and the policy chose to skip the row rather than
-    /// abort the batch. Distinct from [`Self::InsertUnique`]: a PK collision
-    /// means this exact row already exists, while a UNIQUE collision means a
-    /// different row already claims some other business-unique value.
-    /// SQLite renders both with the same message text ("UNIQUE constraint
-    /// failed: ..."); only the extended error code tells them apart.
-    InsertPrimaryKey,
+    /// The row's INSERT or UPDATE failed a constraint and the policy chose
+    /// to skip the row rather than abort the batch.
+    Constraint(ConstraintViolation),
+}
+
+/// A constraint the row's own INSERT or UPDATE violated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConstraintViolation {
+    /// Which statement failed: an INSERT for a row that did not exist
+    /// locally, an UPDATE for one that did.
+    pub write: RowWriteKind,
+    /// Which kind of constraint it violated.
+    pub kind: ConstraintKind,
+}
+
+/// The statement the engine ran for a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowWriteKind {
+    Insert,
+    Update,
+}
+
+/// A constraint kind the engine recognises in a failed row write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstraintKind {
+    NotNull,
+    Unique,
+    /// Distinct from [`Self::Unique`]: a PK collision means this exact row
+    /// already exists, a UNIQUE collision that a different row claims some
+    /// business-unique value. SQLite renders both with the same message
+    /// text; only the extended error code tells them apart.
+    PrimaryKey,
+    Check,
 }

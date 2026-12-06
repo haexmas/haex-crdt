@@ -1,9 +1,16 @@
-//! `on_insert_constraint`: real NOT NULL / UNIQUE / PRIMARY KEY violations,
+//! `on_constraint`: real NOT NULL / UNIQUE / PRIMARY KEY violations,
 //! split out of `policy.rs` to keep that file inside the repo's file-size
 //! cap.
 
 use super::*;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+
+fn insert_violation(kind: ConstraintKind) -> SkipReason {
+    SkipReason::Constraint(ConstraintViolation {
+        write: RowWriteKind::Insert,
+        kind,
+    })
+}
 
 struct SkipOnConstraintPolicy;
 impl ApplyPolicy for SkipOnConstraintPolicy {
@@ -13,10 +20,11 @@ impl ApplyPolicy for SkipOnConstraintPolicy {
     fn prepare_row(&mut self, _tx: &Transaction<'_>, row: RowInput<'_>) -> Result<RowDecision> {
         accept_all(&row)
     }
-    fn on_insert_constraint(
+    fn on_constraint(
         &mut self,
         _tx: &Transaction<'_>,
         _attempted: RowWrite<'_>,
+        _violation: ConstraintViolation,
         _error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
         Ok(ConstraintDecision::SkipRow)
@@ -42,8 +50,11 @@ fn insert_not_null_violation_skip_row_continues_the_batch_and_does_not_advance_t
     .expect("SkipRow must not fail the batch");
 
     assert_eq!(outcome.report.applied, 0);
-    assert_eq!(outcome.report.skipped_insert_constraint, 1);
-    assert_eq!(outcome.skipped[0].reason, SkipReason::InsertNotNull);
+    assert_eq!(outcome.report.skipped_constraint, 1);
+    assert_eq!(
+        outcome.skipped[0].reason,
+        insert_violation(ConstraintKind::NotNull)
+    );
 
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
@@ -126,13 +137,13 @@ fn insert_unique_violation_skip_row_continues_the_batch() {
     .expect("SkipRow must not fail the batch");
 
     assert_eq!(outcome.report.applied, 1, "only the first row may land");
-    assert_eq!(outcome.report.skipped_insert_constraint, 1);
+    assert_eq!(outcome.report.skipped_constraint, 1);
     let reason = outcome
         .skipped
         .iter()
         .find(|s| s.input_index == 1)
         .map(|s| s.reason);
-    assert_eq!(reason, Some(SkipReason::InsertUnique));
+    assert_eq!(reason, Some(insert_violation(ConstraintKind::Unique)));
 
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
@@ -162,17 +173,18 @@ impl ApplyPolicy for StubRowThenAcceptPolicy {
         }
         accept_all(&row)
     }
-    fn on_insert_constraint(
+    fn on_constraint(
         &mut self,
         tx: &Transaction<'_>,
         attempted: RowWrite<'_>,
+        violation: ConstraintViolation,
         error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
         if self.skip_constraint {
             Ok(ConstraintDecision::SkipRow)
         } else {
             // Exercise the actual trait default without duplicating its verdict.
-            AcceptAllPolicy.on_insert_constraint(tx, attempted, error)
+            AcceptAllPolicy.on_constraint(tx, attempted, violation, error)
         }
     }
 }
@@ -198,13 +210,13 @@ fn insert_primary_key_violation_from_a_policy_created_row_skip_row_continues_the
         &hlc,
         &mut policy,
     )
-    .expect("on_insert_constraint returning SkipRow must not hard-abort the batch");
+    .expect("on_constraint returning SkipRow must not hard-abort the batch");
 
     assert_eq!(
         outcome.report.applied, 1,
         "the row after the conflict must land"
     );
-    assert_eq!(outcome.report.skipped_insert_constraint, 2);
+    assert_eq!(outcome.report.skipped_constraint, 2);
     let mut skipped: Vec<_> = outcome
         .skipped
         .iter()
@@ -214,8 +226,8 @@ fn insert_primary_key_violation_from_a_policy_created_row_skip_row_continues_the
     assert_eq!(
         skipped,
         vec![
-            (0, SkipReason::InsertPrimaryKey),
-            (1, SkipReason::InsertPrimaryKey)
+            (0, insert_violation(ConstraintKind::PrimaryKey)),
+            (1, insert_violation(ConstraintKind::PrimaryKey))
         ]
     );
 
@@ -274,8 +286,8 @@ fn primary_key_and_unique_violations_are_distinguished_by_extended_code_not_mess
     .expect("SkipRow must not fail the batch");
     assert_eq!(
         pk_outcome.skipped[0].reason,
-        SkipReason::InsertPrimaryKey,
-        "a PK collision must classify as InsertPrimaryKey, not InsertUnique"
+        insert_violation(ConstraintKind::PrimaryKey),
+        "a PK collision must classify as PrimaryKey, not Unique"
     );
 
     // UNIQUE: a genuine business-unique column collision on a *different*
@@ -300,7 +312,7 @@ fn primary_key_and_unique_violations_are_distinguished_by_extended_code_not_mess
         .map(|s| s.reason);
     assert_eq!(
         reason,
-        Some(SkipReason::InsertUnique),
-        "a same-value-different-row collision must still classify as InsertUnique"
+        Some(insert_violation(ConstraintKind::Unique)),
+        "a same-value-different-row collision must still classify as Unique"
     );
 }

@@ -51,13 +51,15 @@ use crate::crdt::apply::policy_types::{
     ConstraintDecision, IndexedChange, RowDecision, RowInput, RowWrite, WrittenColumn,
 };
 use crate::crdt::apply::preflight::preflight_batch;
-use crate::crdt::apply::report::{ApplyOutcome, SkipReason, SkippedChange};
+use crate::crdt::apply::report::{
+    ApplyOutcome, ConstraintViolation, RowWriteKind, SkipReason, SkippedChange,
+};
 use crate::crdt::apply::row::{
     classify_eligibility, fetch_existing_hlcs, insert_shadowed, max_hlc, select_staged_columns,
     skip_whole_group, StagedColumn,
 };
 use crate::crdt::apply::write::{
-    classify_insert_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
+    classify_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
 };
 use crate::crdt::cleanup::with_fk_disabled;
 use crate::crdt::columns::{
@@ -414,13 +416,16 @@ fn process_row_group(
             }
         }
         WriteOutcome::SqlFailure(error) => {
-            let constraint_reason = if !row_exists {
-                classify_insert_constraint(&error)
-            } else {
-                None
-            };
-            let Some(reason) = constraint_reason else {
+            let Some(kind) = classify_constraint(&error) else {
                 return Err(Error::Sqlite(error));
+            };
+            let violation = ConstraintViolation {
+                write: if row_exists {
+                    RowWriteKind::Update
+                } else {
+                    RowWriteKind::Insert
+                },
+                kind,
             };
 
             rollback_row_savepoint(tx)?;
@@ -433,13 +438,13 @@ fn process_row_group(
                 columns: &written_columns,
                 row_hlc: &max_hlc_for_row,
             };
-            match policy.on_insert_constraint(tx, attempted, &error)? {
+            match policy.on_constraint(tx, attempted, violation, &error)? {
                 ConstraintDecision::SkipRow => {
-                    outcome.report.skipped_insert_constraint += staged.len();
+                    outcome.report.skipped_constraint += staged.len();
                     for s in &staged {
                         outcome.skipped.push(SkippedChange {
                             input_index: s.input_index,
-                            reason,
+                            reason: SkipReason::Constraint(violation),
                         });
                     }
                 }

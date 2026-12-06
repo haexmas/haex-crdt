@@ -18,10 +18,11 @@
 //!
 //! - a value that does not decode (a malformed `{"$blob_hex":…}` tag) skips
 //!   that column ([`crate::crdt::apply::SkipReason::Policy`]);
-//! - an INSERT that fails a NOT NULL constraint skips the row
-//!   ([`crate::crdt::apply::SkipReason::InsertNotNull`]). This happens when
-//!   a peer edits a row this device deleted: the peer ships only the
-//!   changed columns, so the row cannot be recreated whole.
+//! - a row whose INSERT or UPDATE violates a constraint skips that row
+//!   ([`crate::crdt::apply::SkipReason::Constraint`]): retrying never fixes
+//!   it. A NOT NULL INSERT failure happens when a peer edits a row this
+//!   device deleted and ships only the changed columns; a UNIQUE UPDATE
+//!   failure when two devices claim the same value concurrently.
 
 use rusqlite::Transaction;
 
@@ -30,8 +31,7 @@ use crate::crdt::apply::policy_types::{
     ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
 };
 use crate::crdt::apply::preflight::verify_all_signatures;
-use crate::crdt::apply::report::SkipReason;
-use crate::crdt::apply::write::classify_insert_constraint;
+use crate::crdt::apply::report::ConstraintViolation;
 use crate::db::core::ValueConverter;
 use crate::error::Result;
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -71,15 +71,13 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         Ok(RowDecision::Columns(decisions))
     }
 
-    fn on_insert_constraint(
+    fn on_constraint(
         &mut self,
         _tx: &Transaction<'_>,
         _attempted: RowWrite<'_>,
-        error: &rusqlite::Error,
+        _violation: ConstraintViolation,
+        _error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
-        Ok(match classify_insert_constraint(error) {
-            Some(SkipReason::InsertNotNull) => ConstraintDecision::SkipRow,
-            _ => ConstraintDecision::Abort,
-        })
+        Ok(ConstraintDecision::SkipRow)
     }
 }
