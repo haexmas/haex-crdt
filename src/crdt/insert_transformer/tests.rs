@@ -198,6 +198,25 @@ fn on_conflict_do_update_rejects_caller_supplied_haex_hlc() {
 }
 
 #[test]
+fn on_conflict_do_update_rejects_metadata_columns_in_any_case() {
+    for target in [
+        COLUMN_SIGS_COLUMN.to_ascii_uppercase(),
+        format!("\"{}\"", COLUMN_SIGS_COLUMN.to_ascii_uppercase()),
+        HLC_TIMESTAMP_COLUMN.to_ascii_uppercase(),
+    ] {
+        let sql = format!(
+            "INSERT INTO t (id, name) VALUES ('x', 'a') \
+             ON CONFLICT (id) DO UPDATE SET name = excluded.name, {target} = 'forged'"
+        );
+        let err = transform_err(&sql);
+        assert!(
+            matches!(err, DatabaseError::UnsupportedStatement { .. }),
+            "`{target}` must be rejected; got: {err:?}"
+        );
+    }
+}
+
+#[test]
 fn on_conflict_do_update_rejects_caller_supplied_column_hlcs() {
     // The transformer owns column_hlcs too — a caller must not set it
     // in the DO UPDATE SET assignments.
