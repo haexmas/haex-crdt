@@ -269,7 +269,7 @@ fn read_max_prunable_hlc(
                          WHERE {HLC_TIMESTAMP_COLUMN} IS NOT NULL \
                          ORDER BY {} \
                          LIMIT 1",
-                        hlc_order::sql_time_order_desc(HLC_TIMESTAMP_COLUMN)
+                        hlc_order::sql_order_desc(HLC_TIMESTAMP_COLUMN)
                     ),
                     [],
                     |row| row.get(0),
@@ -290,7 +290,7 @@ fn read_max_prunable_hlc(
                          ORDER BY {} \
                          LIMIT 1",
                         hlc_order::sql_time_lt(HLC_TIMESTAMP_COLUMN, "?1"),
-                        hlc_order::sql_time_order_desc(HLC_TIMESTAMP_COLUMN)
+                        hlc_order::sql_order_desc(HLC_TIMESTAMP_COLUMN)
                     ),
                     [hlc_order::u64_time_key(cutoff)],
                     |row| row.get(0),

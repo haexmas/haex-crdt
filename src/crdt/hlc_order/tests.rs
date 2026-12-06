@@ -76,24 +76,39 @@ fn sql_time_order_matches_rust_for_every_pair() {
     }
 }
 
-#[test]
-fn sql_order_desc_puts_the_widest_time_first() {
+fn sql_first(values: &[&str]) -> String {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("CREATE TABLE t (h TEXT)").unwrap();
-    for h in ["5/1", T19, T_OVER_U64, T20, "100/1"] {
+    for h in values {
         conn.execute("INSERT INTO t VALUES (?1)", [h]).unwrap();
     }
-    let first: String = conn
-        .query_row(
-            &format!(
-                "SELECT h FROM t ORDER BY {} LIMIT 1",
-                sql_time_order_desc("h")
-            ),
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(first, T_OVER_U64);
+    conn.query_row(
+        &format!("SELECT h FROM t ORDER BY {} LIMIT 1", sql_order_desc("h")),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn sql_order_desc_puts_the_widest_time_first() {
+    assert_eq!(
+        sql_first(&["5/1", T19, T_OVER_U64, T20, "100/1"]),
+        T_OVER_U64
+    );
+}
+
+#[test]
+fn sql_order_desc_breaks_a_time_tie_by_node_like_compare() {
+    // Inserted in both orders so the result cannot come from row order.
+    for values in [
+        ["5/9", "5/0A", "5/ff", "5/zz"],
+        ["5/zz", "5/ff", "5/0A", "5/9"],
+    ] {
+        let first = sql_first(&values);
+        assert_eq!(first, "5/ff");
+        assert!(values.iter().all(|v| compare(&first, v) != Ordering::Less));
+    }
 }
 
 #[test]

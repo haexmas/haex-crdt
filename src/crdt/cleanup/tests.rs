@@ -117,6 +117,17 @@ fn retention_all_reports_max_pruned_hlc() {
 }
 
 #[test]
+fn max_pruned_hlc_breaks_a_time_tie_by_node_id() {
+    // An anchor set to the smaller node would sit below a pruned entry.
+    let mut conn = setup_cleanup_db();
+    insert_delete_log_row(&conn, "low", "10/1");
+    insert_delete_log_row(&conn, "high", "10/ff");
+
+    let result = cleanup_deleted_rows(&mut conn, RetentionPolicy::All, |_, _| Ok(())).unwrap();
+    assert_eq!(result.max_pruned_hlc.as_deref(), Some("10/ff"));
+}
+
+#[test]
 fn retention_all_keeps_rows_without_an_anchorable_hlc() {
     let mut conn = setup_cleanup_db();
     insert_delete_log_row(&conn, "anchorable", &hlc_at(5));
