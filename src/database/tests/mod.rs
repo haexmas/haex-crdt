@@ -34,6 +34,7 @@ use crate::migration::{MigrationName, StaticMigrationSource};
 use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
 
 mod clock;
+mod crate_objects;
 mod delegates;
 mod guarded;
 mod guarded_schema;

@@ -8,6 +8,7 @@ use crate::crdt::columns::{
 };
 use crate::crdt::hlc::HlcService;
 use crate::crdt::transformer::CrdtTransformer;
+use crate::crdt::trigger::is_crdt_trigger;
 use crate::db::core::parsing::parse_single_statement;
 use crate::db::core::prefix::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
@@ -57,6 +58,17 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
                 sql: sql.to_string(),
             });
         }
+    }
+    let trigger = match &statement {
+        Statement::CreateTrigger(create) => object_name_last(&create.name),
+        Statement::DropTrigger(drop) => object_name_last(&drop.trigger_name),
+        _ => None,
+    };
+    if trigger.is_some_and(|name| is_crdt_trigger(&name)) {
+        return Err(DatabaseError::UnsupportedStatement {
+            reason: "the CRDT triggers are managed by the crate".to_string(),
+            sql: sql.to_string(),
+        });
     }
     if let Some(column) = explicitly_written_columns(&statement)
         .into_iter()

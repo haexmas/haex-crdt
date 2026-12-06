@@ -26,6 +26,15 @@ use rusqlite::{Connection, Result as RusqliteResult, Row, Transaction};
 use serde::Serialize;
 use thiserror::Error;
 
+/// Prefix of every trigger the crate installs.
+const CRDT_TRIGGER_PREFIX: &str = "z_dirty_";
+
+/// Whether `name` is one of the triggers the crate installs.
+pub(crate) fn is_crdt_trigger(name: &str) -> bool {
+    name.get(..CRDT_TRIGGER_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CRDT_TRIGGER_PREFIX))
+}
+
 const INSERT_TRIGGER_TPL: &str = "z_dirty_{TABLE_NAME}_insert";
 const UPDATE_TRIGGER_TPL: &str = "z_dirty_{TABLE_NAME}_update";
 const DELETE_TRIGGER_TPL: &str = "z_dirty_{TABLE_NAME}_delete";
