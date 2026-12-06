@@ -1,5 +1,3 @@
-// src-tauri/src/crdt/transformer.rs
-
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::insert_transformer::InsertTransformer;
 use crate::crdt::metadata::create_hlc_assignment;

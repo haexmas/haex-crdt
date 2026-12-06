@@ -69,9 +69,8 @@ impl ZeroizeOnDrop for SqlCipherKey {}
 #[derive(Clone)]
 pub struct DatabaseConfig {
     /// Absolute filesystem path to the SQLCipher database. `":memory:"` is
-    /// accepted for tests and produces an ephemeral connection with the
-    /// encryption pragma still applied (no-op on the wire, still exercises
-    /// the pragma path).
+    /// not supported: `open` requires WAL journaling, which an in-memory
+    /// database cannot provide.
     pub path: PathBuf,
     /// Encryption key — see [`SqlCipherKey`].
     pub key: SqlCipherKey,

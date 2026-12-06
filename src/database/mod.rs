@@ -93,7 +93,6 @@ struct DatabaseInner {
     context: ConnectionContext,
     hlc: HlcService,
     signature_provider: Arc<dyn SignatureProvider>,
-    #[allow(dead_code)] // kept for future re-check / diagnostics
     migration_source: Arc<dyn MigrationSource>,
     device_uuid: Uuid,
     max_transaction_bytes: usize,
