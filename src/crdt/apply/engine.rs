@@ -10,16 +10,21 @@
 //!     IMMEDIATE tx {
 //!         disable triggers
 //!         policy.begin(tx, &changes)
-//!         for the delete-log groups, then the remaining groups
-//!         (each phase loads the delete-shadow map first), HLC-ordered:
+//!         row groups, HLC-ordered, in three phases, each with a freshly
+//!         loaded delete-shadow map:
+//!             1. delete-log groups
+//!             2. groups updating a row this batch deletes
+//!             (then: propagate inbound delete-log entries into the
+//!              target tables, seeing phase 2's row HLCs)
+//!             3. every other group
+//!         per row group:
 //!             core structural checks + eligibility classification
 //!             policy.prepare_row(tx, row) -> RowDecision
 //!             LWW-filter + same-batch-supersede the accepted columns
 //!             delete-shadow check (insert path)
 //!             INSERT (savepoint) or UPDATE (savepoint)
+//!             on a constraint violation: policy.on_constraint -> skip or abort
 //!             policy.after_row(tx, written) on a successful write
-//!         (after the delete-log groups: propagate inbound delete-log
-//!          entries into target tables)
 //!         policy.before_commit(tx, &changes, &outcome)
 //!         persist max_accepted_hlc (so a restart cannot reissue it)
 //!         enable triggers

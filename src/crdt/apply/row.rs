@@ -163,7 +163,13 @@ pub(super) fn skip_whole_group(
     group: &[(usize, ColumnChange)],
     reason: SkipReason,
 ) {
-    outcome.report.skipped_unknown_table += group.len();
+    let counter = match reason {
+        SkipReason::MissingTable => &mut outcome.report.skipped_unknown_table,
+        SkipReason::MissingCrdtMetadata => &mut outcome.report.skipped_missing_crdt_metadata,
+        SkipReason::InvalidRowIdentity => &mut outcome.report.skipped_invalid_row_identity,
+        _ => unreachable!("only the three structural reasons skip a whole row group"),
+    };
+    *counter += group.len();
     for (input_index, _) in group {
         outcome.skipped.push(SkippedChange {
             input_index: *input_index,

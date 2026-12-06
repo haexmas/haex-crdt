@@ -29,6 +29,12 @@ pub struct ApplyReport {
     /// during a rolling upgrade where a newer peer writes into a table this
     /// consumer hasn't installed yet).
     pub skipped_unknown_table: usize,
+    /// Column referred to a local table that does not carry the CRDT
+    /// metadata columns, so it is not synced here.
+    pub skipped_missing_crdt_metadata: usize,
+    /// Column belonged to a row whose `row_pks` names no single local row;
+    /// see [`SkipReason::InvalidRowIdentity`].
+    pub skipped_invalid_row_identity: usize,
     /// Column not present in the local table's schema (rolling upgrade where
     /// a newer peer's schema has extra columns). Checked before the two
     /// counters below, so a `_no_sync` or reserved name that is absent
@@ -57,8 +63,8 @@ pub struct ApplyReport {
     /// returned [`super::ConstraintDecision::SkipRow`]. See
     /// [`SkipReason::Constraint`] in `skipped` for which write and kind.
     pub skipped_constraint: usize,
-    /// A column-accepting decision lost to a *later* change on the same
-    /// column within the same call (last-in-HLC-order wins). Distinct from
+    /// A column-accepting decision lost to a change with a newer HLC on the
+    /// same column within the same call. Distinct from
     /// [`Self::skipped_stale`], which counts a loss against the value already
     /// persisted from a previous call.
     pub skipped_superseded_in_batch: usize,
