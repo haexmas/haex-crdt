@@ -160,6 +160,26 @@ fn compare_with_wide_node_ids_orders_numerically() {
 }
 
 #[test]
+fn a_stored_timestamp_beyond_the_tolerance_names_the_clock_not_a_parse_failure() {
+    let mut conn = Connection::open_in_memory().expect("open");
+    fresh_configs_table(&conn);
+    let svc = HlcService::new_with_uuid(Uuid::from_bytes([7u8; 16]));
+    let ahead = hlc_ahead_of_now(&svc, MAX_REMOTE_HLC_DRIFT + MARGIN);
+    {
+        let tx = conn.transaction().expect("tx");
+        HlcService::persist_remote_timestamp(&tx, &ahead).expect("persist");
+        tx.commit().expect("commit");
+    }
+
+    let result = HlcService::try_initialize(&conn, Uuid::from_bytes([7u8; 16]));
+    assert!(
+        matches!(&result, Err(HlcError::PersistedTimestampAhead { persisted, .. }) if *persisted == ahead),
+        "got: {:?}",
+        result.err()
+    );
+}
+
+#[test]
 fn advance_past_remote_rejects_malformed_string() {
     let svc = HlcService::new_with_uuid(Uuid::from_bytes([1u8; 16]));
     let result = svc.advance_past_remote("not-a-timestamp");
