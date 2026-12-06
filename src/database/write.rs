@@ -150,19 +150,25 @@ impl CrdtTransaction<'_> {
     ) -> Result<T> {
         self.ensure_open()?;
         let prepared = self.prepare(sql, params)?;
-        let Some(guard) = self.guard else {
-            let result = exec(&self.tx, &prepared.sql);
-            return self.finish(&prepared.sql, result, false);
-        };
         if let Some(change) = &prepared.schema {
             schema::begin(&self.tx, change)?;
         }
-        let outcome = run_guarded(&self.tx, guard, GuardScope::Write, || {
-            exec(&self.tx, &prepared.sql)
-        });
-        let result = outcome
-            .map_err(|source| DatabaseError::from(source).into())
-            .and_then(|(result, interrupted)| self.finish(&prepared.sql, result, interrupted));
+        let result = match self.guard {
+            None => {
+                let result = exec(&self.tx, &prepared.sql);
+                self.finish(&prepared.sql, result, false)
+            }
+            Some(guard) => {
+                let outcome = run_guarded(&self.tx, guard, GuardScope::Write, || {
+                    exec(&self.tx, &prepared.sql)
+                });
+                outcome
+                    .map_err(|source| DatabaseError::from(source).into())
+                    .and_then(|(result, interrupted)| {
+                        self.finish(&prepared.sql, result, interrupted)
+                    })
+            }
+        };
         let Some(change) = &prepared.schema else {
             return result;
         };
@@ -176,8 +182,7 @@ impl CrdtTransaction<'_> {
 
     /// Parses `sql`, rejects writes to CRDT meta columns, and for a write
     /// charges its parameters against the size limit and stamps the HLC.
-    /// Returns the SQL to run and, in a guarded write, the schema change it
-    /// makes.
+    /// Returns the SQL to run and the schema change it makes.
     fn prepare(&mut self, sql: &str, params: &[&dyn ToSql]) -> Result<PreparedStatement> {
         let mut statement = parse_crdt_write(sql)?;
         if matches!(statement, Statement::Query(_)) {
@@ -188,11 +193,7 @@ impl CrdtTransaction<'_> {
         }
         reject_primary_key_update(&self.tx, &statement)?;
         self.charge(params)?;
-        if self.guard.is_none() {
-            let (_hlc, sql, _) = transform_write(&self.tx, self.hlc, &mut statement)?;
-            return Ok(PreparedStatement { sql, schema: None });
-        }
-        schema::check_rename(&statement)?;
+        schema::check_alter(&statement)?;
         if self.options.local && !schema::transforms_in_local_mode(&self.tx, &statement)? {
             return Ok(PreparedStatement {
                 sql: strip_main_schema_prefix(&statement.to_string()),

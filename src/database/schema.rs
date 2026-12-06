@@ -1,7 +1,7 @@
-//! Schema changes inside a guarded write.
+//! Schema changes inside a write.
 //!
 //! A `CREATE TABLE` or `ALTER TABLE` run through
-//! [`super::CrdtTransaction::execute`] in a guarded write keeps the CRDT
+//! [`super::CrdtTransaction::execute`], guarded or not, keeps the CRDT
 //! triggers in step with the schema, in the same transaction:
 //!
 //! - `CREATE TABLE` of a synced table gets the CRDT columns (from the
@@ -13,7 +13,8 @@
 //!   tracked. `RENAME TO` drops the triggers of the old name and creates
 //!   them under the new one. Renaming across the `_no_sync` boundary is
 //!   refused: the table would keep or lose its CRDT columns but change how
-//!   it is synced.
+//!   it is synced. Adding, dropping or renaming a CRDT metadata column is
+//!   refused too.
 //! - The statement and these steps share a savepoint: if any of them fails,
 //!   the schema and the triggers are as they were before the statement.
 //!
@@ -36,6 +37,7 @@ use sqlparser::ast::{
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::trigger::{drop_triggers_for_table, setup_triggers_for_table};
+use crate::db::core::execute::is_crdt_meta_column;
 use crate::db::error::DatabaseError;
 use crate::db::init::CONFIG_KEY_TRIGGERS_ENABLED;
 use crate::error::Result;
@@ -75,11 +77,31 @@ impl SchemaChange {
     }
 }
 
-/// Refuses `ALTER TABLE … RENAME TO` across the `_no_sync` boundary.
-pub(crate) fn check_rename(statement: &Statement) -> Result<()> {
+/// Refuses an `ALTER TABLE` that adds, drops or renames a CRDT metadata
+/// column — the table would silently leave sync or be discovered as a CRDT
+/// table — and `RENAME TO` across the `_no_sync` boundary.
+pub(crate) fn check_alter(statement: &Statement) -> Result<()> {
     let Statement::AlterTable(alter) = statement else {
         return Ok(());
     };
+    let meta_column = alter.operations.iter().find_map(|operation| {
+        let names: Vec<&Ident> = match operation {
+            AlterTableOperation::AddColumn { column_def, .. } => vec![&column_def.name],
+            AlterTableOperation::DropColumn { column_names, .. } => column_names.iter().collect(),
+            AlterTableOperation::RenameColumn {
+                old_column_name,
+                new_column_name,
+            } => vec![old_column_name, new_column_name],
+            _ => Vec::new(),
+        };
+        names
+            .into_iter()
+            .map(|name| name.value.to_ascii_lowercase())
+            .find(|name| is_crdt_meta_column(name))
+    });
+    if let Some(column) = meta_column {
+        return Err(DatabaseError::CrdtMetaColumnWriteForbidden { column }.into());
+    }
     let (Some(old), Some(new)) = (last_ident(&alter.name), renamed_to(&alter.operations)) else {
         return Ok(());
     };

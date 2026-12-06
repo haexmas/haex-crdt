@@ -148,7 +148,7 @@ fn object_name_last(obj: &ObjectName) -> Option<String> {
 }
 
 /// Whether a column is maintained exclusively by the CRDT write path.
-fn is_crdt_meta_column(col: &str) -> bool {
+pub(crate) fn is_crdt_meta_column(col: &str) -> bool {
     col == HLC_TIMESTAMP_COLUMN || col == COLUMN_HLCS_COLUMN || col == COLUMN_SIGS_COLUMN
 }
 

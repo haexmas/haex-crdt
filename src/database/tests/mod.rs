@@ -47,6 +47,7 @@ mod pk_update;
 mod stamp;
 mod tx_control;
 mod write;
+mod write_schema;
 
 pub(super) fn source(entries: &[(&str, &str)]) -> Arc<StaticMigrationSource> {
     let mut m = BTreeMap::new();
