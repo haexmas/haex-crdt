@@ -90,16 +90,17 @@ pub(super) fn emit_row_changes(
         }
         _ => HashMap::new(),
     };
-    let column_sigs_map: serde_json::Map<String, JsonValue> = match row_map.get(COLUMN_SIGS_COLUMN)
-    {
-        Some(JsonValue::String(raw)) => {
-            serde_json::from_str(raw).map_err(|source| DatabaseError::SerializationError {
-                context: format!("{COLUMN_SIGS_COLUMN} of a row in '{table_name}'"),
-                source,
-            })?
-        }
-        _ => serde_json::Map::new(),
-    };
+    // An apply policy may own the signature column with its own encoding
+    // (`SignatureWrite::Keep`), so anything but a JSON object ships no sig.
+    let column_sigs_map: serde_json::Map<String, JsonValue> = row_map
+        .get(COLUMN_SIGS_COLUMN)
+        .and_then(JsonValue::as_str)
+        .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
+        .and_then(|v| match v {
+            JsonValue::Object(m) => Some(m),
+            _ => None,
+        })
+        .unwrap_or_default();
 
     let row_hlc = match row_map.get(HLC_TIMESTAMP_COLUMN) {
         Some(JsonValue::String(s)) if !s.is_empty() => Some(s.as_str()),
