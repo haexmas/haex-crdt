@@ -49,6 +49,7 @@
 pub mod config;
 pub mod guard;
 mod install;
+mod read;
 pub mod schema;
 mod stamp;
 mod write;
@@ -57,7 +58,8 @@ pub use config::{
     DatabaseConfig, InstallCrdtOptions, SqlCipherKey, DEFAULT_TRIGGER_VERSION, MAX_VALUE_BYTES,
 };
 pub use guard::{GuardedWriteOptions, QueryRows, SqlAuthorizer, SqlGuard, SqlProgress};
-pub use write::{serialized_parameter_bytes, CrdtTransaction, ReadOnlyConnection};
+pub use read::ReadOnlyConnection;
+pub use write::{serialized_parameter_bytes, CrdtTransaction};
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};

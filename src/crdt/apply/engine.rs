@@ -40,6 +40,7 @@ use serde_json::Value as JsonValue;
 use uhlc::Timestamp;
 
 use crate::crdt::apply::delete_propagation::{
+    canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
     load_delete_shadow_map, propagate_deleted_rows_to_target_tables, DeleteShadowMap,
 };
 use crate::crdt::apply::grouping::{
@@ -194,37 +195,6 @@ pub fn apply_remote_changes(
     Ok(outcome)
 }
 
-fn collect_inbound_delete_targets(
-    tx: &Transaction<'_>,
-    delete_ids: &HashSet<String>,
-) -> Result<HashSet<(String, String)>> {
-    let mut targets = HashSet::new();
-    for id in delete_ids {
-        let target = tx.query_row(
-            &format!("SELECT table_name, row_pks FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1"),
-            [id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        );
-        let (table_name, row_pks) = match target {
-            Ok(target) => target,
-            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
-            Err(error) => return Err(Error::Sqlite(error)),
-        };
-        if let Some(key) = canonical_row_key(&table_name, &row_pks) {
-            targets.insert(key);
-        }
-    }
-    Ok(targets)
-}
-
-fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
-    let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
-    Some((
-        table_name.to_string(),
-        serde_json::to_string(&row_pks).ok()?,
-    ))
-}
-
 /// Sets the `triggers_enabled` gate every CRDT trigger consults to `value`
 /// (`'0'` or `'1'`).
 pub(crate) fn toggle_triggers(tx: &Transaction<'_>, value: &str) -> Result<()> {
@@ -237,40 +207,6 @@ pub(crate) fn toggle_triggers(tx: &Transaction<'_>, value: &str) -> Result<()> {
         [value],
     )?;
     Ok(())
-}
-
-/// Delete-log rows arrive as ordinary column changes into
-/// [`DELETED_ROWS_TABLE`]; collect their `id`s after admission and writing.
-/// Admitted replays that lost LWW still propagate the stored tombstone, but
-/// changes rejected by the policy or core must not cause a target DELETE.
-fn collect_inbound_delete_log_ids(
-    changes: &[ColumnChange],
-    outcome: &ApplyOutcome,
-) -> HashSet<String> {
-    let rejected: HashSet<usize> = outcome
-        .skipped
-        .iter()
-        .filter(|skipped| {
-            !matches!(
-                skipped.reason,
-                SkipReason::Stale | SkipReason::SupersededInBatch
-            )
-        })
-        .map(|skipped| skipped.input_index)
-        .collect();
-    let mut ids: HashSet<String> = HashSet::new();
-    for (input_index, change) in changes.iter().enumerate() {
-        if change.table_name != DELETED_ROWS_TABLE || rejected.contains(&input_index) {
-            continue;
-        }
-        if let Ok(map) = serde_json::from_str::<serde_json::Map<String, JsonValue>>(&change.row_pks)
-        {
-            if let Some(JsonValue::String(id)) = map.get("id") {
-                ids.insert(id.clone());
-            }
-        }
-    }
-    ids
 }
 
 #[allow(clippy::too_many_arguments)]
