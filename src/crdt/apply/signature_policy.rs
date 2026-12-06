@@ -11,12 +11,27 @@
 //! passed — and proposes [`SignatureWrite::Replace`] with the change's raw
 //! `sig`, reproducing today's flat `[column]` replace-or-remove map via the
 //! core's generic write.
+//!
+//! Two inputs a peer can produce legitimately would otherwise abort every
+//! retry of the batch and wedge sync, so the row or column is skipped and
+//! recorded in [`crate::crdt::apply::ApplyOutcome::skipped`] instead:
+//!
+//! - a value that does not decode (a malformed `{"$blob_hex":…}` tag) skips
+//!   that column ([`crate::crdt::apply::SkipReason::Policy`]);
+//! - an INSERT that fails a NOT NULL constraint skips the row
+//!   ([`crate::crdt::apply::SkipReason::InsertNotNull`]). This happens when
+//!   a peer edits a row this device deleted: the peer ships only the
+//!   changed columns, so the row cannot be recreated whole.
 
 use rusqlite::Transaction;
 
 use crate::crdt::apply::policy::ApplyPolicy;
-use crate::crdt::apply::policy_types::{ColumnDecision, RowDecision, RowInput, SignatureWrite};
+use crate::crdt::apply::policy_types::{
+    ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
+};
 use crate::crdt::apply::preflight::verify_all_signatures;
+use crate::crdt::apply::report::SkipReason;
+use crate::crdt::apply::write::classify_insert_constraint;
 use crate::db::core::ValueConverter;
 use crate::error::Result;
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -44,12 +59,27 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         let mut decisions = Vec::with_capacity(row.eligible_indices.len());
         for &idx in row.eligible_indices {
             let change = row.changes[idx].change;
-            let value = ValueConverter::json_to_rusqlite_value(&change.value)?;
+            let Ok(value) = ValueConverter::json_to_rusqlite_value(&change.value) else {
+                decisions.push(ColumnDecision::Skip);
+                continue;
+            };
             decisions.push(ColumnDecision::Accept {
                 value,
                 signature: SignatureWrite::Replace(change.sig.clone()),
             });
         }
         Ok(RowDecision::Columns(decisions))
+    }
+
+    fn on_insert_constraint(
+        &mut self,
+        _tx: &Transaction<'_>,
+        _attempted: RowWrite<'_>,
+        error: &rusqlite::Error,
+    ) -> Result<ConstraintDecision> {
+        Ok(match classify_insert_constraint(error) {
+            Some(SkipReason::InsertNotNull) => ConstraintDecision::SkipRow,
+            _ => ConstraintDecision::Abort,
+        })
     }
 }
