@@ -221,6 +221,19 @@ fn the_input_boundary_runs_before_the_consumer_hook() {
 }
 
 #[test]
+fn preflight_rejects_an_hlc_part_that_is_not_plain_digits() {
+    // uhlc's integer parsers accept the sign; the comparator does not.
+    for hlc in ["+5/abcdef", "5/+abcdef"] {
+        assert!(Timestamp::from_str(hlc).is_ok(), "uhlc accepts {hlc}");
+        let mut batch = vec![change_with_sig(0, None)];
+        batch[0].hlc_timestamp = hlc.to_string();
+        let mut policy = SignatureApplyPolicy::new(&NoopSignatureProvider);
+        let err = preflight_batch(&batch, &mut policy).unwrap_err();
+        assert!(matches!(err, Error::Hlc(_)), "`{hlc}`: got {err:?}");
+    }
+}
+
+#[test]
 fn preflight_accepts_a_clean_batch_and_reaches_the_consumer_hook() {
     let batch = vec![change_with_sig(0, None), change_with_sig(1, None)];
     let provider = RecordingProvider::default();

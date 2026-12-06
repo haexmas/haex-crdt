@@ -8,9 +8,9 @@
 //! 1. **Identifier safety** — every change's `table_name` and `column_name`
 //!    must be a safe SQL identifier, so everything downstream may build SQL
 //!    without re-checking.
-//! 2. **HLC validity and clock drift** — a complete HLC must parse, and no
-//!    change may carry an HLC further than [`MAX_REMOTE_HLC_DRIFT`] beyond
-//!    local now.
+//! 2. **HLC validity and clock drift** — a complete HLC must parse and be
+//!    plain digits on both sides of the `/`, and no change may carry an HLC
+//!    further than [`MAX_REMOTE_HLC_DRIFT`] beyond local now.
 //! 3. **[`crate::crdt::apply::ApplyPolicy::preflight`]** — the policy's own
 //!    whole-batch check, with no transaction open yet.
 //!    [`crate::crdt::apply::SignatureApplyPolicy`] reproduces today's
@@ -96,14 +96,27 @@ fn check_identifiers_and_drift(changes: &[ColumnChange]) -> Result<()> {
         // write loop. The numeric comparator intentionally has a forgiving
         // fallback for malformed strings, but that fallback can rank a
         // malformed full timestamp as newest while `advance_past_remote`
-        // rejects it after the transaction commits.
-        if change.hlc_timestamp.contains('/') {
-            Timestamp::from_str(&change.hlc_timestamp).map_err(|error| {
-                Error::Hlc(format!(
-                    "Invalid remote HLC timestamp '{}': {error:?}",
+        // rejects it after the transaction commits. Both parts must also be
+        // plain ASCII digits: uhlc's integer parsers accept a leading `+`,
+        // which the comparator reads as malformed (zero), so one string
+        // would mean two different instants.
+        if let Some((time, node)) = change.hlc_timestamp.split_once('/') {
+            let plain = |part: &str, digit: fn(&u8) -> bool| {
+                !part.is_empty() && part.bytes().all(|b| digit(&b))
+            };
+            let error = if !plain(time, u8::is_ascii_digit) || !plain(node, u8::is_ascii_hexdigit) {
+                Some("a part is not plain digits".to_string())
+            } else {
+                Timestamp::from_str(&change.hlc_timestamp)
+                    .err()
+                    .map(|error| format!("{error:?}"))
+            };
+            if let Some(error) = error {
+                return Err(Error::Hlc(format!(
+                    "Invalid remote HLC timestamp '{}': {error}",
                     change.hlc_timestamp
-                ))
-            })?;
+                )));
+            }
         }
 
         // Clock-drift gate. Beyond the tolerance an HLC is not a reading of
