@@ -21,6 +21,7 @@ use super::guard::{
 use super::read::query_rows;
 use super::schema::{self, SchemaChange};
 use super::Database;
+use crate::crdt::cleanup::foreign_key_check;
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::HlcService;
 use crate::db::core::execute::{assigned_columns, parse_crdt_write, transform_write};
@@ -309,7 +310,7 @@ impl Database {
         let value = f(&mut crdt_tx)?;
         crdt_tx.ensure_open()?;
         if options.schema_mode {
-            schema::foreign_key_check(&crdt_tx.tx)?;
+            foreign_key_check(&crdt_tx.tx)?;
         }
         crdt_tx.tx.commit().map_err(DatabaseError::from)?;
         Ok(value)

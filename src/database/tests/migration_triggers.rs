@@ -2,6 +2,8 @@
 //! already stored must still get its CRDT triggers: on reopen, and through
 //! the public `apply_migrations`. A table definition the CRDT transform
 //! cannot parse fails the migration instead of creating an unsynced table.
+//! A migration runs with foreign keys off and a `foreign_key_check` at the
+//! end.
 
 use std::sync::{Arc, Mutex};
 
@@ -136,6 +138,103 @@ fn create_table_the_transform_cannot_parse_fails_the_migration() {
         matches!(
             err,
             crate::Error::Database(crate::db::error::DatabaseError::ParseError { .. })
+        ),
+        "got {err:?}"
+    );
+}
+
+fn reopen_with(
+    fx: Fixture,
+    migrations: &[(&'static str, &'static str)],
+) -> crate::Result<Database> {
+    Database::open(DatabaseConfig {
+        create_if_missing: false,
+        migration_source: source(migrations),
+        ..fx.config
+    })
+}
+
+fn count(db: &Database, sql: &str) -> i64 {
+    db.with_locked_conn(|conn| {
+        conn.query_row(sql, [], |r| r.get(0))
+            .map_err(crate::Error::from)
+    })
+    .unwrap()
+}
+
+const TAGS: (&str, &str) = (
+    "0002_tags",
+    "CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL, \
+     item_id TEXT REFERENCES items(id) ON DELETE CASCADE, label TEXT);",
+);
+
+fn store_with_a_tagged_item() -> Fixture {
+    let fx = Fixture::with_source(source(&[ITEMS, TAGS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    db.write(|tx| {
+        tx.execute("INSERT INTO items (id, title) VALUES ('a', 'x')", &[])?;
+        tx.execute(
+            "INSERT INTO tags (id, item_id, label) VALUES ('t', 'a', 'l')",
+            &[],
+        )
+    })
+    .unwrap();
+    fx
+}
+
+#[test]
+fn a_table_rebuild_migration_does_not_cascade_into_child_tables() {
+    let fx = store_with_a_tagged_item();
+
+    // Drizzle's rebuild: the PRAGMAs are no-ops inside the transaction.
+    let db = reopen_with(
+        fx,
+        &[
+            ITEMS,
+            TAGS,
+            (
+                "0003_rebuild_items",
+                "PRAGMA foreign_keys=OFF;
+--> statement-breakpoint
+CREATE TABLE __new_items (id TEXT PRIMARY KEY NOT NULL, title TEXT, extra TEXT);
+--> statement-breakpoint
+INSERT INTO __new_items (id, title) SELECT id, title FROM items;
+--> statement-breakpoint
+DROP TABLE items;
+--> statement-breakpoint
+ALTER TABLE __new_items RENAME TO items;
+--> statement-breakpoint
+PRAGMA foreign_keys=ON;",
+            ),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM tags"), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM haex_deleted_rows"), 0);
+}
+
+#[test]
+fn a_migration_that_orphans_a_row_fails_the_foreign_key_check() {
+    let fx = store_with_a_tagged_item();
+
+    let err = reopen_with(
+        fx,
+        &[
+            ITEMS,
+            TAGS,
+            (
+                "0003_orphan",
+                "INSERT INTO tags (id, item_id) VALUES ('t2', 'missing');",
+            ),
+        ],
+    )
+    .err()
+    .expect("open must fail");
+    assert!(
+        matches!(
+            err,
+            crate::Error::Database(crate::db::error::DatabaseError::ForeignKeyCheckFailed { .. })
         ),
         "got {err:?}"
     );

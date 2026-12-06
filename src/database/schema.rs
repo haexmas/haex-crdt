@@ -26,8 +26,6 @@
 //! stamped anew and concurrent changes from other devices keep winning or
 //! losing exactly as before.
 
-use std::collections::BTreeSet;
-
 use rusqlite::{OptionalExtension, Transaction};
 use sqlparser::ast::{
     AlterTableOperation, Expr, Ident, ObjectName, RenameTableNameKind, SelectItem, SetExpr,
@@ -325,26 +323,6 @@ pub(crate) fn begin_verbatim_copy(tx: &Transaction) -> Result<String> {
 pub(crate) fn end_verbatim_copy(tx: &Transaction, previous: &str) -> Result<()> {
     toggle_triggers(tx, previous)?;
     release(tx)
-}
-
-/// Runs `PRAGMA foreign_key_check`; any violation is
-/// [`DatabaseError::ForeignKeyCheckFailed`] with the child tables.
-pub(crate) fn foreign_key_check(tx: &Transaction) -> Result<()> {
-    let mut statement = tx
-        .prepare("PRAGMA foreign_key_check")
-        .map_err(DatabaseError::from)?;
-    let tables = statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(DatabaseError::from)?
-        .collect::<rusqlite::Result<BTreeSet<String>>>()
-        .map_err(DatabaseError::from)?;
-    if tables.is_empty() {
-        return Ok(());
-    }
-    Err(DatabaseError::ForeignKeyCheckFailed {
-        tables: tables.into_iter().collect(),
-    }
-    .into())
 }
 
 /// The stored name of `table` (matched without regard to case) when it

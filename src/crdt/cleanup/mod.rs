@@ -351,6 +351,23 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
     current_hlc_num.saturating_sub(retention_ns)
 }
 
+/// Runs `PRAGMA foreign_key_check`; any violation is
+/// [`DatabaseError::ForeignKeyCheckFailed`] with the child tables. The
+/// partner of [`with_fk_disabled`] for writes that change the schema: with
+/// enforcement off, this is what still refuses an orphaned row.
+pub(crate) fn foreign_key_check(tx: &Transaction) -> Result<(), DatabaseError> {
+    let mut statement = tx.prepare("PRAGMA foreign_key_check")?;
+    let tables = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()?;
+    if tables.is_empty() {
+        return Ok(());
+    }
+    Err(DatabaseError::ForeignKeyCheckFailed {
+        tables: tables.into_iter().collect(),
+    })
+}
+
 /// Returns whether SQLite foreign-key enforcement is currently enabled.
 fn foreign_keys_enabled(conn: &Connection) -> Result<bool, rusqlite::Error> {
     conn.query_row("PRAGMA foreign_keys", [], |row| row.get::<_, i64>(0))

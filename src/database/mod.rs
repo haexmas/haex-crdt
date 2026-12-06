@@ -30,7 +30,8 @@
 //! 1. Open the SQLCipher connection (`create_if_missing` decides whether a
 //!    missing file is created or errors).
 //! 2. Apply crate-owned CRDT bookkeeping migrations, then consumer
-//!    migrations (see [`crate::run_migrations`]).
+//!    migrations (see [`crate::run_migrations`]), each with foreign keys off
+//!    and a `PRAGMA foreign_key_check` before its commit.
 //! 3. Run the consumer's [`crate::DatabaseBootstrap`] hook inside a fresh
 //!    transaction the crate commits on `Ok` or rolls back on `Err`. The
 //!    hook returns the device UUID for this open and may write consumer-owned

@@ -12,6 +12,12 @@
 //! # Guarantees
 //! - Each migration applies in its own `IMMEDIATE` transaction so a partial
 //!   failure never leaves the DB half-migrated.
+//! - Foreign keys are off while a migration runs and `PRAGMA
+//!   foreign_key_check` runs before its commit. A `PRAGMA foreign_keys`
+//!   inside the migration is a no-op within the transaction, so without this
+//!   Drizzle's table rebuild (`DROP TABLE` of a parent) would cascade into
+//!   child tables, and their delete triggers would sync those cascaded
+//!   deletes to every peer.
 //! - Content drift on any journaled entry aborts open with
 //!   [`Error::MigrationContentDrift`]; the engine never re-runs a migration
 //!   whose content differs from what was applied.
@@ -23,6 +29,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
+use crate::crdt::cleanup::{foreign_key_check, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
 use crate::error::{Error, MigrationJournal, Result};
@@ -183,6 +190,18 @@ fn apply_single_migration(
     content: &str,
     transform_ddl: bool,
 ) -> Result<bool> {
+    with_fk_disabled(conn, |conn| {
+        apply_single_migration_tx(conn, journal_table, name, content, transform_ddl)
+    })
+}
+
+fn apply_single_migration_tx(
+    conn: &mut Connection,
+    journal_table: &str,
+    name: &MigrationName,
+    content: &str,
+    transform_ddl: bool,
+) -> Result<bool> {
     let digest = sha256_hex(content.as_bytes());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
@@ -209,6 +228,7 @@ fn apply_single_migration(
     }
 
     execute_statements(&tx, content, transform_ddl)?;
+    foreign_key_check(&tx)?;
     tx.execute(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],
