@@ -217,12 +217,13 @@ impl Database {
     /// Re-run the migration engine. `Database::open` already calls this once,
     /// so callers only need it after they mutate the connection out-of-band
     /// (e.g. a test that resets state) or when driving a redundant retry.
-    /// Tables the migrations created get their CRDT triggers before this
-    /// returns.
+    /// Tables the migrations created get their CRDT triggers, and rows the
+    /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
             let report = run_migrations(conn, self.inner.migration_source.as_ref())?;
             ensure_triggers_for_all_tables(conn)?;
+            stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
             Ok(report)
         })
     }

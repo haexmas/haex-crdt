@@ -101,6 +101,29 @@ fn apply_migrations_installs_triggers_on_tables_it_created() {
 }
 
 #[test]
+fn apply_migrations_stamps_rows_its_migrations_seeded() {
+    let growing = Arc::new(GrowingSource(Mutex::new(vec![ITEMS])));
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config).unwrap();
+
+    growing.0.lock().unwrap().push((
+        "0002_seeded_notes",
+        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT);
+--> statement-breakpoint
+INSERT INTO notes (id, body) VALUES ('n1', 'seed');",
+    ));
+    db.apply_migrations().unwrap();
+
+    let changes = db
+        .scan_table_for_local_changes("notes", None, crate::crdt::scanner::ScanFilters::default())
+        .unwrap();
+    assert!(
+        changes.iter().any(|c| c.column_name == "body"),
+        "the seeded row must ship; got {changes:?}"
+    );
+}
+
+#[test]
 fn create_table_the_transform_cannot_parse_fails_the_migration() {
     let fx = Fixture::with_source(source(&[(
         "0001_strict",
