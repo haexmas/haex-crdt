@@ -20,7 +20,7 @@
 //! on any new CRDT-managed tables without touching the version bookkeeping.
 
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
-use crate::crdt::trigger::{setup_triggers_for_table, TriggerSetupResult};
+use crate::crdt::trigger::{has_all_triggers, setup_triggers_for_table, TriggerSetupResult};
 use crate::db::error::DatabaseError;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -119,7 +119,7 @@ pub fn ensure_triggers_initialized(
 }
 
 /// Idempotently installs triggers on every discovered CRDT-managed table that
-/// does not already carry the INSERT trigger. Does not touch the trigger-
+/// is missing any of its CRDT triggers. Does not touch the trigger-
 /// version bookkeeping. Intended for callers who just applied a schema
 /// migration that added new CRDT-managed tables. Returns the number of tables
 /// that received a fresh trigger set.
@@ -130,14 +130,7 @@ pub fn ensure_triggers_for_all_tables(conn: &mut Connection) -> Result<usize, Da
     let mut triggers_created = 0;
 
     for table_name in &crdt_tables {
-        let trigger_name = format!("z_dirty_{table_name}_insert");
-        let has_trigger: bool = tx.query_row(
-            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-            [&trigger_name],
-            |row| row.get(0),
-        )?;
-
-        if !has_trigger
+        if !has_all_triggers(&tx, table_name)?
             && matches!(
                 setup_triggers_for_table(&tx, table_name, false)?,
                 TriggerSetupResult::Success

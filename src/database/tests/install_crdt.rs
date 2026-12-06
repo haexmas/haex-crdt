@@ -134,6 +134,36 @@ fn install_crdt_allow_reinstall_only_refreshes_triggers() {
 }
 
 #[test]
+fn install_crdt_allow_reinstall_replaces_a_stale_trigger() {
+    let db = Database::open(Fixture::new().config).unwrap();
+    create_plain(
+        &db,
+        "CREATE TABLE t (id TEXT PRIMARY KEY NOT NULL, body TEXT);",
+    );
+    db.install_crdt("t", InstallCrdtOptions::default()).unwrap();
+    create_plain(
+        &db,
+        "DROP TRIGGER z_dirty_t_insert;\n\
+         CREATE TRIGGER z_dirty_t_insert AFTER INSERT ON t BEGIN SELECT 1; END;",
+    );
+
+    db.install_crdt(
+        "t",
+        InstallCrdtOptions {
+            allow_reinstall: true,
+        },
+    )
+    .unwrap();
+
+    db.write(|tx| tx.execute("INSERT INTO t (id, body) VALUES ('r1', 'x')", &[]))
+        .unwrap();
+    assert!(
+        db.scan_dirty_tables().unwrap().contains(&"t".to_string()),
+        "the reinstalled insert trigger must mark the table dirty"
+    );
+}
+
+#[test]
 fn install_crdt_rejects_unsafe_identifiers() {
     let fx = Fixture::new();
     let db = Database::open(fx.config).unwrap();

@@ -251,6 +251,27 @@ fn incremental_install_creates_missing_triggers_only() {
 }
 
 #[test]
+fn incremental_install_restores_a_missing_delete_trigger() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    register_test_udfs(&conn);
+    setup_bookkeeping(&conn);
+    create_synced_table(&conn, "items");
+    ensure_triggers_initialized(&mut conn, 1).unwrap();
+    conn.execute_batch("DROP TRIGGER z_dirty_items_delete;")
+        .unwrap();
+
+    assert_eq!(ensure_triggers_for_all_tables(&mut conn).unwrap(), 1);
+    let restored: bool = conn
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = 'z_dirty_items_delete'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(restored);
+}
+
+#[test]
 fn a_stored_trigger_version_that_is_not_an_integer_is_an_error() {
     let mut conn = Connection::open_in_memory().unwrap();
     register_test_udfs(&conn);

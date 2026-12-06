@@ -20,7 +20,8 @@ use serde_json::Value as JsonValue;
 use crate::crdt::hlc::HlcService;
 use crate::crdt::transformer::{replaces_rows_on_conflict, REPLACE_CONSTRAINT_REASON};
 use crate::crdt::trigger::{
-    ensure_crdt_columns_and_triggers, get_table_schema, is_safe_identifier, CrdtSetupError,
+    ensure_crdt_columns_and_triggers, get_table_schema, is_safe_identifier,
+    setup_triggers_for_table, CrdtSetupError,
 };
 use crate::database::config::InstallCrdtOptions;
 use crate::db::core::convert_value_ref_to_json;
@@ -97,8 +98,10 @@ pub fn install_crdt(
                 table: table_name.to_string(),
             });
         }
-        // Reinstall path: refresh triggers, skip backfill.
-        ensure_crdt_columns_and_triggers(&tx, table_name).map_err(DatabaseError::from)?;
+        // Reinstall path: recreate the triggers from the current schema (a
+        // stale or hand-edited trigger would otherwise survive `IF NOT
+        // EXISTS`), skip backfill.
+        setup_triggers_for_table(&tx, table_name, true).map_err(DatabaseError::from)?;
         tx.commit().map_err(DatabaseError::from)?;
         return Ok(());
     }

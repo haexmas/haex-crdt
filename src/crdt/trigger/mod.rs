@@ -447,22 +447,7 @@ pub fn ensure_crdt_columns_and_triggers(
 ) -> Result<(bool, bool), CrdtSetupError> {
     let columns_added = ensure_crdt_columns(tx, table_name)?;
 
-    let trigger_names = if table_name == DELETED_ROWS_TABLE {
-        vec![INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL]
-    } else {
-        vec![INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
-    };
-    let mut has_all_triggers = true;
-    for template in trigger_names {
-        let trigger_name = template.replace("{TABLE_NAME}", table_name);
-        has_all_triggers &= tx.query_row(
-            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
-            [&trigger_name],
-            |row| row.get::<_, bool>(0),
-        )?;
-    }
-
-    let triggers_created = if !has_all_triggers {
+    let triggers_created = if !has_all_triggers(tx, table_name)? {
         matches!(
             setup_triggers_for_table(tx, table_name, false)?,
             TriggerSetupResult::Success
@@ -472,6 +457,29 @@ pub fn ensure_crdt_columns_and_triggers(
     };
 
     Ok((columns_added, triggers_created))
+}
+
+/// Whether `table_name` carries every CRDT trigger it needs: insert and
+/// update, plus delete for every table but the delete log itself. A table
+/// missing any one of them does not track that kind of write.
+pub(crate) fn has_all_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<bool> {
+    let trigger_names: &[&str] = if table_name == DELETED_ROWS_TABLE {
+        &[INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL]
+    } else {
+        &[INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
+    };
+    for template in trigger_names {
+        let trigger_name = template.replace("{TABLE_NAME}", table_name);
+        let exists: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
+            [&trigger_name],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
