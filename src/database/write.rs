@@ -13,7 +13,7 @@
 
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
-use sqlparser::ast::{Statement, TableFactor};
+use sqlparser::ast::{Statement, TableFactor, TableObject};
 
 use super::guard::{
     run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
@@ -23,7 +23,7 @@ use super::schema::{self, SchemaChange};
 use super::Database;
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::HlcService;
-use crate::db::core::execute::{explicitly_written_columns, parse_crdt_write, transform_write};
+use crate::db::core::execute::{assigned_columns, parse_crdt_write, transform_write};
 use crate::db::core::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -347,21 +347,29 @@ fn value_bytes(value: ValueRef<'_>) -> usize {
     }
 }
 
-/// An UPDATE of a primary-key column of a synced table is not a rename: the
-/// peers key every column HLC and the delete log by the old key, so the row
-/// would fork. Use DELETE and INSERT instead.
+/// An UPDATE (or an `ON CONFLICT DO UPDATE`) of a primary-key column of a
+/// synced table is not a rename: the peers key every column HLC and the
+/// delete log by the old key, so the row would fork. Use DELETE and INSERT
+/// instead. `rowid`, `oid` and `_rowid_` count as the key unless a real
+/// column carries that name: on a table whose key is an INTEGER PRIMARY KEY
+/// they are that key.
 fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Result<()> {
-    let Statement::Update(update) = statement else {
-        return Ok(());
-    };
-    let TableFactor::Table { name, .. } = &update.table.relation else {
-        return Ok(());
+    let name = match statement {
+        Statement::Update(update) => match &update.table.relation {
+            TableFactor::Table { name, .. } => name,
+            _ => return Ok(()),
+        },
+        Statement::Insert(insert) => match &insert.table {
+            TableObject::TableName(name) => name,
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
     };
     let Some(table) = name.0.last().and_then(|p| p.as_ident()) else {
         return Ok(());
     };
-    let written = explicitly_written_columns(statement);
-    if written.is_empty() {
+    let assigned = assigned_columns(statement);
+    if assigned.is_empty() {
         return Ok(());
     }
     let mut stmt = tx
@@ -375,14 +383,22 @@ fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Res
     if !columns.iter().any(|(c, _)| c == HLC_TIMESTAMP_COLUMN) {
         return Ok(());
     }
-    if let Some((pk, _)) = columns
+    let is_column = |name: &str| columns.iter().any(|(c, _)| c.eq_ignore_ascii_case(name));
+    let key = columns
         .iter()
-        .find(|(c, pk)| *pk > 0 && written.contains(&c.to_ascii_lowercase()))
-    {
+        .find(|(c, pk)| *pk > 0 && assigned.contains(&c.to_ascii_lowercase()))
+        .map(|(c, _)| c.as_str())
+        .or_else(|| {
+            assigned
+                .iter()
+                .map(String::as_str)
+                .find(|c| ["rowid", "oid", "_rowid_"].contains(c) && !is_column(c))
+        });
+    if let Some(key) = key {
         return Err(DatabaseError::UnsupportedStatement {
             sql: statement.to_string(),
             reason: format!(
-                "UPDATE of primary-key column '{pk}' would fork the row across peers; \
+                "assigning primary-key column '{key}' would fork the row across peers; \
                  DELETE and INSERT instead"
             ),
         }
