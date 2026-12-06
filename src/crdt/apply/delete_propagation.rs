@@ -166,10 +166,7 @@ pub fn propagate_deleted_rows_to_target_tables(
         // the target table's PK columns. A composite PK with only some keys
         // present would build a partial WHERE and over-DELETE every row
         // matching the partial key.
-        let schema = match get_table_schema(tx, &target_table) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        let schema = get_table_schema(tx, &target_table).map_err(DatabaseError::from)?;
         if !schema.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN)
             || !schema.iter().any(|c| c.name == COLUMN_HLCS_COLUMN)
         {

@@ -249,3 +249,21 @@ fn incremental_install_creates_missing_triggers_only() {
     let created_again = ensure_triggers_for_all_tables(&mut conn).unwrap();
     assert_eq!(created_again, 0);
 }
+
+#[test]
+fn a_stored_trigger_version_that_is_not_an_integer_is_an_error() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    register_test_udfs(&conn);
+    setup_bookkeeping(&conn);
+    conn.execute(
+        &format!("INSERT INTO {TABLE_CRDT_CONFIGS} (key, type, value) VALUES (?, 'system', 'x')"),
+        params![CONFIG_KEY_TRIGGER_VERSION],
+    )
+    .unwrap();
+
+    let err = ensure_triggers_initialized(&mut conn, 3).unwrap_err();
+    assert!(
+        matches!(err, DatabaseError::ValidationError { .. }),
+        "got {err:?}"
+    );
+}

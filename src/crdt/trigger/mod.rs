@@ -443,15 +443,15 @@ pub fn ensure_crdt_columns_and_triggers(
     } else {
         vec![INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
     };
-    let has_all_triggers = trigger_names.iter().all(|template| {
+    let mut has_all_triggers = true;
+    for template in trigger_names {
         let trigger_name = template.replace("{TABLE_NAME}", table_name);
-        tx.query_row(
+        has_all_triggers &= tx.query_row(
             "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'trigger' AND name = ?",
             [&trigger_name],
             |row| row.get::<_, bool>(0),
-        )
-        .unwrap_or(false)
-    });
+        )?;
+    }
 
     let triggers_created = if !has_all_triggers {
         matches!(

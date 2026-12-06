@@ -52,7 +52,12 @@ fn update_or_replace_is_refused_and_keeps_the_conflicting_row() {
     })
     .unwrap();
     let err = db
-        .write(|tx| tx.execute("UPDATE OR REPLACE items SET title = 'a' WHERE id = 'r2'", &[]))
+        .write(|tx| {
+            tx.execute(
+                "UPDATE OR REPLACE items SET title = 'a' WHERE id = 'r2'",
+                &[],
+            )
+        })
         .unwrap_err();
     assert!(
         matches!(

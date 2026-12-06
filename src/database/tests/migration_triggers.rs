@@ -106,7 +106,9 @@ fn create_table_the_transform_cannot_parse_fails_the_migration() {
         "0001_strict",
         "CREATE TABLE strict_items (id TEXT PRIMARY KEY NOT NULL, title TEXT) WITHOUT ROWID, STRICT;",
     )]));
-    let err = Database::open(fx.config.clone()).err().expect("open must fail");
+    let err = Database::open(fx.config.clone())
+        .err()
+        .expect("open must fail");
     assert!(
         matches!(
             err,

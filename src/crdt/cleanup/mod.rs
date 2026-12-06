@@ -52,6 +52,8 @@ impl<'a> ForeignKeyGuard<'a> {
 
 impl Drop for ForeignKeyGuard<'_> {
     fn drop(&mut self) {
+        // `Drop` cannot report an error; `with_fk_disabled` is the variant
+        // that surfaces a failed restore.
         let _ = restore_foreign_keys(self.conn, self.was_enabled);
     }
 }
@@ -79,9 +81,12 @@ where
     conn.execute("PRAGMA foreign_keys = OFF", [])
         .map_err(E::from)?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)));
-    let _ = restore_foreign_keys(conn, was_enabled);
+    let restored = restore_foreign_keys(conn, was_enabled);
     match result {
-        Ok(r) => r,
+        // A failed restore leaves enforcement off on the shared connection,
+        // so it must surface; an error from `f` takes precedence over it.
+        Ok(Ok(value)) => restored.map(|()| value).map_err(E::from),
+        Ok(Err(error)) => Err(error),
         Err(payload) => std::panic::resume_unwind(payload),
     }
 }
@@ -231,13 +236,11 @@ pub fn get_crdt_stats(conn: &Connection) -> Result<CrdtStats, DatabaseError> {
         live_row_count += count;
     }
 
-    let delete_log_row_count: i64 = conn
-        .query_row(
-            &format!("SELECT COUNT(*) FROM \"{DELETED_ROWS_TABLE}\""),
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let delete_log_row_count: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM \"{DELETED_ROWS_TABLE}\""),
+        [],
+        |row| row.get(0),
+    )?;
 
     Ok(CrdtStats {
         live_row_count,
