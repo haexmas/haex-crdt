@@ -93,7 +93,8 @@ pub enum SkipReason {
     /// The table exists but does not carry both CRDT metadata columns.
     MissingCrdtMetadata,
     /// The row's PK map failed to parse, did not name exactly the table's
-    /// PK columns, or carried a PK value that cannot be bound (a malformed
+    /// PK columns, carried a `null` PK value (which names no single row), or
+    /// carried a PK value that cannot be bound (a malformed
     /// `{"$blob_hex":…}` tag).
     InvalidRowIdentity,
     /// The column is not present in the local table's schema.

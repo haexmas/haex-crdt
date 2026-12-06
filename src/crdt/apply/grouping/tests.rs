@@ -128,11 +128,9 @@ fn where_handles_safe_identifiers_with_values() {
 }
 
 #[test]
-fn where_uses_is_null_for_null_values() {
+fn where_returns_none_for_a_null_value() {
     let map = pk_map(&[("id", json!("x")), ("optional", JsonValue::Null)]);
-    let (clause, values) = build_pk_where_from_map(&map).expect("safe");
-    assert!(clause.contains("\"optional\" IS NULL"));
-    assert_eq!(values.len(), 1, "null values do not bind a placeholder");
+    assert!(build_pk_where_from_map(&map).is_none());
 }
 
 #[test]

@@ -296,6 +296,47 @@ fn nullable_column_hlcs_are_treated_as_empty_on_update() {
 }
 
 #[test]
+fn a_null_primary_key_value_names_no_row() {
+    let (mut conn, hlc, _dev) = make_fixture();
+    conn.execute(
+        &format!(
+            "CREATE TABLE counters (
+                id INTEGER PRIMARY KEY,
+                body TEXT,
+                {HLC_TIMESTAMP_COLUMN} TEXT,
+                {COLUMN_HLCS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
+                {COLUMN_SIGS_COLUMN} TEXT NOT NULL DEFAULT '{{}}'
+            )"
+        ),
+        [],
+    )
+    .unwrap();
+    let null_key = |hlc_ts: &str| ColumnChange {
+        row_pks: r#"{"id":null}"#.to_string(),
+        ..change("counters", "unused", "body", hlc_ts, json!("x"))
+    };
+
+    // Without the check each batch inserted a fresh row under a new rowid.
+    for hlc_ts in [HLC1, HLC2] {
+        let outcome = apply_remote_changes(
+            &mut conn,
+            vec![null_key(hlc_ts)],
+            &hlc,
+            &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.skipped[0].reason,
+            crate::crdt::apply::SkipReason::InvalidRowIdentity
+        );
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
 fn composite_primary_keys_are_validated_and_bound_by_name() {
     let (mut conn, hlc, _dev) = make_fixture();
     conn.execute(
