@@ -7,25 +7,25 @@
       "com.github.haexmas.atoms.coding-guideline-rust/rust": "63a539e9e99b16b0291b5d3ad894d34e096e70369fab3cd972a7256f95fd9729",
       "com.github.haexmas.atoms.coding-guideline-rust/rust-testing": "b685349d72cd388dfeda17d7978f8120c4db2b5b50a885d4e041793a9cb6c5d1",
       "com.github.haexmas.atoms.general-coding/general-coding": "84bdc8a6fc61e65cba0de9b8fd1ae5a9fbdb43cf18dde2ffee7e24381fc6b9e2",
-      "com.github.haexmas.atoms.graphify-first-authoring/graphify-context-map": "fe3204aaec75026bcfe68ac62c990a1b7bdef06f2a3c7ac5f55169401aafb0ea",
+      "com.github.haexmas.atoms.git-workflow/conventional-commit-messages": "1a7806e6df198e2fcb750341b41013e6d8fc31c6f4850b3def1f71dac737efc2",
+      "com.github.haexmas.atoms.git-workflow/merge-strategy-no-squash": "b8255b2882a63f58218ec02837a769e93d8bab805f558c277d1167076162498d",
+      "com.github.haexmas.atoms.git-workflow/pr-required-for-main": "578cd17e27834208202bddf5158a3d10f9e2f872d3cc206fdd85d731854dd46a",
+      "com.github.haexmas.atoms.graphify-first-authoring/graphify-context-map": "d67c5cbe9adc0cc9c4e11e0aa574020c93c162e61bc3beb2595952384f63286b",
       "com.github.haexmas.atoms.graphify-first-authoring/graphify-first-authoring": "3736fb52d0c2b1987034ff5d27e0b5aee287f0e3ffcbd79ef745972eecafd6ec",
-      "com.github.haexmas.atoms.ponytail/ponytail": "eadca761a9fad755588fcc3f23e01ef409ac1b9f8ba7c1e09d37fa959ef26cc8",
+      "com.github.haexmas.atoms.harness-governance/constitution-enforcement-tooling": "e992f6dba04314942929ebd157d53c0708ce92012b0a77d1c80159da28ca62ec",
+      "com.github.haexmas.atoms.harness-governance/constitution-supersedes-spec-preferences": "86fa12b8463d14391a22b6bc55630b609bde24425cd6126154c07693c3931544",
+      "com.github.haexmas.atoms.harness-governance/cross-repo-refs-pin-immutable-revisions": "b606f655c3175223825642f003fc83f62186b53b258658f02338f0ab63cf5fde",
+      "com.github.haexmas.atoms.harness-governance/external-sources-opt-in-per-project": "e3616dcbaf75f02355bf88ddaa766fc8a2c9dfa2ab3910173d73f773d8edfcb9",
+      "com.github.haexmas.atoms.harness-governance/self-modifying-instructions-review-gated": "bd86fedb42759cf49a085ddecaa903555bdc10040a9a6f8502284e2eafc56b78",
+      "com.github.haexmas.atoms.harness-governance/speckit-workflow-adherence": "717b7fdf3cd530a06c893deb2cf99eabb52b04ab485e22abb78111f6a7670800",
+      "com.github.haexmas.atoms.ponytail/ponytail": "141aff8ea5c515e4ddd5f9b80cc5fd6d4c90dbb5e40229a20e6a06ad796281ad",
+      "com.github.haexmas.atoms.repo-safety/no-concealment-in-agent-output": "87409e67d8cdc4f50dab8d90df8e983a8f5a7cfe4ec0a9fbdd9d98c2d4e18d76",
+      "com.github.haexmas.atoms.repo-safety/no-local-absolute-paths": "ce3ab6c8137777a3700c39bf37e10b77d10253deba8d22bdcd60d7450d3ab00c",
+      "com.github.haexmas.atoms.repo-safety/no-secrets-in-git": "243bf4ce588529657c693eba43bc26a7741eae2df2154949d51000255da5180b",
       "com.github.haexmas.atoms.spaex-constitution/amendment-mirrors-fragment-in-same-commit": "57cc6569cfca18d43c4fbe7c97524085625d37a3f02de049d3a6e763f79b21c5",
       "com.github.haexmas.atoms.spaex-constitution/amendment-procedure-requires-single-commit": "3ba58af8e79c075b7ee10fd03c0077d261f38981d7aa9449592b3382bbaf7cb3",
-      "com.github.haexmas.atoms.spaex-constitution/constitution-enforcement-tooling": "8dbd7c33b152cc8fa836e94e46a9c9375bff55b45a5c937ddb97640a240c62dc",
-      "com.github.haexmas.atoms.spaex-constitution/constitution-supersedes-spec-preferences": "8c2c472755beb1edd84432b010e52677124e46c6dd671d57c7f8017a236598bc",
-      "com.github.haexmas.atoms.spaex-constitution/conventional-commit-messages": "a59a6bfe45a5dac2490df2afb2369c0d96d034e468633297577af0a3398ca1e5",
-      "com.github.haexmas.atoms.spaex-constitution/cross-repo-refs-pin-immutable-revisions": "e8d59ffcd96386ced0cf4c1a7ca707a4e5407572666bca2fbb16266bb279cef5",
       "com.github.haexmas.atoms.spaex-constitution/device-independent-project-identity": "d07aa4bec2131f2782922f4ac5433009355c226b486cf1cdf044fac3909fca6d",
-      "com.github.haexmas.atoms.spaex-constitution/external-sources-opt-in-per-project": "967c1d4951c496110d95e5bd4c3fb32eba1a892a3cc522ada0fed1be5ad9bf08",
-      "com.github.haexmas.atoms.spaex-constitution/merge-strategy-no-squash": "bdf6a149e7795f90fd4f09ab67dd219af8ddde0110657c29fad35255b4e865e2",
-      "com.github.haexmas.atoms.spaex-constitution/no-concealment-in-agent-output": "fdee9447982967f69efe10c307325cc45ea087da8ff06b92aa1f23ed607731ca",
-      "com.github.haexmas.atoms.spaex-constitution/no-local-absolute-paths": "830eebe3f8513f4301eca4c0e88e78a342aabeaa4570f09ad531786f194581dd",
-      "com.github.haexmas.atoms.spaex-constitution/no-secrets-in-git": "45ec5f652a9db36fdf903b3d0952d9663268787ae6f5aa28000a9f17768a6a6b",
       "com.github.haexmas.atoms.spaex-constitution/phasing-discipline": "b9c2e35cd6fd9cb5692b4edf91aa3865d78c83a04d27ebf998e24729a6e18971",
-      "com.github.haexmas.atoms.spaex-constitution/pr-required-for-main": "ddb31520a26348427dda281d770dc835a20a3801d1e44ea48e4d99b2f54864ea",
-      "com.github.haexmas.atoms.spaex-constitution/self-modifying-instructions-review-gated": "1aad1ab7e129117dbff5a39a24237c4a363691f78891c54041965013f7f70801",
-      "com.github.haexmas.atoms.spaex-constitution/speckit-workflow-adherence": "4c690c2ce202fa01bc426a7f1efdcb5e992e6f48e3674668a717c2d5dfc2c82f",
       "com.github.haexmas.atoms.spaex-constitution/version-bump-rules-follow-semver": "34bc8e69c3839756c503053f6ac39d3adb427937bc7eadb628c16f87a273e594"
     }
   },
@@ -44,27 +44,6 @@
           "scoped_id": "com.github.haexmas.atoms.ponytail/ponytail",
           "text_hash": "762e24a72676f77dd6c37bbe977676817ac4012c63ec2d09cff09a3b67f565eb",
           "text": "- Do not introduce speculative abstractions or abstractions solely because a\n  change might be reusable. A concrete, domain-owned abstraction that\n  improves cohesion, removes real duplication, or makes a branch independently\n  testable is not premature; use it when the code evidence supports it, even\n  when the task did not name the extraction. Keep it as small as possible."
-        }
-      ],
-      "choice": {
-        "kind": "keep_all"
-      },
-      "asked_at": "2026-11-22T23:32:50Z",
-      "answered_at": "2026-11-22T23:32:50Z"
-    },
-    "43b3458be6ed92b0c0df225ecbc30af1957c2a2d4b0cceb373afad2029c52509": {
-      "kind": "duplicate",
-      "summary": "Both fragments independently require that specs/plans be checked against the constitution's principles during /speckit-plan, restating the same core requirement.",
-      "passages": [
-        {
-          "scoped_id": "com.github.haexmas.atoms.spaex-constitution/constitution-enforcement-tooling",
-          "text_hash": "339ca1f7454a677481f70a239efbccca9bb3b78fa865a801fb5125f96aff29b0",
-          "text": "`/speckit-plan` and `/speckit-analyze` MUST check plans and cross-artifact consistency against this constitution. CI does not yet mechanically enforce this; when introduced, it MUST validate that no committed file violates the no-secrets-in-git, no-local-absolute-paths, or cross-repo-refs-pin-immutable-revisions principles."
-        },
-        {
-          "scoped_id": "com.github.haexmas.atoms.spaex-constitution/speckit-workflow-adherence",
-          "text_hash": "ca90eeb6cd9958d7adeed4abbb2160528be5fca24fd5429c33b7823801066a2d",
-          "text": "Every feature or spec created via `/speckit-specify` **MUST** be checked against this constitution's principles during `/speckit-plan`; any conflict is resolved by changing the plan or escalated to a constitution amendment, never silently accepted as an exception. The project's active speckit workflow, declared at `.specify/workflows/speckit/workflow.yml`, MUST be followed for every primary task landing, invoking the named commands at their corresponding stages; when that file is absent, the built-in speckit skills serve as the implicit default and MUST still be followed. Freehand edits against source files are permitted only for review-fix responses on an already-open PR, or follow-up doc-alignment surfaced during a walkthrough test, never for the primary task landing itself."
         }
       ],
       "choice": {

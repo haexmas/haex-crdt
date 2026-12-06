@@ -1,7 +1,7 @@
 ---
 id: speckit-workflow-adherence
 kind: constitution_fragment
-atom_source: atoms.spaex-constitution
+atom_source: atoms.harness-governance
 modality: MUST
 tags: [workflow, speckit]
 ---

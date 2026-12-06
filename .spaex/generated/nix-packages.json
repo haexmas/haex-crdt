@@ -1,6 +1,7 @@
 [
   "cargo",
   "clippy",
+  "lld",
   "rustc",
   "rustfmt"
 ]

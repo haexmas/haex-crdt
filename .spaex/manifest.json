@@ -5,14 +5,17 @@
         "com.github.haexmas.atoms.ast-grep",
         "com.github.haexmas.atoms.coding-guideline-rust",
         "com.github.haexmas.atoms.general-coding",
+        "com.github.haexmas.atoms.git-workflow",
         "com.github.haexmas.atoms.graphify-first-authoring",
+        "com.github.haexmas.atoms.harness-governance",
         "com.github.haexmas.atoms.nix-devshell-base",
         "com.github.haexmas.atoms.nix-rust",
         "com.github.haexmas.atoms.ponytail",
+        "com.github.haexmas.atoms.repo-safety",
         "com.github.haexmas.atoms.spaex-constitution",
         "com.github.haexmas.atoms.speckit"
       ],
-      "revision": "f2be88bdd1b07be394efa9338e53dfa012295110",
+      "revision": "a058b6d9e81a54fed949643979636bffaa3fb618",
       "source": "https://github.com/haexmas/atoms"
     }
   ],
