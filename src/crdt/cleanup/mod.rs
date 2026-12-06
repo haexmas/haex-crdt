@@ -18,6 +18,7 @@
 use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc_order;
 use crate::db::error::DatabaseError;
+use crate::db::init::discover_crdt_tables;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -197,8 +198,9 @@ where
 #[serde(rename_all = "camelCase")]
 pub struct CrdtStats {
     /// Live rows across every CRDT-managed table (identified by the
-    /// presence of the row-level HLC column). Excludes `_no_sync` tables,
-    /// SQLite internals, and the delete-log table itself.
+    /// presence of the row-level HLC column, as
+    /// [`crate::discover_crdt_tables`] does), excluding the delete-log table
+    /// itself. A `_no_sync` table never carries that column.
     pub live_row_count: i64,
     /// Number of CRDT-managed tables discovered.
     pub crdt_table_count: i64,
@@ -212,19 +214,12 @@ pub fn get_crdt_stats(conn: &Connection) -> Result<CrdtStats, DatabaseError> {
     let mut live_row_count: i64 = 0;
     let mut crdt_table_count: i64 = 0;
 
-    let mut stmt = conn.prepare(&format!(
-        "SELECT m.name FROM sqlite_master m \
-         WHERE m.type = 'table' \
-         AND m.name NOT LIKE 'sqlite_%' \
-         AND m.name NOT LIKE '%_no_sync' \
-         AND m.name != ?1 \
-         AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = '{HLC_TIMESTAMP_COLUMN}')"
-    ))?;
-
-    let table_names: Vec<String> = stmt
-        .query_map([DELETED_ROWS_TABLE], |row| row.get(0))?
-        .collect::<Result<Vec<String>, _>>()?;
-    drop(stmt);
+    // The same discovery the trigger installer and the stamp pass use. A
+    // name filter would disagree with them: LIKE reads `_` as a wildcard,
+    // so `'%_no_sync'` also matches a synced table such as `casino_sync`.
+    let table_names = discover_crdt_tables(conn)?
+        .into_iter()
+        .filter(|name| name != DELETED_ROWS_TABLE);
 
     for table_name in table_names {
         crdt_table_count += 1;

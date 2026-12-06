@@ -1,8 +1,9 @@
 //! Tests for the cleanup module.
 //!
 //! Delete-log retention (RetentionPolicy branches, the before_prune hook
-//! contract, stats); the FK-guard mechanics live in `tests/fk_guard.rs`. All tests run against in-memory SQLite; there is
-//! no filesystem interaction.
+//! contract, stats); the FK-guard mechanics live in `tests/fk_guard.rs`.
+//! All tests run against in-memory SQLite; there is no filesystem
+//! interaction.
 
 use super::*;
 use crate::crdt::columns::{
@@ -361,9 +362,9 @@ fn stats_counts_live_rows_across_crdt_tables_only() {
     let conn = setup_cleanup_db();
     create_synced_table(&conn, "items");
     create_synced_table(&conn, "notes");
-    // A no-sync table must be excluded even though it has the same
-    // columns — the discovery walk keys on both the column and the
-    // `_no_sync` suffix rule.
+    // Synced, though `'%_no_sync'` matches its name as a LIKE pattern.
+    create_synced_table(&conn, "casino_sync");
+    // A local table carries no CRDT columns and is not counted.
     conn.execute(
         "CREATE TABLE local_cache_no_sync (id TEXT PRIMARY KEY, value TEXT)",
         [],
@@ -387,7 +388,7 @@ fn stats_counts_live_rows_across_crdt_tables_only() {
     .unwrap();
 
     let stats = get_crdt_stats(&conn).unwrap();
-    assert_eq!(stats.crdt_table_count, 2);
+    assert_eq!(stats.crdt_table_count, 3);
     assert_eq!(stats.live_row_count, 3);
     assert_eq!(stats.delete_log_row_count, 0);
 }
