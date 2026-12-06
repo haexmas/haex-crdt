@@ -1,6 +1,7 @@
 //! A table created by a migration that runs after the trigger version was
 //! already stored must still get its CRDT triggers: on reopen, and through
-//! the public `apply_migrations`.
+//! the public `apply_migrations`. A table definition the CRDT transform
+//! cannot parse fails the migration instead of creating an unsynced table.
 
 use std::sync::{Arc, Mutex};
 
@@ -97,4 +98,20 @@ fn apply_migrations_installs_triggers_on_tables_it_created() {
         .scan_dirty_tables()
         .unwrap()
         .contains(&"notes".to_string()));
+}
+
+#[test]
+fn create_table_the_transform_cannot_parse_fails_the_migration() {
+    let fx = Fixture::with_source(source(&[(
+        "0001_strict",
+        "CREATE TABLE strict_items (id TEXT PRIMARY KEY NOT NULL, title TEXT) WITHOUT ROWID, STRICT;",
+    )]));
+    let err = Database::open(fx.config.clone()).err().expect("open must fail");
+    assert!(
+        matches!(
+            err,
+            crate::Error::Database(crate::db::error::DatabaseError::ParseError { .. })
+        ),
+        "got {err:?}"
+    );
 }

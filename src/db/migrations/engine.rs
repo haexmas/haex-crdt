@@ -229,9 +229,22 @@ fn execute_statements(tx: &Transaction<'_>, content: &str, transform_ddl: bool) 
         .filter(|s| !s.is_empty())
     {
         let sql = match &transformer {
-            Some(t) => t
-                .transform_ddl_statement(statement)
-                .unwrap_or_else(|_| statement.to_string()),
+            Some(t) => match t.transform_ddl_statement(statement) {
+                Ok(sql) => sql,
+                // sqlparser does not understand every statement SQLite runs,
+                // so others pass through as written. A CREATE TABLE it cannot
+                // parse would silently lose its CRDT columns and never sync.
+                Err(error)
+                    if statement
+                        .split_whitespace()
+                        .take(2)
+                        .map(str::to_ascii_uppercase)
+                        .eq(["CREATE", "TABLE"]) =>
+                {
+                    return Err(error.into());
+                }
+                Err(_) => statement.to_string(),
+            },
             None => statement.to_string(),
         };
         tx.execute(&sql, [])?;
