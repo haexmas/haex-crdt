@@ -176,3 +176,11 @@ published to crates.io. R1, R2, R6, R7 and R9 were revised, R10–R12 added.
   `CARGO_REGISTRY_TOKEN` env and gives the `release` job `id-token: write`;
   `semver_check` is turned on and checked against 0.5.0; then the operator
   deletes the secret and revokes the token (FR-011).
+- **Done 2026-12-07**: 0.5.0 was published by the release job; the operator
+  added the trusted publisher. **Verified** for `semver_check`:
+  `cargo semver-checks --baseline-version 0.5.0` (nixpkgs 0.51.0) passes on
+  `main` (202 checks); the action installs cargo-semver-checks 0.52, which
+  needs Rust 1.93+ at runtime (ci.yml pins 1.96.0). In the release-plz 0.4.3
+  source (`semver_check.rs`): exit code 100 is reported as "API breaking
+  changes" in the proposal and raises the version like a breaking commit;
+  any other failure of the tool fails the run visibly.

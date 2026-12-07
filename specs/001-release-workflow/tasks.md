@@ -164,3 +164,16 @@ research items are R1, R6, R7, R9–R12.
 quickstart §6): trusted publisher on crates.io; remove `CARGO_REGISTRY_TOKEN`
 from the workflow, `id-token: write` on the release job,
 `semver_check = true`; delete the secret.
+
+---
+
+## Phase 8: Follow-up — trusted publishing (research R12)
+
+**Prerequisite**: 0.5.0 is on crates.io; the trusted publisher for
+`haex-crdt` (owner `haexmas`, repository `haex-crdt`, workflow
+`release.yml`) is configured (done 2026-12-07).
+
+- [X] T019 [US1] In `.github/workflows/release.yml` remove `CARGO_REGISTRY_TOKEN` from the release step's env, add `id-token: write` to the `release-plz-release` job's permissions, and update the header comment (R12).
+- [X] T020 [US1] In `release-plz.toml` set `semver_check = true` after checking `cargo semver-checks --baseline-version 0.5.0` locally (R12).
+- [X] T021 [US2] In `README.md` replace the `CARGO_REGISTRY_TOKEN` sentence with trusted publishing and the semver check (FR-012).
+- [X] T022 Run `actionlint` and `.code-checks/check.py`, commit, push `001-release-workflow-trusted-publishing`, open a PR, wait for `CI`. After merge the operator revokes the crates.io token and deletes the secret `CARGO_REGISTRY_TOKEN` (quickstart §6).
