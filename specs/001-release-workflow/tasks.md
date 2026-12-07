@@ -101,7 +101,7 @@ section reads correctly against the contract.
 
 - [X] T009 Run the repository's checks on the branch: `python3 .code-checks/check.py` (or the hook the repo configures), `cargo fmt --check` and `cargo build` inside `nix develop` (the version change must not break the build); confirm no secrets or absolute paths in the diff (`git diff main --stat`, `grep -n '/home/' release-plz.toml .github/workflows/release.yml`).
 - [X] T010 Mark tasks done in `specs/001-release-workflow/tasks.md`; commit in Conventional-Commits form, one commit per concern: `ci: add the release-plz release workflow` (T002–T003, body lists the pinned SHAs and their tags), `chore: set the version to 0.5.0 for the first release` (T006), `docs(readme): document releases and pin v0.5.0` (T007–T008). No attribution lines.
-- [ ] T011 Push `001-release-workflow` (on 403: `gh auth switch -u haexmas`) and open a PR against `main` whose body lists the operator prerequisites of plan.md (GitHub App, two secrets) and quickstart §2–§5 as the post-merge checks; wait for `CI` to pass.
+- [X] T011 Push `001-release-workflow` (on 403: `gh auth switch -u haexmas`) and open a PR against `main` whose body lists the operator prerequisites of plan.md (GitHub App, two secrets) and quickstart §2–§5 as the post-merge checks; wait for `CI` to pass.
 
 ---
 
