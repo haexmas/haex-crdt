@@ -95,8 +95,9 @@ pub struct GuardedWriteOptions {
     /// Schema mode for migrations: foreign keys are switched off before the
     /// transaction begins (so a `DROP TABLE` in a table rebuild cannot
     /// cascade into child tables), `PRAGMA foreign_key_check` runs before the
-    /// commit (any violation rolls back with
-    /// [`DatabaseError::ForeignKeyCheckFailed`]), and the previous setting is
+    /// commit (a row the write left without a parent rolls back with
+    /// [`DatabaseError::ForeignKeyCheckFailed`]; rows orphaned before the
+    /// write do not count), and the previous setting is
     /// restored afterwards. Also enables
     /// [`CrdtTransaction::copy_rows_verbatim`].
     pub schema_mode: bool,

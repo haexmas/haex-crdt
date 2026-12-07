@@ -14,7 +14,9 @@
 //!   failure never leaves the DB half-migrated. A migration statement that
 //!   begins, commits or rolls back a transaction is refused.
 //! - Foreign keys are off while a migration runs and `PRAGMA
-//!   foreign_key_check` runs before its commit. A `PRAGMA foreign_keys`
+//!   foreign_key_check` runs before its commit; it fails the migration on
+//!   rows the migration left without a parent, not on rows that were
+//!   orphaned before it ran. A `PRAGMA foreign_keys`
 //!   inside the migration is a no-op within the transaction, so without this
 //!   Drizzle's table rebuild (`DROP TABLE` of a parent) would cascade into
 //!   child tables, and their delete triggers would sync those cascaded
@@ -30,7 +32,7 @@
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use crate::crdt::cleanup::{foreign_key_check, with_fk_disabled};
+use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
@@ -230,8 +232,9 @@ fn apply_single_migration_tx(
         None => {}
     }
 
+    let orphans_before = foreign_key_violations(&tx)?;
     execute_statements(&tx, content, transform_ddl)?;
-    foreign_key_check(&tx)?;
+    foreign_key_check(&tx, &orphans_before)?;
     tx.execute(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],

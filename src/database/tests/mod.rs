@@ -36,6 +36,7 @@ use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
 mod clock;
 mod crate_objects;
 mod delegates;
+mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;
 mod insert_replace;

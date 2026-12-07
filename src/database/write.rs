@@ -21,7 +21,7 @@ use super::guard::{
 use super::read::query_rows;
 use super::schema::{self, SchemaChange};
 use super::Database;
-use crate::crdt::cleanup::foreign_key_check;
+use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations};
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::HlcService;
 use crate::db::core::execute::{assigned_columns, parse_crdt_write, transform_write};
@@ -298,6 +298,11 @@ impl Database {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(DatabaseError::from)?;
+        let orphans_before = if options.schema_mode {
+            Some(foreign_key_violations(&tx)?)
+        } else {
+            None
+        };
         let mut crdt_tx = CrdtTransaction {
             tx,
             hlc: &self.inner.hlc,
@@ -309,8 +314,8 @@ impl Database {
         };
         let value = f(&mut crdt_tx)?;
         crdt_tx.ensure_open()?;
-        if options.schema_mode {
-            foreign_key_check(&crdt_tx.tx)?;
+        if let Some(before) = &orphans_before {
+            foreign_key_check(&crdt_tx.tx, before)?;
         }
         crdt_tx.tx.commit().map_err(DatabaseError::from)?;
         Ok(value)

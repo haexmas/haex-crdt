@@ -174,8 +174,10 @@ pub enum DatabaseError {
     #[error("Transaction aborted: {reason}")]
     TransactionAborted { reason: String },
 
-    /// `PRAGMA foreign_key_check` found rows without a parent at the end of
-    /// a schema-mode write; the transaction was rolled back.
+    /// `PRAGMA foreign_key_check` found more rows without a parent at the
+    /// end of a migration or a schema-mode write than before it; the
+    /// transaction was rolled back. Rows that were orphaned before do not
+    /// count.
     #[error("Foreign key check failed in tables {tables:?}")]
     ForeignKeyCheckFailed { tables: Vec<String> },
 }
