@@ -186,6 +186,54 @@ fn a_later_migration_that_deletes_synced_rows_logs_stamped_deletes() {
     );
 }
 
+#[test]
+fn a_row_a_migration_deletes_and_inserts_again_reaches_a_peer() {
+    let fx = Fixture::with_source(source(&[ITEMS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    db.write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('a', 'x')", &[]))
+        .unwrap();
+    let peer = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    peer.apply_remote_changes(local_changes(&db)).unwrap();
+    drop(db);
+
+    let db = reopen_with(
+        fx,
+        &[
+            ITEMS,
+            (
+                "0002_reseed",
+                "DELETE FROM items WHERE id = 'a';\n--> statement-breakpoint\n\
+                 INSERT INTO items (id, title) VALUES ('a', 'y');",
+            ),
+        ],
+    )
+    .unwrap();
+    peer.apply_remote_changes(local_changes(&db)).unwrap();
+
+    assert_eq!(
+        count(
+            &peer,
+            "SELECT COUNT(*) FROM items WHERE id = 'a' AND title = 'y'"
+        ),
+        1,
+        "the reinserted row must not be shadowed by its own tombstone"
+    );
+}
+
+fn local_changes(db: &Database) -> Vec<crate::crdt::scanner::ColumnChange> {
+    ["haex_deleted_rows", "items"]
+        .into_iter()
+        .flat_map(|table| {
+            db.scan_table_for_local_changes(
+                table,
+                None,
+                crate::crdt::scanner::ScanFilters::default(),
+            )
+            .unwrap()
+        })
+        .collect()
+}
+
 const TAGS: (&str, &str) = (
     "0002_tags",
     "CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL, \
