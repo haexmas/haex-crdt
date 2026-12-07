@@ -1,15 +1,15 @@
 # release-plz configuration; see specs/001-release-workflow/research.md.
+# Every release is published to crates.io (R1); the last release is read
+# from crates.io.
 
 [workspace]
-# R1: read the last release from the git tags; never publish to a registry.
-git_only = true
 # R3: release only when the commit on main comes from a merged release PR.
 release_always = false
 # R4: only these commit types open a release PR; the others still appear
 # in the changelog once one does.
 release_commits = "^(feat|fix|perf|refactor)"
-# R7: there is no registry baseline to compare against; breaking changes
-# are declared in the commits.
+# R7: no published baseline before 0.5.0; turned on with R12, once it can
+# be checked against 0.5.0.
 semver_check = false
 # R8: the tag format of v0.1.0.
 git_tag_name = "v{{ version }}"
