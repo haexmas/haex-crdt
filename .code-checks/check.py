@@ -119,11 +119,8 @@ def _pattern(expression: str) -> re.Pattern[bytes]:
     return re.compile(expression.encode(), re.MULTILINE)
 
 
-# JavaScript has no naming rule every runner shares (``scripts/check-x.ts`` run by
-# ``node --test`` is a test file), so the name alone cannot tell a test file from
-# a production module. What can: a module that defines tests and also exports
-# something is production code with tests in it. Vitest's in-source block is one
-# by definition.
+# JavaScript has no shared test filename convention; modules defining tests and
+# exports are production code (for example, ``scripts/check-x.ts``).
 _JS_IN_SOURCE = _pattern(r"\bimport\.meta\.vitest\b")
 _JS_TEST_DEFINITION = _pattern(
     r"^[ \t]*(?:(?:describe|it|test)(?:\.\w+)*[ \t]*\([ \t]*['\"`]|Deno\.test[ \t]*\()"
@@ -133,13 +130,57 @@ _JS_EXPORT = _pattern(
 )
 
 
+# Regex literals can also start a control-statement body after its closing `)`.
+_JS_REGEX_AFTER = re.compile(
+    rb"(?:^|[(,=:\[!&|?{};+\-*%<>~^]|(?:^|[^\w$])(?:return|typeof|instanceof|in|of|new|delete"
+    rb"|void|throw|case|do|else|yield|await))$"
+)
+_JS_CONTROL_HEADER = re.compile(rb"(?:^|[^\w$])(?:if|while|for(?:\s+await)?|with|switch|catch)$")
+
+
+def _js_regex_after_control_header(data: bytes, index: int) -> bool:
+    prefix = data[:index].rstrip()
+    if not prefix.endswith(b")"):
+        return False
+    depth = 0
+    for position in range(len(prefix) - 1, -1, -1):
+        depth += (prefix[position] == ord(")")) - (prefix[position] == ord("("))
+        if depth == 0:
+            return _JS_CONTROL_HEADER.search(prefix[:position].rstrip()) is not None
+    return False
+
+
+def _js_regex_end(data: bytes, index: int) -> int | None:
+    """End of a regex literal at ``index``, or None if the slash is not one."""
+    if data[index + 1:index + 2] in (b"/", b"*") or (
+        not _js_regex_after_control_header(data, index)
+        and not _JS_REGEX_AFTER.search(data[max(0, index - 12):index].rstrip())
+    ):
+        return None
+    in_class, position = False, index + 1
+    while position < len(data) and data[position] not in b"\r\n":
+        current = data[position]
+        if current == ord("\\"):
+            position += 1
+        elif current in b"[]":
+            in_class = current == ord("[")
+        elif current == ord("/") and not in_class:
+            return position + 1
+        position += 1
+    return None
+
+
 def _mask_js_literals_and_comments(data: bytes) -> bytes:
-    """Blank JS strings and comments so marker matching only sees code."""
+    """Blank JS strings, regex literals and comments so marker matching only sees code."""
     masked = bytearray(data)
     index = 0
     while index < len(data):
         current = data[index]
-        if current in (ord("'"), ord('"'), ord("`")):
+        regex_end = _js_regex_end(data, index) if current == ord("/") else None
+        if regex_end is not None:
+            start = index
+            index = end = regex_end
+        elif current in (ord("'"), ord('"'), ord("`")):
             quote = current
             start = index
             index += 1
@@ -165,7 +206,7 @@ def _mask_js_literals_and_comments(data: bytes) -> bytes:
         else:
             index += 1
             continue
-        keep_quotes = data[start] in (ord("'"), ord('"'), ord("`"))
+        keep_quotes = regex_end is not None or data[start] in (ord("'"), ord('"'), ord("`"))
         for offset in range(start, end):
             if keep_quotes and offset in (start, end - 1):
                 continue
@@ -179,7 +220,7 @@ def _js_tests(data: bytes) -> re.Match[bytes] | None:
     in_source = _JS_IN_SOURCE.search(code)
     if in_source:
         return in_source
-    definition = _JS_TEST_DEFINITION.search(data)
+    definition = _JS_TEST_DEFINITION.search(code)
     return definition if definition and _JS_EXPORT.search(code) else None
 
 
@@ -189,10 +230,8 @@ _C_TESTS = _pattern(
 ).search
 _JVM_TESTS = _pattern(r"^[ \t]*@(?:Test|ParameterizedTest)\b").search
 # Whitespace and comments between Rust attributes and the item they belong to.
-# Every alternative can match a given stretch of text in exactly one way (a line
-# comment runs to the end of its line, a block comment to its first ``*/``), and
-# the repetition is not nested. Either kind of ambiguity makes the search try
-# every grouping of a few comment lines, which takes minutes instead of microseconds.
+# Each gap has one match and the repetition is not nested to avoid ambiguous
+# grouping of comment lines, which can make the search take minutes.
 _RUST_GAP = r"(?:\s|//[^\n]*(?![^\n])|/\*(?:[^*]|\*(?!/))*\*/)*"
 # What finds test code in a file of each language. Only asked about files that
 # are not test files, so a pattern may be as plain as the framework's own marker.
@@ -204,7 +243,13 @@ _INLINE_TESTS: dict[str, Callable[[bytes], "re.Match[bytes] | None"]] = {
         r"(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*\{"
     ).search,
     # Module-level only: a method named ``test_connection`` is production code.
-    ".py": _pattern(r"^(?:async[ \t]+)?def test_\w*[ \t]*\(|^class \w+\(.*\bTestCase\b.*\):").search,
+    # A production `Test…` class may start with that name but have no `test_…`
+    # methods; the two line kinds in between cannot both match, keeping misses linear.
+    ".py": _pattern(
+        r"^(?:async[ \t]+)?def test_\w*[ \t]*\(|^class \w+\(.*\bTestCase\b.*\):"
+        r"|^class Test\w*\b[^\n]*:[ \t]*\n(?:[ \t]+\S[^\n]*\n|[ \t]*\n)*?"
+        r"[ \t]+(?:async[ \t]+)?def test_\w*[ \t]*\("
+    ).search,
     ".go": _pattern(r"^func Test\w*\([ \t]*\w+[ \t]+\*testing\.T[ \t]*\)").search,
     ".cs": _pattern(r"^[ \t]*\[(?:Test|TestMethod|TestCase|Fact|Theory)\b[^\]]*\]").search,
     ".swift": _pattern(r":[ \t]*XCTestCase\b|^[ \t]*@Test\b").search,
