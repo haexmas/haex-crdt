@@ -2,7 +2,7 @@
 //! same-batch supersession, and the delete-shadow check. Split out of
 //! `engine.rs` per the file-size cap — this module is the pure decision
 //! logic; `engine.rs` still owns the structural checks that decide
-//! *eligibility* and the actual SQL write that follows selection.
+//! *eligibility*, and `phase.rs` runs the SQL write that follows selection.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use rusqlite::Transaction;
 use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::delete_propagation::{insert_suppressed_by_deletes, DeleteShadowMap};
-use crate::crdt::apply::policy_types::{ColumnDecision, RowInput, SignatureWrite};
+use crate::crdt::apply::policy_types::{ColumnDecision, IndexedChange, SignatureWrite};
 use crate::crdt::apply::report::{ApplyOutcome, ApplyReport, SkipReason, SkippedChange};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_is_newer;
@@ -34,21 +34,25 @@ pub(super) struct StagedColumn<'a> {
 /// wins) over the accepted columns. Populates `outcome`'s skip detail and
 /// counters for every column that does not survive. Returns the surviving
 /// columns in `changes` order.
+///
+/// `changes` and `eligible_indices` are those of the row's [`super::RowInput`],
+/// passed apart so a staged column borrows the batch, not the input.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_staged_columns<'a>(
     table_name: &str,
     decisions: Vec<ColumnDecision>,
-    row: &RowInput<'a>,
+    changes: &[IndexedChange<'a>],
+    eligible_indices: &[usize],
     column_hlcs: &serde_json::Map<String, JsonValue>,
     report: &mut ApplyReport,
     skipped: &mut Vec<SkippedChange>,
 ) -> Result<Vec<StagedColumn<'a>>> {
-    if decisions.len() != row.eligible_indices.len() {
+    if decisions.len() != eligible_indices.len() {
         return Err(DatabaseError::ValidationError {
             reason: format!(
                 "policy returned {} column decisions for {} eligible columns in table '{}'",
                 decisions.len(),
-                row.eligible_indices.len(),
+                eligible_indices.len(),
                 table_name
             ),
         }
@@ -56,8 +60,8 @@ pub(super) fn select_staged_columns<'a>(
     }
 
     let mut staged: Vec<StagedColumn<'a>> = Vec::new();
-    for (decision, &changes_idx) in decisions.into_iter().zip(row.eligible_indices.iter()) {
-        let indexed_change = &row.changes[changes_idx];
+    for (decision, &changes_idx) in decisions.into_iter().zip(eligible_indices.iter()) {
+        let indexed_change = &changes[changes_idx];
         let change = indexed_change.change;
 
         let (value, signature) = match decision {

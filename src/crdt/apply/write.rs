@@ -1,5 +1,5 @@
 //! The two SQL writers the apply loop ends in, wrapped in a savepoint so a
-//! NOT NULL / UNIQUE / PRIMARY KEY INSERT failure can be recovered per-row,
+//! constraint failure of an INSERT or UPDATE can be recovered per row,
 //! plus the signature-map helpers `SignatureApplyPolicy` uses to reproduce
 //! today's flat `[column]` replace-or-remove shape.
 //!
@@ -54,8 +54,8 @@ pub(super) fn in_row_savepoint(
     }
 }
 
-/// Roll back and release the row savepoint after a classified INSERT
-/// constraint failure, before the policy's `on_constraint` hook runs.
+/// Roll back and release the row savepoint after a classified constraint
+/// failure, before the write is retried or reported to `on_constraint`.
 pub(super) fn rollback_row_savepoint(tx: &Transaction<'_>) -> Result<(), DatabaseError> {
     tx.execute_batch(&format!(
         "ROLLBACK TO SAVEPOINT {ROW_SAVEPOINT}; RELEASE SAVEPOINT {ROW_SAVEPOINT}"

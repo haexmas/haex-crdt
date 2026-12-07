@@ -123,6 +123,12 @@ pub trait ApplyPolicy {
     /// savepoint has already been rolled back. Any other SQL error always
     /// aborts the batch regardless of this hook.
     ///
+    /// A UNIQUE or PRIMARY KEY violation can clear once a later row of the
+    /// batch releases the value, so the core retries that write at the end
+    /// of its phase and calls this hook only if it still fails. Other rows'
+    /// `after_row` may therefore run before it. A NOT NULL or CHECK
+    /// violation reaches the hook at once. The hook runs once per row.
+    ///
     /// Default: [`ConstraintDecision::Abort`].
     fn on_constraint(
         &mut self,
