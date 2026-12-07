@@ -138,8 +138,8 @@ Before the first run after merge (quickstart prerequisites):
 1. Create a GitHub App in the `haexmas` organisation: webhook off;
    repository permissions Contents: read & write, Pull requests: read &
    write; install it on haex-crdt only.
-2. Store its App ID and a private key as repository secrets
-   `RELEASE_PLZ_APP_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`.
+2. Store its Client ID and a private key as repository secrets
+   `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`.
 
 Without them the release workflow fails at token creation and nothing is
 released; the rest of the repository is unaffected.

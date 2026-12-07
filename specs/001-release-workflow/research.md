@@ -92,8 +92,8 @@ throwaway clone of `main` at `034a211` that has the tag `v0.1.0`.
 - **Decision (recommended, operator to confirm)**: a GitHub App owned by
   the `haexmas` organisation, installed on haex-crdt only, with repository
   permissions Contents: read & write and Pull requests: read & write; its
-  App ID and private key stored as the repository secrets
-  `RELEASE_PLZ_APP_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`. The workflow mints
+  Client ID and private key stored as the repository secrets
+  `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`. The workflow mints
   a short-lived installation token with `actions/create-github-app-token`.
 - **Rationale**: proposals opened with an App token start `ci.yml`
   normally; the token expires after an hour and is scoped to one

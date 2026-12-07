@@ -41,4 +41,4 @@ feature is in place.
 | `release-plz.toml` | this feature | git-only mode, tag format, release gating, changelog |
 | `.github/workflows/release.yml` | this feature | runs `release-pr` and `release` on push to `main` |
 | `CHANGELOG.md` | release-plz | written by the proposal; not edited by hand |
-| secrets `RELEASE_PLZ_APP_ID`, `RELEASE_PLZ_APP_PRIVATE_KEY` | operator | GitHub App credentials (research R6) |
+| secrets `RELEASE_PLZ_APP_CLIENT_ID`, `RELEASE_PLZ_APP_PRIVATE_KEY` | operator | GitHub App credentials (research R6) |
