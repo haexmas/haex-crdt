@@ -2,30 +2,36 @@
 
 SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Logical Clocks). Extracted from haex-vault 2.x (Legacy); consumed by `haex-vault` 3.x, which supersedes it.
 
-**Status**: `v0.5.0`. Trait foundation, HLC service, SQL transformers, trigger installer, scanner, cleanup, migration engine, apply pipeline, public `Database` facade, cross-process file locking, and the plan §8 end-to-end acceptance test all land. Dual-licensed **MIT OR Apache-2.0**. Depend on a release by its tag: `haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.5.0" }`; see [Releases](#releases) and [`CHANGELOG.md`](CHANGELOG.md).
+**Status**: `v0.5.0`. Trait foundation, HLC service, SQL transformers, trigger installer, scanner, cleanup, migration engine, apply pipeline, public `Database` facade, cross-process file locking, and the plan §8 end-to-end acceptance test all land. Dual-licensed **MIT OR Apache-2.0**. Depend on a release from crates.io, `haex-crdt = "0.5"`, or by its git tag; see [Releases](#releases) and [`CHANGELOG.md`](CHANGELOG.md).
 
 **Ownership**: source lived in haex-vault 2.x (Legacy). This repository is the extraction target; `haex-vault` 3.x depends on it. The surface only haex-vault 2.x needed (the JSON `DbConnection` layer with `execute` / `execute_with_crdt` / `select` / `select_with_crdt`, `PostWriteHook`, the `test-shims` feature) has been removed; the write path is `Database::write`, the read path `Database::read`.
 
 ## Releases
 
-**Pinning.** A release is a git tag `vX.Y.Z`; depend on it by tag, not by commit:
+**Depending on a release.** Every release `X.Y.Z` is published on [crates.io](https://crates.io/crates/haex-crdt) and tagged `vX.Y.Z` in this repository. Depend on it from crates.io:
+
+```toml
+haex-crdt = "0.5"
+```
+
+or by tag, not by commit:
 
 ```toml
 haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.5.0" }
 ```
 
-Tags are never moved, deleted or reused. The crate is not published to crates.io.
+Tags are never moved, deleted or reused; a published version is never replaced, only yanked.
 
-**Versions.** Versions follow semantic versioning and are derived from the Conventional Commits on `main`. Below 1.0, a breaking change (`!` or a `BREAKING CHANGE:` footer) raises the minor version, a `feat` raises the minor version, and a `fix` raises the patch version. [`CHANGELOG.md`](CHANGELOG.md) has one entry per release and marks every breaking change `[**breaking**]`; to upgrade, read the entries between your current tag and the new one.
+**Versions.** Versions follow semantic versioning and are derived from the Conventional Commits on `main`. Below 1.0, a breaking change (`!` or a `BREAKING CHANGE:` footer) raises the minor version (`0.5.0` → `0.6.0`); any other `feat`, `fix`, `perf` or `refactor` raises the patch version (`0.5.0` → `0.5.1`). [`CHANGELOG.md`](CHANGELOG.md) has one entry per release and marks every breaking change `[**breaking**]`; to upgrade, read the entries between your current version and the new one.
 
-**Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the tag and the GitHub release follow. Do not edit the version in `Cargo.toml` or create `v*` tags by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request.
+**Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the version is published on crates.io, then the tag and the GitHub release follow. Do not edit the version in `Cargo.toml`, create `v*` tags or run `cargo publish` by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request. It publishes with the secret `CARGO_REGISTRY_TOKEN`, a crates.io token limited to this crate, until crates.io trusted publishing replaces it.
 
 ## Scope
 
 Provided by this crate:
 
 - Encrypted SQLite storage (SQLCipher).
-- A migration engine with two journals — crate-owned CRDT bookkeeping and consumer-owned schema, per [plan §4.3](../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each migration runs with foreign keys off and a `PRAGMA foreign_key_check` before its commit, so a table rebuild does not cascade into child tables; rows a migration inserts or deletes in a synced table sync like any other write.
+- A migration engine with two journals — crate-owned CRDT bookkeeping and consumer-owned schema, per [plan §4.3](https://github.com/haex-space/haex-vault/blob/main/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each migration runs with foreign keys off and a `PRAGMA foreign_key_check` before its commit, so a table rebuild does not cascade into child tables; rows a migration inserts or deletes in a synced table sync like any other write.
 - HLC service (uhlc-based Hybrid Logical Clocks with SQLite-persisted state).
 - Column-level LWW CRDT infrastructure: schema transformer, trigger installer, scanner, apply pipeline.
 - Cleanup / retention utilities for deleted-row logs.
@@ -79,7 +85,7 @@ Opening the same DB file from **two processes** is rejected. As the very first s
 
 ## Roadmap
 
-Extracted from [plan §5](../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each slice ends with `cargo test` green.
+Extracted from [plan §5](https://github.com/haex-space/haex-vault/blob/main/docs/plans/2026-09-04-haex-crdt-extraction-plan.md). Each slice ends with `cargo test` green.
 
 - [x] **Batch A** — trait foundation, HLC service, transformers, error types (this slice).
 - [x] **Batch B** — trigger installer, scanner, cleanup ported and trimmed to the CRDT-generic surface.
@@ -93,7 +99,7 @@ Extracted from [plan §5](../haex-vault/docs/plans/2026-09-04-haex-crdt-extracti
 
 ## Sequence deviation from plan §7
 
-The [extraction plan §7](../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md) proposes a three-step sequence:
+The [extraction plan §7](https://github.com/haex-space/haex-vault/blob/main/docs/plans/2026-09-04-haex-crdt-extraction-plan.md) proposes a three-step sequence:
 
 1. Introduce traits inside `haex-vault` first (in-place refactor, no new repo).
 2. Cut a sub-crate under a `haex-vault` Cargo workspace.
