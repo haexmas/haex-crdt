@@ -9,7 +9,8 @@
 //!
 //! Business tables carry no soft-delete column. Deletes are hard-deletes on
 //! the source row plus one event row in [`DELETED_ROWS_TABLE`] — see the
-//! BEFORE-DELETE trigger.
+//! BEFORE-DELETE trigger. Inserting the row again removes its event row:
+//! the live row supersedes it — see the AFTER-INSERT trigger.
 //!
 //! Haex-vault-specific concerns (shared-space register cascade, per-space
 //! delete-log fanout, MLS-specific skip lists, consumer-schema column

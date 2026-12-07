@@ -36,6 +36,22 @@ pub(super) fn generate_insert_trigger_sql(
             .join(" AND ")
     };
 
+    // A row inserted again supersedes its tombstone. Both may carry the
+    // same HLC (a delete and an insert in one transaction share it), and a
+    // peer lets a tombstone shadow an insert on a tie, so the tombstone
+    // must not ship next to the live row. Every column of the new row
+    // carries an HLC at least as new as the tombstone's, so the row alone
+    // reaches the state here on every peer.
+    let retire_tombstone = if table_name == DELETED_ROWS_TABLE {
+        String::new()
+    } else {
+        format!(
+            "DELETE FROM {DELETED_ROWS_TABLE}
+            WHERE table_name = '{table_name}' AND row_pks = {};",
+            row_pks_json_sql(primary_key_columns, "NEW")
+        )
+    };
+
     format!(
         "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
             AFTER INSERT ON \"{table_name}\"
@@ -46,6 +62,8 @@ pub(super) fn generate_insert_trigger_sql(
             UPDATE \"{table_name}\"
             SET {COLUMN_HLCS_COLUMN} = {json_object}
             WHERE {pk_where};
+
+            {retire_tombstone}
 
             INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
             VALUES ('{table_name}', datetime('now'))
