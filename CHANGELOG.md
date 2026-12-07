@@ -1,0 +1,227 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.5.0](https://github.com/haexmas/haex-crdt/releases/tag/v0.5.0) - 2026-12-07
+
+### Added
+
+- *(apply)* [**breaking**] let the policy skip constraint violations of UPDATEs too
+- [**breaking**] configurable limit for one value or row
+- guarded SQL execution and schema changes for untrusted callers
+- report the tables of each committed transaction to an observer
+- *(database)* multi-statement CRDT write transactions
+- *(database)* [**breaking**] DatabaseBootstrap replaces DeviceIdProvider
+- *(columns)* [**breaking**] extend the _no_sync suffix from tables to columns
+- *(scanner)* make paginate_changes generic over a Paginable trait
+- *(scanner)* [**breaking**] add column_eq_filter to scan_table_for_local_changes
+- *(cleanup)* expose compute_cutoff pub
+- *(insert-transformer)* handle ON CONFLICT DO UPDATE with HLC injection
+- *(trigger)* [**breaking**] skip any haex_-prefixed column from trigger tracking
+- *(trigger)* [**breaking**] expose additional_skip_columns on TriggerInstallerConfig
+- *(hlc)* add new_for_testing shim behind test-shims feature
+- *(hlc)* [**breaking**] rename HlcError::DeviceIdProvider back to DeviceStore
+- *(db)* add fs2 vault lock to Database::open
+- *(store)* add public Store facade with open lifecycle + install_crdt backfill
+- *(crdt)* port apply pipeline with all-or-nothing signature contract
+- *(db)* port migrations engine with two-journal separation
+- *(crdt)* port scanner module trimmed to CRDT-generic surface
+- *(crdt)* port cleanup module trimmed to CRDT-generic surface
+- *(db)* port execute + execute_with_crdt shell with PostWriteSigner hook
+- *(db)* port database read-only shell trimmed to CRDT-generic surface
+- *(trigger)* port trigger installer trimmed to CRDT-generic surface
+
+### Fixed
+
+- correct release workflow review findings
+- *(trigger)* [**breaking**] let a row inserted again retire its tombstone
+- [**breaking**] review findings in CRDT write, apply and migration paths
+- *(trigger)* [**breaking**] let a row inserted again retire its tombstone
+- *(apply)* [**breaking**] retry a UNIQUE conflict that a later row of the batch resolves
+- *(stamp)* stamp the delete log before the rows it may precede
+- *(install)* record a table under the name it was created with
+- *(migrations)* keep the migration transaction open and refuse REPLACE tables behind comments
+- *(transformer)* read ON CONFLICT REPLACE from tokens, not raw text
+- *(cleanup)* count every CRDT table in get_crdt_stats
+- *(cleanup)* break a time tie by node id when picking max_pruned_hlc
+- *(apply)* [**breaking**] count each structural skip under its own reason
+- *(hlc)* log deletes made before the HLC is initialized
+- *(migrations)* [**breaking**] run each migration with foreign keys off and check them
+- *(hlc)* [**breaking**] report a stored HLC beyond the drift tolerance as a clock problem
+- *(preflight)* refuse an HLC whose parts are not plain digits
+- *(apply)* [**breaking**] treat a null primary-key value as an invalid row identity
+- *(trigger)* recreate triggers on reinstall and restore any missing one
+- *(write)* refuse connection pragmas and key rewrites through DO UPDATE or rowid
+- *(apply)* skip rows and values a peer produces legitimately instead of wedging sync
+- *(scanner)* keep tolerating a policy-owned signature encoding
+- *(guard)* protect the crate's triggers and bookkeeping tables from callers
+- *(database)* keep triggers in step with schema changes in every write
+- refuse synced tables whose key conflicts replace rows
+- *(database)* stamp rows that apply_migrations seeds, as open does
+- *(error)* write the connection, PRAGMA and I/O error messages in English
+- *(value)* reject REAL and TEXT values JSON cannot carry unchanged
+- *(insert-transformer)* match CRDT metadata columns case-insensitively in DO UPDATE SET
+- propagate SQL errors that were replaced by default values
+- fail on corrupt column HLC and signature maps instead of reading them as empty
+- *(migrations)* fail a CREATE TABLE the CRDT transform cannot parse
+- *(transformer)* refuse UPDATE OR REPLACE on synced tables
+- order HLCs numerically at any width, in Rust and SQL (P2-1) ([#63](https://github.com/haexmas/haex-crdt/pull/63))
+- *(write)* refuse UPDATEs of primary-key columns on synced tables
+- *(transformer)* refuse INSERT OR REPLACE on synced tables
+- *(write)* refuse transaction-control statements inside a write
+- *(trigger)* compare tracked columns binary so NOCASE edits are stamped
+- neue Spalte bekommt Baseline-Spalten-HLC auf bestehenden Zeilen
+- *(transformer)* keep the row HLC on UPDATEs confined to _no_sync columns
+- *(apply)* persist the remote HLC so a restart cannot reissue it
+- *(database)* install triggers on tables a later migration creates
+- *(apply)* preserve newer row updates across deletes
+- *(apply)* apply the delete-log before other tables in a batch
+- *(install)* refuse _no_sync tables in install_crdt
+- *(review)* type oversized remote apply errors
+- close guarded-write gaps found in review
+- observe changes in without-rowid tables
+- *(sync)* stamp explicitly opted-in no-sync tables
+- *(sync)* accept legacy BLOB signatures
+- *(sync)* stamp rows written before the HLC existed
+- *(sync)* [**breaking**] keep BLOB values and keys typed across sync
+- *(error)* pass database errors through typed
+- *(database)* harden read callbacks and panic cleanup
+- reapply local Spec Kit skill patches the CLI refresh dropped
+- refresh Spec Kit bootstrap and bundled workflow with current specify-cli
+- *(database)* erase SqlCipherKey's buffer on drop
+- *(trigger)* drop `INSERT OR REPLACE` on dirty_tables (issue #28)
+- *(apply)* classify PRIMARY KEY INSERT failures as recoverable
+- *(apply)* honor policy admission and successful write boundaries
+- *(tests)* use internal with_locked_conn and apply fmt
+- *(database)* revert a stray doc-comment line leaked from feat/bootstrap-hook
+- *(database)* use one provider UUID per open
+- *(migrations)* preserve upgrades from the released v0.1 bootstrap
+- *(apply)* reject malformed full remote HLCs
+- *(apply)* [**breaking**] refuse an over-drift batch before the transaction opens
+- *(hlc)* [**breaking**] give every HLC one 12h remote-drift tolerance
+- *(apply)* advance the clock past accepted HLCs, not received ones
+- *(hlc)* [**breaking**] report a remote-clock drift refusal as drift
+- *(apply)* [**breaking**] refuse reserved and _no_sync columns from remote changes
+- *(scanner)* ship _no_trigger columns again; that suffix gates triggers, not sync
+- *(scanner)* gate the filter identifier at the function boundary
+- *(scanner)* reject identifier-unsafe column_eq filter names
+- *(scanner)* honour the _no_trigger suffix rule when emitting changes
+- address PR 15 review findings
+- address PR 14 review findings
+- *(db)* address vault lock review findings
+- address PR 11 review findings
+- *(store)* address PR 10 review findings
+- *(crdt)* address follow-up PR 9 review
+- *(crdt)* address PR 9 apply review findings
+- *(db)* serialize concurrent migration application
+- *(crdt)* address scanner review findings
+- *(crdt)* address cleanup review findings
+- *(db)* address CodeRabbit write-path review
+- address C1 review findings
+- address trigger review findings
+- *(transformer)* reject CTAS rewrites
+- *(transformer)* reject unsafe inserts and preserve DDL
+
+### Other
+
+- *(specs)* mark the crates.io PR task done
+- *(specs)* land the crates.io revision in its own PR
+- *(specs)* record the feat bump check and the checkout pin
+- *(readme)* crates.io dependency and links that work on crates.io
+- package only the crate files for crates.io
+- publish releases to crates.io
+- *(specs)* publish releases to crates.io
+- *(specs)* mark the release PR task done
+- *(specs)* mark the release workflow tasks done
+- *(readme)* document releases and pin v0.5.0
+- set the version to 0.5.0 for the first release
+- add the release-plz release workflow
+- *(specs)* use the App client ID that create-github-app-token v3 expects
+- *(specs)* break the release workflow into tasks
+- *(specs)* plan the release workflow
+- *(specs)* specify the release workflow
+- *(spaex)* bump atoms to 8a575d7
+- *(spaex)* bump atoms to 7ea17d5 and install Spec Kit for claude and codex
+- *(speckit)* add generated Codex agent files
+- *(speckit)* add the codex files the setup left uncommitted
+- *(trigger)* move the trigger SQL into its own module
+- tighten the added-column and legacy-migration regression tests
+- *(spaex)* bump atoms to 2b006b9
+- build the docs with warnings as errors
+- fix the broken intra-doc links
+- *(tests)* split the last test files over 500 lines
+- *(claude)* turn off commit and PR attribution trailers
+- split the two production files over 500 lines
+- remove stale porting notes and correct the in-memory path claim
+- *(lock)* drop the lock_path field kept alive only for a linter
+- enforce code checks in pull requests
+- *(spaex)* adopt code-checks and plan-reuse atoms
+- *(spaex)* bump atoms to e7aa6a7
+- *(spaex)* bump atoms to a058b6d
+- *(spaex)* migrate decisions to schema 2
+- *(hlc)* [**breaking**] expose the HLC origin as a Uuid instead of a raw u128 node
+- move inline test modules into separate files
+- *(readme)* mark v0.4.0 as unreleased
+- *(readme)* name the Cargo.toml version 0.4.0
+- document that primary-key-only synced tables ship nothing
+- *(database)* make no-sync delete tests deterministic
+- run every test target of the package
+- *(spaex)* record cargo test overlap decision
+- *(coderabbit)* review spaex changes
+- *(spaex)* preserve constitution decisions
+- *(spaex)* bump atoms to f2be88b and rebuild the constitution
+- *(spaex)* bump atoms to f2be88b and rebuild the constitution
+- *(spaex)* exclude unrelated devshell changes
+- *(spaex)* bump atoms to a6e6a0a
+- *(spaex)* bump atoms to d70bb8f
+- clarify legacy haex-vault references
+- name the app haex-vault, the predecessor haex-vault 2.x
+- *(spaex)* bump atoms to d7af7c8
+- *(spaex)* stop tracking install.lock
+- *(spaex)* bump atoms to 3984c27
+- *(spaex)* adopt remaining haexmas/atoms molecules at 1e201c4
+- describe guarded writes, reads and schema mode
+- Merge pull request #38 from haexmas/fix/stamp-bootstrap-rows
+- [**breaking**] remove the haex-vault DbConnection layer
+- *(database)* document transaction byte accounting and query-only guard behavior
+- bump atoms revision for speckit CLI 1.0.11 pin
+- Merge pull request #30 from haexmas/fix/sqlcipherkey-zeroize
+- re-adopt spaex on the current manifest layout
+- *(trigger)* verify dirty timestamp refresh
+- *(device-id)* correct _no_trigger typo to _no_sync in DatabaseBootstrap docstring
+- *(apply)* cover primary key skip and abort guarantees
+- Merge pull request #25 from haexmas/feat/apply-policy
+- Document bootstrap method and test database helper
+- *(apply)* cover the ApplyPolicy hooks directly
+- *(apply)* satisfy clippy and rustfmt on the new ApplyPolicy code
+- *(apply)* update end-to-end acceptance test for ApplyOutcome
+- *(apply)* [**breaking**] widen apply_remote_changes with a transaction-aware ApplyPolicy
+- retry Rustup toolchain downloads
+- *(database)* [**breaking**] remove reconcile_device_id, provider is authoritative
+- *(migrations)* cover crate-journal drift and a legacy/current column clash
+- *(crdt)* [**breaking**] collapse the column suffix rules to _no_sync only
+- *(apply)* make the pre-transaction phase one named thing
+- Document HLC folding when applying remote row changes
+- *(scanner)* make ScanFilters Copy and finish the budget caveats
+- *(scanner)* keep the ScanFilters doc space-agnostic
+- *(scanner)* rename Paginable::hlc_timestamp to transaction_hlc
+- *(scanner)* [**breaking**] collapse the scan filters into ScanFilters
+- repin graphify-first-authoring to atoms 1.0.2 (97d2260)
+- adopt spaex + graphify-first-authoring molecule
+- *(columns)* [**breaking**] suffix CRDT metadata columns with _no_trigger — single skip rule
+- *(trigger)* swap haex_ prefix rule for _no_trigger suffix (design D-4 revised)
+- Revert "feat(trigger)!: expose additional_skip_columns on TriggerInstallerConfig"
+- *(table-names)* [**breaking**] apply _no_sync suffix uniformly to CRDT bookkeeping tables
+- *(v0.1.0)* dual-license MIT OR Apache-2.0, add CI, tag release
+- assert synchronized HLC preservation
+- *(acceptance)* add plan §8 end-to-end two-device sync test
+- *(store)* rename Store facade to Database
+- *(db)* rename PostWriteSigner -> PostWriteHook
+- cover trigger API documentation
+- drop tombstone terminology; add tests for previously-untested modules
+- Initial extraction skeleton with Batch A ported from haex-vault
