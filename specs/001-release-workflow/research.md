@@ -49,7 +49,8 @@ published to crates.io. R1, R2, R6, R7 and R9 were revised, R10–R12 added.
 - **Decision**: `release_commits = "^(feat|fix|perf|refactor)"`.
 - **Rationale**: **verified**: after a release, a lone `docs:` commit gives
   "no commit matches the `release_commits` regex"; a `fix:` gives 0.5.1; a
-  `feat!:` gives 0.6.0 (pre-1.0 rule of FR-001). Commits outside the filter
+  plain `feat:` also gives 0.5.1 (re-checked after a review change had
+  claimed a minor bump); a `feat!:` gives 0.6.0 (pre-1.0 rule of FR-001). Commits outside the filter
   still appear in the changelog once a matching commit opens the proposal.
   With the `include` list of R10, release-plz also ignores commits that
   touch no packaged file.
@@ -112,8 +113,9 @@ published to crates.io. R1, R2, R6, R7 and R9 were revised, R10–R12 added.
     its documented setup), install the toolchain pinned to ci.yml's
     `RUST_VERSION`, and pin the release-plz binary to `0.4.3` through the
     action's `version` input.
-  - Workflow-level `permissions: {}`; third-party actions pinned by full
-    commit SHA: `release-plz/action` v0.5.149 =
+  - Workflow-level `permissions: {}`; actions pinned by full commit SHA:
+    `actions/checkout` v4 = `11d5960a326750d5838078e36cf38b85af677262`,
+    `release-plz/action` v0.5.149 =
     `9e6a522cd311cdbedafbbb111a9aa82d2f97f90b`,
     `actions/create-github-app-token` v3.4.0 =
     `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`.
