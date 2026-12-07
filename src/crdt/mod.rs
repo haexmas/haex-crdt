@@ -1,6 +1,5 @@
-//! CRDT layer: HLC service, SQL transformer, trigger installer (pending
-//! port), scanner (pending port), cleanup (pending port), apply pipeline
-//! (pending port).
+//! CRDT layer: HLC service, SQL transformer, trigger installer, scanner,
+//! cleanup and apply pipeline.
 
 pub mod apply;
 pub mod cleanup;

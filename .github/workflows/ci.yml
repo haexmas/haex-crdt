@@ -6,6 +6,7 @@
 # - `cargo test --lib` (both feature configs) — library regressions
 # - `cargo test --features raw-connection --test end_to_end` — plan §8
 #   acceptance test
+# - `cargo doc` with `-D warnings` (both feature configs) — broken doc links
 #
 # Rust toolchain is pinned to `RUST_VERSION` via a full commit SHA of
 # `dtolnay/rust-toolchain`; the `rustfmt`/`clippy` components are installed
@@ -105,3 +106,28 @@ jobs:
           key: test-${{ matrix.features }}
       - name: cargo test (lib, integration targets incl. plan §8 acceptance, doctests)
         run: cargo test ${{ matrix.flags }}
+
+  doc:
+    name: Docs (${{ matrix.features }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - features: "default"
+            flags: ""
+          - features: "raw-connection"
+            flags: "--features raw-connection"
+    env:
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: doc-${{ matrix.features }}
+      - run: cargo doc --no-deps ${{ matrix.flags }}

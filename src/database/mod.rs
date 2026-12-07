@@ -30,7 +30,8 @@
 //! 1. Open the SQLCipher connection (`create_if_missing` decides whether a
 //!    missing file is created or errors).
 //! 2. Apply crate-owned CRDT bookkeeping migrations, then consumer
-//!    migrations (see [`crate::run_migrations`]).
+//!    migrations (see [`crate::run_migrations`]), each with foreign keys off
+//!    and a `PRAGMA foreign_key_check` before its commit.
 //! 3. Run the consumer's [`crate::DatabaseBootstrap`] hook inside a fresh
 //!    transaction the crate commits on `Ok` or rolls back on `Err`. The
 //!    hook returns the device UUID for this open and may write consumer-owned
@@ -44,11 +45,13 @@
 //! 6. Stamp rows written before the HLC existed — by the bootstrap hook or
 //!    a data-seeding migration — with one fresh HLC and a full column-HLC
 //!    map, and mark their tables dirty, so they sync like any other row.
-//!    Rows that already carry an HLC are left alone.
+//!    The delete-log entries of rows they deleted from a synced table are
+//!    stamped the same way. Rows that already carry an HLC are left alone.
 
 pub mod config;
 pub mod guard;
 mod install;
+mod read;
 pub mod schema;
 mod stamp;
 mod write;
@@ -57,7 +60,8 @@ pub use config::{
     DatabaseConfig, InstallCrdtOptions, SqlCipherKey, DEFAULT_TRIGGER_VERSION, MAX_VALUE_BYTES,
 };
 pub use guard::{GuardedWriteOptions, QueryRows, SqlAuthorizer, SqlGuard, SqlProgress};
-pub use write::{serialized_parameter_bytes, CrdtTransaction, ReadOnlyConnection};
+pub use read::ReadOnlyConnection;
+pub use write::{serialized_parameter_bytes, CrdtTransaction};
 
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -93,7 +97,6 @@ struct DatabaseInner {
     context: ConnectionContext,
     hlc: HlcService,
     signature_provider: Arc<dyn SignatureProvider>,
-    #[allow(dead_code)] // kept for future re-check / diagnostics
     migration_source: Arc<dyn MigrationSource>,
     device_uuid: Uuid,
     max_transaction_bytes: usize,
@@ -184,7 +187,7 @@ impl Database {
 
     /// Tells `observer` which tables each committed transaction changed, whatever wrote them: a
     /// [`Self::write`], a remote batch applied by the apply pipeline, or raw SQL through
-    /// [`Self::with_connection`]. Replaces the previous observer.
+    /// `with_connection` (feature `raw-connection`). Replaces the previous observer.
     ///
     /// The observer runs on the writing thread inside SQLite's commit hook, with the connection
     /// still locked: it must return quickly, must not touch this `Database`, and should only
@@ -218,12 +221,13 @@ impl Database {
     /// Re-run the migration engine. `Database::open` already calls this once,
     /// so callers only need it after they mutate the connection out-of-band
     /// (e.g. a test that resets state) or when driving a redundant retry.
-    /// Tables the migrations created get their CRDT triggers before this
-    /// returns.
+    /// Tables the migrations created get their CRDT triggers, and rows the
+    /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
             let report = run_migrations(conn, self.inner.migration_source.as_ref())?;
             ensure_triggers_for_all_tables(conn)?;
+            stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
             Ok(report)
         })
     }

@@ -6,8 +6,6 @@
 //! integration decision D-1, that suffix is the sole rule the CRDT layer
 //! uses to exclude a table from sync — the crate's own bookkeeping follows
 //! the same convention user tables must follow.
-//!
-//! Additional table names land here as their owning modules are ported.
 
 /// Storage for CRDT-scoped configuration rows (HLC timestamps, etc.).
 pub const TABLE_CRDT_CONFIGS: &str = "haex_crdt_configs_no_sync";

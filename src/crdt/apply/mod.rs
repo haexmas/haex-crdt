@@ -21,6 +21,7 @@
 mod delete_propagation;
 mod engine;
 mod grouping;
+mod phase;
 mod policy;
 mod policy_types;
 mod preflight;
@@ -39,7 +40,10 @@ pub use policy_types::{
 };
 pub use preflight::{preflight_batch, verify_all_signatures};
 pub use preimage::{column_sig_preimage, column_sig_preimage_from_parts};
-pub use report::{ApplyOutcome, ApplyReport, SkipReason, SkippedChange};
+pub use report::{
+    ApplyOutcome, ApplyReport, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason,
+    SkippedChange,
+};
 pub use signature_policy::SignatureApplyPolicy;
 
 pub use delete_propagation::{delete_shadows_insert, should_propagate_delete};

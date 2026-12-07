@@ -18,6 +18,7 @@
 use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc_order;
 use crate::db::error::DatabaseError;
+use crate::db::init::discover_crdt_tables;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,8 @@ impl<'a> ForeignKeyGuard<'a> {
 
 impl Drop for ForeignKeyGuard<'_> {
     fn drop(&mut self) {
+        // `Drop` cannot report an error; `with_fk_disabled` is the variant
+        // that surfaces a failed restore.
         let _ = restore_foreign_keys(self.conn, self.was_enabled);
     }
 }
@@ -79,9 +82,12 @@ where
     conn.execute("PRAGMA foreign_keys = OFF", [])
         .map_err(E::from)?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(conn)));
-    let _ = restore_foreign_keys(conn, was_enabled);
+    let restored = restore_foreign_keys(conn, was_enabled);
     match result {
-        Ok(r) => r,
+        // A failed restore leaves enforcement off on the shared connection,
+        // so it must surface; an error from `f` takes precedence over it.
+        Ok(Ok(value)) => restored.map(|()| value).map_err(E::from),
+        Ok(Err(error)) => Err(error),
         Err(payload) => std::panic::resume_unwind(payload),
     }
 }
@@ -192,8 +198,9 @@ where
 #[serde(rename_all = "camelCase")]
 pub struct CrdtStats {
     /// Live rows across every CRDT-managed table (identified by the
-    /// presence of the row-level HLC column). Excludes `_no_sync` tables,
-    /// SQLite internals, and the delete-log table itself.
+    /// presence of the row-level HLC column, as
+    /// [`crate::discover_crdt_tables`] does), excluding the delete-log table
+    /// itself. A `_no_sync` table never carries that column.
     pub live_row_count: i64,
     /// Number of CRDT-managed tables discovered.
     pub crdt_table_count: i64,
@@ -207,19 +214,12 @@ pub fn get_crdt_stats(conn: &Connection) -> Result<CrdtStats, DatabaseError> {
     let mut live_row_count: i64 = 0;
     let mut crdt_table_count: i64 = 0;
 
-    let mut stmt = conn.prepare(&format!(
-        "SELECT m.name FROM sqlite_master m \
-         WHERE m.type = 'table' \
-         AND m.name NOT LIKE 'sqlite_%' \
-         AND m.name NOT LIKE '%_no_sync' \
-         AND m.name != ?1 \
-         AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) WHERE name = '{HLC_TIMESTAMP_COLUMN}')"
-    ))?;
-
-    let table_names: Vec<String> = stmt
-        .query_map([DELETED_ROWS_TABLE], |row| row.get(0))?
-        .collect::<Result<Vec<String>, _>>()?;
-    drop(stmt);
+    // The same discovery the trigger installer and the stamp pass use. A
+    // name filter would disagree with them: LIKE reads `_` as a wildcard,
+    // so `'%_no_sync'` also matches a synced table such as `casino_sync`.
+    let table_names = discover_crdt_tables(conn)?
+        .into_iter()
+        .filter(|name| name != DELETED_ROWS_TABLE);
 
     for table_name in table_names {
         crdt_table_count += 1;
@@ -231,13 +231,11 @@ pub fn get_crdt_stats(conn: &Connection) -> Result<CrdtStats, DatabaseError> {
         live_row_count += count;
     }
 
-    let delete_log_row_count: i64 = conn
-        .query_row(
-            &format!("SELECT COUNT(*) FROM \"{DELETED_ROWS_TABLE}\""),
-            [],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
+    let delete_log_row_count: i64 = conn.query_row(
+        &format!("SELECT COUNT(*) FROM \"{DELETED_ROWS_TABLE}\""),
+        [],
+        |row| row.get(0),
+    )?;
 
     Ok(CrdtStats {
         live_row_count,
@@ -266,7 +264,7 @@ fn read_max_prunable_hlc(
                          WHERE {HLC_TIMESTAMP_COLUMN} IS NOT NULL \
                          ORDER BY {} \
                          LIMIT 1",
-                        hlc_order::sql_time_order_desc(HLC_TIMESTAMP_COLUMN)
+                        hlc_order::sql_order_desc(HLC_TIMESTAMP_COLUMN)
                     ),
                     [],
                     |row| row.get(0),
@@ -287,7 +285,7 @@ fn read_max_prunable_hlc(
                          ORDER BY {} \
                          LIMIT 1",
                         hlc_order::sql_time_lt(HLC_TIMESTAMP_COLUMN, "?1"),
-                        hlc_order::sql_time_order_desc(HLC_TIMESTAMP_COLUMN)
+                        hlc_order::sql_order_desc(HLC_TIMESTAMP_COLUMN)
                     ),
                     [hlc_order::u64_time_key(cutoff)],
                     |row| row.get(0),
@@ -346,6 +344,23 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
     let ns_per_day: u64 = 24 * 60 * 60 * 1_000_000_000;
     let retention_ns = u64::from(retention_days).saturating_mul(ns_per_day);
     current_hlc_num.saturating_sub(retention_ns)
+}
+
+/// Runs `PRAGMA foreign_key_check`; any violation is
+/// [`DatabaseError::ForeignKeyCheckFailed`] with the child tables. The
+/// partner of [`with_fk_disabled`] for writes that change the schema: with
+/// enforcement off, this is what still refuses an orphaned row.
+pub(crate) fn foreign_key_check(tx: &Transaction) -> Result<(), DatabaseError> {
+    let mut statement = tx.prepare("PRAGMA foreign_key_check")?;
+    let tables = statement
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()?;
+    if tables.is_empty() {
+        return Ok(());
+    }
+    Err(DatabaseError::ForeignKeyCheckFailed {
+        tables: tables.into_iter().collect(),
+    })
 }
 
 /// Returns whether SQLite foreign-key enforcement is currently enabled.

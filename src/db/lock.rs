@@ -31,7 +31,6 @@ pub struct DatabaseLock {
     /// Keeps the OS-level lock alive. Must stay owned for the whole duration
     /// of the open database — closing this handle releases the advisory lock.
     handle: File,
-    lock_path: PathBuf,
     /// The database file path this lock is guarding (canonicalized). Retained
     /// so callers can verify which database is currently mounted.
     database_path: PathBuf,
@@ -102,7 +101,6 @@ impl DatabaseLock {
 
         Ok(Self {
             handle,
-            lock_path,
             database_path: normalized,
         })
     }
@@ -221,14 +219,13 @@ fn classify_try_lock_error(lock_path: &Path, source: io::Error) -> DatabaseLockE
 
 impl Drop for DatabaseLock {
     fn drop(&mut self) {
-        // Best-effort release. The OS would also release on handle close,
-        // but doing it explicitly lets us catch double-drop bugs in tests.
+        // Best-effort release: `Drop` cannot report an error, and closing
+        // the handle right after releases the lock anyway.
         let _ = fs2::FileExt::unlock(&self.handle);
         // Do NOT delete the lock file: deletion creates a TOCTOU race where a
         // concurrent acquirer may recreate+open the file between our unlock
         // and remove, ending up with two live handles both holding exclusive
         // locks. The file is cheap (0 bytes on disk) so we leave it in place.
-        let _ = &self.lock_path; // keep field live (linter)
     }
 }
 

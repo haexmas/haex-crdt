@@ -79,10 +79,19 @@ pub(super) fn emit_row_changes(
         }
     }
 
+    // A corrupt map must not read as empty: every column would then fall
+    // back to the row HLC and could overwrite newer values on the peers.
     let column_hlcs: HashMap<String, String> = match row_map.get(COLUMN_HLCS_COLUMN) {
-        Some(JsonValue::String(s)) => serde_json::from_str(s).unwrap_or_default(),
+        Some(JsonValue::String(s)) => {
+            serde_json::from_str(s).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                source,
+            })?
+        }
         _ => HashMap::new(),
     };
+    // An apply policy may own the signature column with its own encoding
+    // (`SignatureWrite::Keep`), so anything but a JSON object ships no sig.
     let column_sigs_map: serde_json::Map<String, JsonValue> = row_map
         .get(COLUMN_SIGS_COLUMN)
         .and_then(JsonValue::as_str)

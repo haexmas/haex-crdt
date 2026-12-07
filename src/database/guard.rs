@@ -11,6 +11,12 @@
 //! statement, so the authorizer sees them too, with
 //! [`AuthContext::accessor`] set to the trigger name (`z_dirty_<table>_*`).
 //!
+//! - In [`Database::write_guarded`] the crate's own rule runs before the
+//!   authorizer: the caller may not write, alter or drop the delete log or a
+//!   `haex_crdt_*` / `haex_app_migrations_*` bookkeeping table; only the
+//!   CRDT triggers the statement fires write them. Without this a caller
+//!   could switch off stamping for every later write. Creating or dropping a
+//!   CRDT trigger is refused in every write, before the statement runs.
 //! - In [`Database::read_guarded`] the authorizer is combined with the
 //!   read-only rule of [`Database::read`]: a statement passes only when both
 //!   allow it.
@@ -42,8 +48,13 @@ use rusqlite::{Connection, ErrorCode};
 
 use super::{CrdtTransaction, Database, ReadOnlyConnection};
 use crate::crdt::cleanup::with_fk_disabled;
+use crate::crdt::columns::DELETED_ROWS_TABLE;
+use crate::crdt::trigger::is_crdt_trigger;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
+use crate::table_names::{
+    TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
+};
 
 /// Decides every access SQLite reports while it prepares the caller's
 /// statement. See [`rusqlite::hooks::AuthAction`] for the actions.
@@ -168,6 +179,41 @@ pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
     }
 }
 
+/// The rule in front of the consumer's authorizer in a guarded write: the
+/// caller's statement may not touch the crate's bookkeeping tables; the CRDT
+/// triggers it fires may write them.
+fn crate_rule(context: &AuthContext<'_>) -> Authorization {
+    let fired_by_crdt_trigger = context.accessor.is_some_and(is_crdt_trigger);
+    let denied = match context.action {
+        AuthAction::Insert { table_name }
+        | AuthAction::Delete { table_name }
+        | AuthAction::Update { table_name, .. } => {
+            !fired_by_crdt_trigger && is_crate_table(table_name)
+        }
+        AuthAction::DropTable { table_name, .. } | AuthAction::AlterTable { table_name, .. } => {
+            is_crate_table(table_name)
+        }
+        _ => false,
+    };
+    if denied {
+        Authorization::Deny
+    } else {
+        Authorization::Allow
+    }
+}
+
+fn is_crate_table(name: &str) -> bool {
+    [
+        DELETED_ROWS_TABLE,
+        TABLE_CRDT_CONFIGS,
+        TABLE_CRDT_DIRTY_TABLES,
+        TABLE_CRDT_MIGRATIONS,
+        TABLE_APP_MIGRATIONS,
+    ]
+    .iter()
+    .any(|table| name.eq_ignore_ascii_case(table))
+}
+
 /// Installs the read-only rule as the connection's authorizer.
 pub(crate) fn install_read_only(conn: &Connection) -> rusqlite::Result<()> {
     conn.authorizer(Some(|context: AuthContext<'_>| read_only_rule(&context)))
@@ -211,7 +257,12 @@ fn install(
     let authorizer = Arc::clone(&guard.authorizer);
     match scope {
         GuardScope::Write => {
-            conn.authorizer(Some(move |context: AuthContext<'_>| authorizer(&context)))?
+            conn.authorizer(Some(move |context: AuthContext<'_>| {
+                match crate_rule(&context) {
+                    Authorization::Allow => authorizer(&context),
+                    denied => denied,
+                }
+            }))?
         }
         GuardScope::Read => conn.authorizer(Some(move |context: AuthContext<'_>| {
             match read_only_rule(&context) {

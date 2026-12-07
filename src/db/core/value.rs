@@ -64,7 +64,8 @@ impl ValueConverter {
     }
 
     /// Converts an owned `SqlValue` to JSON by delegating to
-    /// [`convert_value_ref_to_json`].
+    /// [`convert_value_ref_to_json`]; a value that function rejects becomes
+    /// `null`.
     pub fn rusqlite_value_to_json(sql_value: &SqlValue) -> JsonValue {
         let value_ref = match sql_value {
             SqlValue::Null => ValueRef::Null,
@@ -80,17 +81,28 @@ impl ValueConverter {
 /// Converts a `rusqlite::ValueRef` into a `serde_json::Value`. BLOBs become
 /// the tagged object `{"$blob_hex":"<lowercase hex>"}` (see
 /// [`BLOB_HEX_TAG`]) because JSON cannot carry raw bytes.
+///
+/// A REAL that JSON cannot represent (±Inf, NaN) and TEXT that is not valid
+/// UTF-8 are a [`DatabaseError::ValidationError`]: the sync path would
+/// otherwise ship and sign a different value than the one stored.
 pub fn convert_value_ref_to_json(value_ref: ValueRef) -> Result<JsonValue, DatabaseError> {
     let json_val = match value_ref {
         ValueRef::Null => JsonValue::Null,
         ValueRef::Integer(i) => JsonValue::Number(i.into()),
-        ValueRef::Real(f) => JsonValue::Number(
-            serde_json::Number::from_f64(f).unwrap_or_else(|| serde_json::Number::from(0)),
-        ),
-        ValueRef::Text(t) => {
-            let s = String::from_utf8_lossy(t).to_string();
-            JsonValue::String(s)
+        ValueRef::Real(f) => {
+            JsonValue::Number(serde_json::Number::from_f64(f).ok_or_else(|| {
+                DatabaseError::ValidationError {
+                    reason: format!("REAL value {f} cannot be represented in JSON"),
+                }
+            })?)
         }
+        ValueRef::Text(t) => JsonValue::String(
+            std::str::from_utf8(t)
+                .map_err(|error| DatabaseError::ValidationError {
+                    reason: format!("TEXT value is not valid UTF-8: {error}"),
+                })?
+                .to_string(),
+        ),
         ValueRef::Blob(b) => {
             let mut tagged = serde_json::Map::with_capacity(1);
             tagged.insert(BLOB_HEX_TAG.to_string(), JsonValue::String(encode_hex(b)));

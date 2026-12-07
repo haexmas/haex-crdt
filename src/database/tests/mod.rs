@@ -34,6 +34,7 @@ use crate::migration::{MigrationName, StaticMigrationSource};
 use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
 
 mod clock;
+mod crate_objects;
 mod delegates;
 mod guarded;
 mod guarded_schema;
@@ -47,6 +48,7 @@ mod pk_update;
 mod stamp;
 mod tx_control;
 mod write;
+mod write_schema;
 
 pub(super) fn source(entries: &[(&str, &str)]) -> Arc<StaticMigrationSource> {
     let mut m = BTreeMap::new();

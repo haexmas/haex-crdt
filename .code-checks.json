@@ -3,13 +3,7 @@
     ".specify/*"
   ],
   "baseline": {
-    "max-lines": {
-      "src/crdt/apply/engine.rs": 545,
-      "src/crdt/cleanup/tests.rs": 572,
-      "src/crdt/trigger/tests.rs": 831,
-      "src/database/write.rs": 552,
-      "src/db/migrations/tests.rs": 658
-    },
+    "max-lines": {},
     "inline-tests": []
   }
 }

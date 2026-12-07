@@ -1,5 +1,5 @@
 //! The two SQL writers the apply loop ends in, wrapped in a savepoint so a
-//! NOT NULL / UNIQUE / PRIMARY KEY INSERT failure can be recovered per-row,
+//! constraint failure of an INSERT or UPDATE can be recovered per row,
 //! plus the signature-map helpers `SignatureApplyPolicy` uses to reproduce
 //! today's flat `[column]` replace-or-remove shape.
 //!
@@ -13,6 +13,7 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::Transaction;
 
 use crate::crdt::apply::policy_types::SignatureWrite;
+use crate::crdt::apply::report::ConstraintKind;
 use crate::crdt::apply::row::StagedColumn;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::trigger::ColumnInfo;
@@ -20,8 +21,8 @@ use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 
 /// A row's INSERT/UPDATE either landed, or failed with a raw `rusqlite`
-/// error the caller must classify (only an INSERT's NOT NULL / UNIQUE /
-/// PRIMARY KEY failure is recoverable — see [`classify_insert_constraint`]).
+/// error the caller must classify (only a constraint violation is
+/// recoverable — see [`classify_constraint`]).
 pub(super) enum WriteOutcome {
     Written,
     SqlFailure(rusqlite::Error),
@@ -32,8 +33,7 @@ const ROW_SAVEPOINT: &str = "haex_apply_row";
 /// Wrap `write_fn` in a SQLite savepoint: on success, release it; on
 /// failure, return the raw error for the caller to classify (constraint
 /// failures are handled by the caller rolling back the savepoint itself,
-/// since only an INSERT's NOT NULL/UNIQUE/PRIMARY KEY failure is recoverable
-/// and the caller is the one that knows which statement kind this was).
+/// since only a classified constraint violation is recoverable).
 pub(super) fn in_row_savepoint(
     tx: &Transaction<'_>,
     write_fn: impl FnOnce() -> rusqlite::Result<usize>,
@@ -54,8 +54,8 @@ pub(super) fn in_row_savepoint(
     }
 }
 
-/// Roll back and release the row savepoint after a classified INSERT
-/// constraint failure, before the policy's `on_insert_constraint` hook runs.
+/// Roll back and release the row savepoint after a classified constraint
+/// failure, before the write is retried or reported to `on_constraint`.
 pub(super) fn rollback_row_savepoint(tx: &Transaction<'_>) -> Result<(), DatabaseError> {
     tx.execute_batch(&format!(
         "ROLLBACK TO SAVEPOINT {ROW_SAVEPOINT}; RELEASE SAVEPOINT {ROW_SAVEPOINT}"
@@ -63,30 +63,26 @@ pub(super) fn rollback_row_savepoint(tx: &Transaction<'_>) -> Result<(), Databas
     Ok(())
 }
 
-/// Classify a SQL error from an INSERT statement as a recoverable NOT NULL,
-/// UNIQUE, or PRIMARY KEY constraint violation, or `None` for anything else
-/// (which always aborts the batch regardless of any policy hook).
+/// Classify a SQL error from a row's INSERT or UPDATE as a recoverable NOT
+/// NULL, UNIQUE, PRIMARY KEY or CHECK constraint violation, or `None` for
+/// anything else (which always aborts the batch regardless of any policy
+/// hook).
 ///
 /// SQLite renders a PRIMARY KEY conflict with the same message text as a
 /// UNIQUE conflict ("UNIQUE constraint failed: ..."); only the extended
 /// error code (1555 vs 2067) tells them apart, which is why this matches on
 /// `ffi_err.extended_code` rather than the message string.
-pub(super) fn classify_insert_constraint(
-    err: &rusqlite::Error,
-) -> Option<super::report::SkipReason> {
-    use super::report::SkipReason;
-    if let rusqlite::Error::SqliteFailure(ffi_err, _) = err {
-        if ffi_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL {
-            return Some(SkipReason::InsertNotNull);
-        }
-        if ffi_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE {
-            return Some(SkipReason::InsertUnique);
-        }
-        if ffi_err.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY {
-            return Some(SkipReason::InsertPrimaryKey);
-        }
+pub(super) fn classify_constraint(err: &rusqlite::Error) -> Option<ConstraintKind> {
+    let rusqlite::Error::SqliteFailure(ffi_err, _) = err else {
+        return None;
+    };
+    match ffi_err.extended_code {
+        rusqlite::ffi::SQLITE_CONSTRAINT_NOTNULL => Some(ConstraintKind::NotNull),
+        rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE => Some(ConstraintKind::Unique),
+        rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY => Some(ConstraintKind::PrimaryKey),
+        rusqlite::ffi::SQLITE_CONSTRAINT_CHECK => Some(ConstraintKind::Check),
+        _ => None,
     }
-    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -242,11 +238,19 @@ fn merge_sigs_json(
         .map(|v| v as &dyn rusqlite::ToSql)
         .collect();
     let mut stmt = tx.prepare(&sql)?;
-    let existing: String = stmt
-        .query_row(&*param_refs, |r| r.get::<_, String>(0))
-        .unwrap_or_else(|_| "{}".to_string());
-    let mut map: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(&existing).unwrap_or_default();
+    // The row exists (the caller only merges for an UPDATE); a NULL map is
+    // empty, but a read error or corrupt map must not wipe the other
+    // columns' signatures.
+    let existing: Option<String> = stmt.query_row(&*param_refs, |r| r.get(0))?;
+    let mut map: serde_json::Map<String, serde_json::Value> = match existing.as_deref() {
+        None => serde_json::Map::new(),
+        Some(raw) => {
+            serde_json::from_str(raw).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_SIGS_COLUMN} of a row in '{table_name}'"),
+                source,
+            })?
+        }
+    };
     for s in staged {
         match &s.signature {
             SignatureWrite::Replace(Some(sig)) => {

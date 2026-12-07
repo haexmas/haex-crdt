@@ -113,6 +113,16 @@ pub enum HlcError {
     /// fix is a clock-skew investigation, not a parser one.
     #[error("Remote HLC '{hlc}' is outside the local clock's drift tolerance: {reason}")]
     RemoteTimestampOutOfTolerance { hlc: String, reason: String },
+    /// The latest timestamp this database issued or accepted lies further
+    /// beyond the local clock than [`MAX_REMOTE_HLC_DRIFT`], so the HLC
+    /// cannot resume from it, and starting below it would hand out
+    /// timestamps older than ones already used. The system clock is almost
+    /// certainly behind (set back, or reset); the fix is the clock, not the
+    /// stored value.
+    #[error(
+        "the stored HLC '{persisted}' lies more than the drift tolerance ahead of the local clock; check the system clock: {reason}"
+    )]
+    PersistedTimestampAhead { persisted: String, reason: String },
     #[error("HLC mutex was poisoned")]
     MutexPoisoned,
     #[error("Failed to create node ID: {0}")]
@@ -125,8 +135,8 @@ pub enum HlcError {
     HexDecode(String),
     #[error("UTF-8 conversion error: {0}")]
     Utf8Error(String),
-    /// The consumer-supplied [`DeviceIdProvider`] failed to yield a device
-    /// UUID. Named after the Tauri-store terminology used on the vault side
+    /// The consumer's device-id source (see [`crate::DatabaseBootstrap`])
+    /// failed to yield a device UUID. Named after the Tauri-store terminology used on the vault side
     /// (where these errors typically originate) rather than after the trait,
     /// so callers can pattern-match a single "device store lookup failed"
     /// arm regardless of which provider implementation is in play.
@@ -169,7 +179,7 @@ impl HlcService {
 
     /// Initializes this instance in-place from the given DB connection.
     ///
-    /// Unlike [`try_initialize`] this mutates the existing `Arc<Mutex<Option<HLC>>>`,
+    /// Unlike [`Self::try_initialize`] this mutates the existing `Arc<Mutex<Option<HLC>>>`,
     /// so clones held by previously registered closures (e.g. the `current_hlc`
     /// UDF) immediately see the initialized state.
     pub fn initialize_in_place(
@@ -208,9 +218,10 @@ impl HlcService {
 
         if let Some(last_timestamp) = Self::load_last_timestamp(conn)? {
             hlc.update_with_timestamp(&last_timestamp).map_err(|e| {
-                HlcError::Parse(format!(
-                    "Failed to update HLC with persisted timestamp: {e:?}"
-                ))
+                HlcError::PersistedTimestampAhead {
+                    persisted: last_timestamp.to_string(),
+                    reason: format!("{e:?}"),
+                }
             })?;
         }
 

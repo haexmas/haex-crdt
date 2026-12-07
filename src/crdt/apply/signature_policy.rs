@@ -11,12 +11,30 @@
 //! passed — and proposes [`SignatureWrite::Replace`] with the change's raw
 //! `sig`, reproducing today's flat `[column]` replace-or-remove map via the
 //! core's generic write.
+//!
+//! Two inputs a peer can produce legitimately would otherwise abort every
+//! retry of the batch and wedge sync, so the row or column is skipped and
+//! recorded in [`crate::crdt::apply::ApplyOutcome::skipped`] instead:
+//!
+//! - a value that does not decode (a malformed `{"$blob_hex":…}` tag) skips
+//!   that column ([`crate::crdt::apply::SkipReason::Policy`]);
+//! - a row whose INSERT or UPDATE violates a constraint skips that row
+//!   ([`crate::crdt::apply::SkipReason::Constraint`]). A NOT NULL INSERT
+//!   failure happens when a peer edits a row this device deleted and ships
+//!   only the changed columns; a UNIQUE UPDATE failure when two devices
+//!   claim the same value concurrently. The core already retries a UNIQUE
+//!   conflict that a later row of the same batch resolves. A skipped change
+//!   leaves no trace in local state, so a consumer that keeps it can apply
+//!   it again once the conflicting row has changed.
 
 use rusqlite::Transaction;
 
 use crate::crdt::apply::policy::ApplyPolicy;
-use crate::crdt::apply::policy_types::{ColumnDecision, RowDecision, RowInput, SignatureWrite};
+use crate::crdt::apply::policy_types::{
+    ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
+};
 use crate::crdt::apply::preflight::verify_all_signatures;
+use crate::crdt::apply::report::ConstraintViolation;
 use crate::db::core::ValueConverter;
 use crate::error::Result;
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -44,12 +62,25 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         let mut decisions = Vec::with_capacity(row.eligible_indices.len());
         for &idx in row.eligible_indices {
             let change = row.changes[idx].change;
-            let value = ValueConverter::json_to_rusqlite_value(&change.value)?;
+            let Ok(value) = ValueConverter::json_to_rusqlite_value(&change.value) else {
+                decisions.push(ColumnDecision::Skip);
+                continue;
+            };
             decisions.push(ColumnDecision::Accept {
                 value,
                 signature: SignatureWrite::Replace(change.sig.clone()),
             });
         }
         Ok(RowDecision::Columns(decisions))
+    }
+
+    fn on_constraint(
+        &mut self,
+        _tx: &Transaction<'_>,
+        _attempted: RowWrite<'_>,
+        _violation: ConstraintViolation,
+        _error: &rusqlite::Error,
+    ) -> Result<ConstraintDecision> {
+        Ok(ConstraintDecision::SkipRow)
     }
 }

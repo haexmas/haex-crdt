@@ -2,7 +2,7 @@
 //! same-batch supersession, and the delete-shadow check. Split out of
 //! `engine.rs` per the file-size cap — this module is the pure decision
 //! logic; `engine.rs` still owns the structural checks that decide
-//! *eligibility* and the actual SQL write that follows selection.
+//! *eligibility*, and `phase.rs` runs the SQL write that follows selection.
 
 use std::collections::HashSet;
 
@@ -11,7 +11,7 @@ use rusqlite::Transaction;
 use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::delete_propagation::{insert_suppressed_by_deletes, DeleteShadowMap};
-use crate::crdt::apply::policy_types::{ColumnDecision, RowInput, SignatureWrite};
+use crate::crdt::apply::policy_types::{ColumnDecision, IndexedChange, SignatureWrite};
 use crate::crdt::apply::report::{ApplyOutcome, ApplyReport, SkipReason, SkippedChange};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_is_newer;
@@ -34,21 +34,25 @@ pub(super) struct StagedColumn<'a> {
 /// wins) over the accepted columns. Populates `outcome`'s skip detail and
 /// counters for every column that does not survive. Returns the surviving
 /// columns in `changes` order.
+///
+/// `changes` and `eligible_indices` are those of the row's [`super::RowInput`],
+/// passed apart so a staged column borrows the batch, not the input.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn select_staged_columns<'a>(
     table_name: &str,
     decisions: Vec<ColumnDecision>,
-    row: &RowInput<'a>,
+    changes: &[IndexedChange<'a>],
+    eligible_indices: &[usize],
     column_hlcs: &serde_json::Map<String, JsonValue>,
     report: &mut ApplyReport,
     skipped: &mut Vec<SkippedChange>,
 ) -> Result<Vec<StagedColumn<'a>>> {
-    if decisions.len() != row.eligible_indices.len() {
+    if decisions.len() != eligible_indices.len() {
         return Err(DatabaseError::ValidationError {
             reason: format!(
                 "policy returned {} column decisions for {} eligible columns in table '{}'",
                 decisions.len(),
-                row.eligible_indices.len(),
+                eligible_indices.len(),
                 table_name
             ),
         }
@@ -56,8 +60,8 @@ pub(super) fn select_staged_columns<'a>(
     }
 
     let mut staged: Vec<StagedColumn<'a>> = Vec::new();
-    for (decision, &changes_idx) in decisions.into_iter().zip(row.eligible_indices.iter()) {
-        let indexed_change = &row.changes[changes_idx];
+    for (decision, &changes_idx) in decisions.into_iter().zip(eligible_indices.iter()) {
+        let indexed_change = &changes[changes_idx];
         let change = indexed_change.change;
 
         let (value, signature) = match decision {
@@ -163,7 +167,13 @@ pub(super) fn skip_whole_group(
     group: &[(usize, ColumnChange)],
     reason: SkipReason,
 ) {
-    outcome.report.skipped_unknown_table += group.len();
+    let counter = match reason {
+        SkipReason::MissingTable => &mut outcome.report.skipped_unknown_table,
+        SkipReason::MissingCrdtMetadata => &mut outcome.report.skipped_missing_crdt_metadata,
+        SkipReason::InvalidRowIdentity => &mut outcome.report.skipped_invalid_row_identity,
+        _ => unreachable!("only the three structural reasons skip a whole row group"),
+    };
+    *counter += group.len();
     for (input_index, _) in group {
         outcome.skipped.push(SkippedChange {
             input_index: *input_index,
@@ -222,13 +232,20 @@ pub(super) fn fetch_existing_hlcs(
         let row_hlc: Option<String> = row.get(1)?;
         Ok((hlcs, row_hlc))
     }) {
-        Ok((hlcs_str, row_hlc)) => Ok(Some((
-            row_hlc.unwrap_or_default(),
-            hlcs_str
-                .as_deref()
-                .and_then(|s| serde_json::from_str(s).ok())
-                .unwrap_or_default(),
-        ))),
+        Ok((hlcs_str, row_hlc)) => {
+            // A corrupt map must not read as empty: every remote column would
+            // then win LWW and the write would drop the other columns' HLCs.
+            let hlcs = match hlcs_str.as_deref() {
+                None => serde_json::Map::new(),
+                Some(raw) => serde_json::from_str(raw).map_err(|source| {
+                    DatabaseError::SerializationError {
+                        context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                        source,
+                    }
+                })?,
+            };
+            Ok(Some((row_hlc.unwrap_or_default(), hlcs)))
+        }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(Error::Sqlite(e)),
     }

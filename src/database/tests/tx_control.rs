@@ -1,5 +1,6 @@
 //! `Database::write` owns the transaction: a statement that commits, rolls
-//! back or nests one would defeat the all-or-nothing guarantee.
+//! back or nests one would defeat the all-or-nothing guarantee, and a pragma
+//! that changes the connection would outlive it.
 
 use super::super::*;
 use super::{source, Fixture};
@@ -52,4 +53,29 @@ fn a_refused_transaction_statement_names_itself() {
         ),
         "got {err:?}"
     );
+}
+
+#[test]
+fn a_pragma_that_changes_the_connection_is_refused_but_foreign_key_ones_are_not() {
+    let fx = Fixture::with_source(source(&[ITEMS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    for sql in [
+        "PRAGMA recursive_triggers = 1",
+        "PRAGMA writable_schema(1)",
+        "PRAGMA main.query_only = 1",
+    ] {
+        let err = db.write(|tx| tx.execute(sql, &[])).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Database(DatabaseError::UnsupportedStatement { .. })
+            ),
+            "`{sql}`: got {err:?}"
+        );
+    }
+    db.write(|tx| {
+        tx.execute("PRAGMA foreign_keys = 0", &[])?;
+        tx.execute("PRAGMA defer_foreign_keys = 1", &[])
+    })
+    .unwrap();
 }

@@ -1,4 +1,3 @@
-// src-tauri/src/crdt/insert_transformer.rs
 // INSERT-spezifische CRDT-Transformationen (ON CONFLICT, RETURNING)
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
@@ -99,11 +98,12 @@ impl InsertTransformer {
     }
 
     /// A column the transformer owns and must not let a caller hand-set
-    /// in a DO UPDATE SET assignment.
+    /// in a DO UPDATE SET assignment. SQLite matches column names
+    /// case-insensitively, so this must too.
     fn is_owned_metadata_column(&self, name: &str) -> bool {
-        name == self.hlc_timestamp_column
-            || name == self.column_hlcs_column
-            || name == self.column_sigs_column
+        name.eq_ignore_ascii_case(self.hlc_timestamp_column)
+            || name.eq_ignore_ascii_case(self.column_hlcs_column)
+            || name.eq_ignore_ascii_case(self.column_sigs_column)
     }
 
     /// Reject the on-conflict clause if it uses an unsupported variant or

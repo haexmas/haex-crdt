@@ -15,6 +15,7 @@ use serde_json::json;
 use std::collections::HashSet;
 use uuid::Uuid;
 
+mod corrupt_meta;
 mod filters;
 mod pagination;
 mod wide_time;

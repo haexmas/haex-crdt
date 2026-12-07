@@ -58,7 +58,7 @@
 
 use rusqlite::Transaction;
 
-use crate::crdt::apply::report::ApplyOutcome;
+use crate::crdt::apply::report::{ApplyOutcome, ConstraintViolation};
 use crate::error::Result;
 use crate::signature::RemoteChanges;
 
@@ -118,19 +118,26 @@ pub trait ApplyPolicy {
         Ok(())
     }
 
-    /// Runs only for a NOT NULL, UNIQUE, or PRIMARY KEY violation raised by
-    /// the row's own INSERT statement, after that INSERT's savepoint has
-    /// already been rolled back. Any other SQL error always aborts the
-    /// batch regardless of this hook.
+    /// Runs only for a NOT NULL, UNIQUE, PRIMARY KEY or CHECK violation
+    /// raised by the row's own INSERT or UPDATE, after that statement's
+    /// savepoint has already been rolled back. Any other SQL error always
+    /// aborts the batch regardless of this hook.
+    ///
+    /// A UNIQUE or PRIMARY KEY violation can clear once a later row of the
+    /// batch releases the value, so the core retries that write at the end
+    /// of its phase and calls this hook only if it still fails. Other rows'
+    /// `after_row` may therefore run before it. A NOT NULL or CHECK
+    /// violation reaches the hook at once. The hook runs once per row.
     ///
     /// Default: [`ConstraintDecision::Abort`].
-    fn on_insert_constraint(
+    fn on_constraint(
         &mut self,
         tx: &Transaction<'_>,
         attempted: RowWrite<'_>,
+        violation: ConstraintViolation,
         error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
-        let _ = (tx, attempted, error);
+        let _ = (tx, attempted, violation, error);
         Ok(ConstraintDecision::Abort)
     }
 

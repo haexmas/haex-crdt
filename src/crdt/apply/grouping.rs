@@ -81,15 +81,18 @@ pub fn group_by_row_key_hlc_ordered<T>(
 /// Build a `WHERE …` clause that matches a row by its CRDT primary-key map.
 ///
 /// Returns `Some((where_clause, values))` if every PK column name is a safe
-/// identifier; returns `None` if **any** column name fails the safety check
-/// or the map is empty. Skipping individual columns is wrong: with a partial
+/// identifier and every PK value is non-null; returns `None` if **any**
+/// column name fails the safety check, any value is `null`, or the map is
+/// empty. Skipping individual columns is wrong: with a partial
 /// `WHERE` the resulting DELETE/UPDATE matches *more* than the intended row
 /// (potentially every row if every column was unsafe). All-or-nothing is
 /// the only correct stance.
 ///
-/// `JsonValue::Null` PK values are emitted as `"col" IS NULL` (not `= ?`)
-/// so they participate in the match. Non-null values are placeholders and
-/// contribute to the returned `values` list in map iteration order.
+/// A `null` PK value names no row: SQLite treats NULLs in a PRIMARY KEY or
+/// UNIQUE constraint as distinct, so `"col" IS NULL` can match several rows,
+/// and inserting NULL into an `INTEGER PRIMARY KEY` assigns a fresh rowid
+/// on every replica. Values become placeholders and contribute to the
+/// returned `values` list in map iteration order.
 pub fn build_pk_where_from_map(
     row_pks: &serde_json::Map<String, JsonValue>,
 ) -> Option<(String, Vec<JsonValue>)> {
@@ -102,15 +105,11 @@ pub fn build_pk_where_from_map(
         if !is_safe_identifier(col_name) {
             return None;
         }
-        match value {
-            JsonValue::Null => {
-                where_parts.push(format!("\"{col_name}\" IS NULL"));
-            }
-            _ => {
-                where_parts.push(format!("\"{col_name}\" = ?"));
-                values.push(value.clone());
-            }
+        if value.is_null() {
+            return None;
         }
+        where_parts.push(format!("\"{col_name}\" = ?"));
+        values.push(value.clone());
     }
     Some((where_parts.join(" AND "), values))
 }

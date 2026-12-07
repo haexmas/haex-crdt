@@ -78,6 +78,16 @@ pub(crate) fn sql_time_key(column: &str) -> String {
     format!("(CASE WHEN {time} GLOB '*[^0-9]*' THEN '' ELSE ltrim({time}, '0') END)")
 }
 
+/// SQL expression for the node key of the HLC in `column`, lowercased.
+/// Mirrors [`node_key`]; a missing node part is the empty key.
+pub(crate) fn sql_node_key(column: &str) -> String {
+    let node = format!(
+        "(CASE WHEN instr({column}, '/') = 0 THEN '' \
+         ELSE substr({column}, instr({column}, '/') + 1) END)"
+    );
+    format!("(CASE WHEN {node} GLOB '*[^0-9a-fA-F]*' THEN '' ELSE lower(ltrim({node}, '0')) END)")
+}
+
 /// `time(column) < ?` where `param` is a SQL parameter holding a time key.
 pub fn sql_time_lt(column: &str, param: &str) -> String {
     let k = sql_time_key(column);
@@ -90,10 +100,11 @@ pub(crate) fn sql_time_ge(column: &str, param: &str) -> String {
     format!("(length({k}) > length({param}) OR (length({k}) = length({param}) AND {k} >= {param}))")
 }
 
-/// `ORDER BY` terms putting the newest time first.
-pub(crate) fn sql_time_order_desc(column: &str) -> String {
-    let k = sql_time_key(column);
-    format!("length({k}) DESC, {k} DESC")
+/// `ORDER BY` terms putting the newest HLC first, in [`compare`]'s order:
+/// time, then node id.
+pub(crate) fn sql_order_desc(column: &str) -> String {
+    let (t, n) = (sql_time_key(column), sql_node_key(column));
+    format!("length({t}) DESC, {t} DESC, length({n}) DESC, {n} DESC")
 }
 
 #[cfg(test)]

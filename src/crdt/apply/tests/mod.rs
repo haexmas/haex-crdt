@@ -9,9 +9,12 @@
 //! covers the `ApplyPolicy` extension points themselves.
 
 mod blob;
+mod constraint_retry;
+mod corrupt_meta;
 mod delete;
 mod drift;
 mod lww;
+mod no_wedge;
 mod policy;
 mod reserved_columns;
 mod sig;

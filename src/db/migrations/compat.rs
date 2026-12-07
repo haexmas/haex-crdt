@@ -5,7 +5,7 @@
 //! existing HLC, per-column HLC, signature, journal, and dirty-table values
 //! remain intact.
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::error::{Error, Result};
@@ -167,7 +167,11 @@ fn merge_legacy_table(tx: &Transaction<'_>, legacy: &str, current: &str) -> Resu
         current = quote_identifier(current),
         key_column = quote_identifier(key_column),
     );
-    if tx.query_row(&conflict_sql, [], |_| Ok(())).is_ok() {
+    if tx
+        .query_row(&conflict_sql, [], |_| Ok(()))
+        .optional()?
+        .is_some()
+    {
         return Err(compatibility_error(format!(
             "legacy table '{legacy}' conflicts with current table '{current}'"
         )));

@@ -37,7 +37,7 @@ pub type RemoteChanges = Vec<ColumnChange>;
 ///
 /// - `apply_remote_changes` has a two-stage apply path. First a
 ///   pre-transaction preflight — identifier safety, clock drift, this
-///   trait's [`on_before_apply`] hook, then per-column signature
+///   trait's [`SignatureProvider::on_before_apply`] hook, then per-column signature
 ///   verification — runs to completion with **no transaction open**; an
 ///   `Err` from any of it means nothing was written, with no rollback
 ///   involved. Only then are the writes applied, inside a single
@@ -46,7 +46,7 @@ pub type RemoteChanges = Vec<ColumnChange>;
 ///   that case the returned `Err` does not mean that the batch was not applied.
 /// - This crate does not decide whether an empty (or absent) signature is
 ///   acceptable. That is the provider's policy.
-/// - The `sig` argument to [`verify_column`] is the **raw JSON** the change
+/// - The `sig` argument to [`SignatureProvider::verify_column`] is the **raw JSON** the change
 ///   carried through the wire, exactly as the scanner emitted it on the
 ///   sender side (see [`ColumnChange::sig`]). The provider owns the shape
 ///   end-to-end and decodes it internally.
@@ -58,7 +58,7 @@ pub trait SignatureProvider: Send + Sync {
     /// Sign a canonical preimage for a local column write. Called by the
     /// consumer-side sign-on-write path (haex-vault's `column_sig` module);
     /// the returned bytes are the provider's business, but must round-trip
-    /// through the same provider's [`verify_column`] on the receiving side.
+    /// through the same provider's [`SignatureProvider::verify_column`] on the receiving side.
     fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>>;
 
     /// Verify a column change's signature against its preimage. Called by
@@ -75,7 +75,7 @@ pub trait SignatureProvider: Send + Sync {
     fn verify_column(&self, preimage: &[u8], sig: &JsonValue) -> Result<()>;
 
     /// The identity the provider uses for its own signed writes. Independent
-    /// of any peer's author — not passed to [`verify_column`].
+    /// of any peer's author — not passed to [`SignatureProvider::verify_column`].
     fn author_id(&self) -> AuthorId;
 
     /// Row-level / batch-level policy hook — the place for batch

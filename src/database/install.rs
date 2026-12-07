@@ -14,12 +14,14 @@
 //! *inside* this transaction. From peers' point of view the whole legacy
 //! dataset materialised "just now, at once".
 
-use rusqlite::{params, Connection, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::hlc::HlcService;
+use crate::crdt::transformer::{replaces_rows_on_conflict, REPLACE_CONSTRAINT_REASON};
 use crate::crdt::trigger::{
-    ensure_crdt_columns_and_triggers, get_table_schema, is_safe_identifier, CrdtSetupError,
+    ensure_crdt_columns_and_triggers, get_table_schema, is_safe_identifier,
+    setup_triggers_for_table, CrdtSetupError,
 };
 use crate::database::config::InstallCrdtOptions;
 use crate::db::core::convert_value_ref_to_json;
@@ -67,6 +69,28 @@ pub fn install_crdt(
 
     migrate_legacy_metadata_columns(&tx)?;
 
+    // SQLite resolves table names case-insensitively, but the triggers, the
+    // delete log and the dirty marks record the name verbatim and sync
+    // matches it exactly. Use the name the table was created with, so
+    // installing `T` on table `t` cannot split its sync identity.
+    let (table_name, table_sql): (String, Option<String>) = tx
+        .query_row(
+            "SELECT name, sql FROM sqlite_master \
+             WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
+            [table_name],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DatabaseError::from)?
+        .unwrap_or_else(|| (table_name.to_string(), None));
+    let table_name = table_name.as_str();
+    if table_sql.is_some_and(|sql| replaces_rows_on_conflict(&sql)) {
+        return Err(DatabaseError::ValidationError {
+            reason: format!("install_crdt: '{table_name}': {REPLACE_CONSTRAINT_REASON}"),
+        }
+        .into());
+    }
+
     let already_managed = {
         let cols = get_table_schema(&tx, table_name).map_err(DatabaseError::from)?;
         !cols.is_empty()
@@ -81,8 +105,10 @@ pub fn install_crdt(
                 table: table_name.to_string(),
             });
         }
-        // Reinstall path: refresh triggers, skip backfill.
-        ensure_crdt_columns_and_triggers(&tx, table_name).map_err(DatabaseError::from)?;
+        // Reinstall path: recreate the triggers from the current schema (a
+        // stale or hand-edited trigger would otherwise survive `IF NOT
+        // EXISTS`), skip backfill.
+        setup_triggers_for_table(&tx, table_name, true).map_err(DatabaseError::from)?;
         tx.commit().map_err(DatabaseError::from)?;
         return Ok(());
     }

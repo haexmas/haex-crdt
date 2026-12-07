@@ -1,8 +1,7 @@
-// src-tauri/src/crdt/transformer.rs
-
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::insert_transformer::InsertTransformer;
 use crate::crdt::metadata::create_hlc_assignment;
+use crate::db::core::parsing::bare_words;
 use crate::db::error::DatabaseError;
 use sqlparser::ast::{
     AlterTable, Assignment, AssignmentTarget, ColumnDef, ColumnOption, ColumnOptionDef,
@@ -224,6 +223,13 @@ impl CrdtTransformer {
             });
         }
 
+        if replaces_rows_on_conflict(&create_table.to_string()) {
+            return Err(DatabaseError::UnsupportedStatement {
+                sql: create_table.to_string(),
+                reason: REPLACE_CONSTRAINT_REASON.to_string(),
+            });
+        }
+
         self.columns
             .add_to_table_definition(&mut create_table.columns);
         Ok(())
@@ -273,7 +279,6 @@ impl CrdtTransformer {
                                     .to_string(),
                             });
                         }
-                        // Hard Delete: Kein Schema-Lookup mehr nötig (kein ON CONFLICT)
                         let insert_transformer = InsertTransformer::new();
                         insert_transformer.transform_insert(insert_stmt, hlc_timestamp)?;
                     }
@@ -282,6 +287,18 @@ impl CrdtTransformer {
             }
             Statement::Update(update) => {
                 if let TableFactor::Table { name, .. } = &update.table.relation {
+                    // A UNIQUE conflict under OR REPLACE deletes the other row
+                    // without firing the delete trigger, like INSERT OR REPLACE.
+                    if self.is_crdt_sync_table(name)
+                        && matches!(update.or, Some(SqliteOnConflict::Replace))
+                    {
+                        return Err(DatabaseError::UnsupportedStatement {
+                            sql: update.to_string(),
+                            reason: "UPDATE OR REPLACE removes a conflicting row without a \
+                                     delete-log entry; DELETE the conflicting row first"
+                                .to_string(),
+                        });
+                    }
                     // An UPDATE confined to `_no_sync` columns changes nothing
                     // that syncs (the update trigger tracks no other column), so
                     // it must not move the row HLC: delete propagation compares
@@ -362,6 +379,28 @@ impl CrdtTransformer {
             .collect::<Vec<_>>()
             .join("; "))
     }
+}
+
+/// Why a synced table may not declare a REPLACE conflict clause.
+pub(crate) const REPLACE_CONSTRAINT_REASON: &str =
+    "a PRIMARY KEY or UNIQUE constraint with ON CONFLICT REPLACE removes the old row \
+     without a delete-log entry; use the default conflict resolution";
+
+/// Whether a table definition lets a PRIMARY KEY or UNIQUE conflict replace
+/// the existing row: SQLite then deletes that row without firing the delete
+/// trigger. `NOT NULL ON CONFLICT REPLACE` only substitutes the column
+/// default and stays allowed. Works on the tokens, because sqlparser does
+/// not parse table-level conflict clauses that SQLite accepts; literals,
+/// quoted identifiers and comments are not read as the clause. A definition
+/// that does not tokenize counts as replacing, so it is refused.
+pub(crate) fn replaces_rows_on_conflict(table_sql: &str) -> bool {
+    let Some(words) = bare_words(table_sql) else {
+        return true;
+    };
+    words.windows(3).enumerate().any(|(i, window)| {
+        window == ["ON", "CONFLICT", "REPLACE"]
+            && !(i >= 2 && words[i - 2] == "NOT" && words[i - 1] == "NULL")
+    })
 }
 
 #[cfg(test)]

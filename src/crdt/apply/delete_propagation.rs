@@ -20,12 +20,14 @@ use serde_json::Value as JsonValue;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::compare_hlc_strings;
+use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
+use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
-use super::report::ApplyReport;
+use super::report::{ApplyOutcome, ApplyReport, SkipReason};
 
 /// Decide whether to honour a delete-log entry, given the HLC of the entry
 /// and the HLC of the target row currently in the table (if any).
@@ -166,10 +168,7 @@ pub fn propagate_deleted_rows_to_target_tables(
         // the target table's PK columns. A composite PK with only some keys
         // present would build a partial WHERE and over-DELETE every row
         // matching the partial key.
-        let schema = match get_table_schema(tx, &target_table) {
-            Ok(s) => s,
-            Err(_) => continue,
-        };
+        let schema = get_table_schema(tx, &target_table).map_err(DatabaseError::from)?;
         if !schema.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN)
             || !schema.iter().any(|c| c.name == COLUMN_HLCS_COLUMN)
         {
@@ -222,6 +221,71 @@ pub fn propagate_deleted_rows_to_target_tables(
         tx.execute(&delete_sql, param_refs.as_slice())?;
     }
     Ok(())
+}
+
+pub(super) fn collect_inbound_delete_targets(
+    tx: &Transaction<'_>,
+    delete_ids: &HashSet<String>,
+) -> crate::error::Result<HashSet<(String, String)>> {
+    let mut targets = HashSet::new();
+    for id in delete_ids {
+        let target = tx.query_row(
+            &format!("SELECT table_name, row_pks FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1"),
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        );
+        let (table_name, row_pks) = match target {
+            Ok(target) => target,
+            Err(rusqlite::Error::QueryReturnedNoRows) => continue,
+            Err(error) => return Err(Error::Sqlite(error)),
+        };
+        if let Some(key) = canonical_row_key(&table_name, &row_pks) {
+            targets.insert(key);
+        }
+    }
+    Ok(targets)
+}
+
+pub(super) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
+    let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
+    Some((
+        table_name.to_string(),
+        serde_json::to_string(&row_pks).ok()?,
+    ))
+}
+
+/// Delete-log rows arrive as ordinary column changes into
+/// [`DELETED_ROWS_TABLE`]; collect their `id`s after admission and writing.
+/// Admitted replays that lost LWW still propagate the stored tombstone, but
+/// changes rejected by the policy or core must not cause a target DELETE.
+pub(super) fn collect_inbound_delete_log_ids(
+    changes: &[ColumnChange],
+    outcome: &ApplyOutcome,
+) -> HashSet<String> {
+    let rejected: HashSet<usize> = outcome
+        .skipped
+        .iter()
+        .filter(|skipped| {
+            !matches!(
+                skipped.reason,
+                SkipReason::Stale | SkipReason::SupersededInBatch
+            )
+        })
+        .map(|skipped| skipped.input_index)
+        .collect();
+    let mut ids: HashSet<String> = HashSet::new();
+    for (input_index, change) in changes.iter().enumerate() {
+        if change.table_name != DELETED_ROWS_TABLE || rejected.contains(&input_index) {
+            continue;
+        }
+        if let Ok(map) = serde_json::from_str::<serde_json::Map<String, JsonValue>>(&change.row_pks)
+        {
+            if let Some(JsonValue::String(id)) = map.get("id") {
+                ids.insert(id.clone());
+            }
+        }
+    }
+    ids
 }
 
 #[cfg(test)]

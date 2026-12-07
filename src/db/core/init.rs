@@ -11,7 +11,7 @@
 //!   commit/rollback/update hooks installed here.
 
 use crate::crdt::columns::{HLC_FUNCTION_NAME, UUID_FUNCTION_NAME};
-use crate::crdt::hlc::HlcService;
+use crate::crdt::hlc::{HlcError, HlcService};
 use crate::db::connection_context::ConnectionContext;
 use crate::db::error::DatabaseError;
 use rusqlite::functions::FunctionFlags;
@@ -121,11 +121,13 @@ pub fn register_current_hlc_udf(
         HLC_FUNCTION_NAME,
         0,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_INNOCUOUS,
-        move |_ctx| {
-            context
-                .current_or_new_tx_hlc(&hlc_service)
-                .map(|ts| ts.to_string())
-                .map_err(|e| rusqlite::Error::UserFunctionError(Box::new(e)))
+        // Before the HLC is initialized (migrations and the bootstrap hook on
+        // open) a delete trigger logs its entry with a NULL HLC, which the
+        // open's stamp pass fills in, as it does for inserted rows.
+        move |_ctx| match context.current_or_new_tx_hlc(&hlc_service) {
+            Ok(ts) => Ok(Some(ts.to_string())),
+            Err(HlcError::NotInitialized) => Ok(None),
+            Err(e) => Err(rusqlite::Error::UserFunctionError(Box::new(e))),
         },
     )
     .map_err(|source| DatabaseError::SqliteStep {

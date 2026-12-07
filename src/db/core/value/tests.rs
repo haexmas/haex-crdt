@@ -89,11 +89,31 @@ fn value_ref_integer_maps_to_json_number() {
 }
 
 #[test]
-fn value_ref_text_decodes_utf8_lossy() {
+fn value_ref_text_decodes_utf8() {
     assert_eq!(
         convert_value_ref_to_json(ValueRef::Text(b"hello")).unwrap(),
         json!("hello")
     );
+}
+
+#[test]
+fn value_ref_text_that_is_not_utf8_is_rejected() {
+    let err = convert_value_ref_to_json(ValueRef::Text(&[0x68, 0xFF])).unwrap_err();
+    assert!(
+        matches!(err, DatabaseError::ValidationError { .. }),
+        "got {err:?}"
+    );
+}
+
+#[test]
+fn value_ref_real_that_json_cannot_hold_is_rejected() {
+    for f in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        let err = convert_value_ref_to_json(ValueRef::Real(f)).unwrap_err();
+        assert!(
+            matches!(err, DatabaseError::ValidationError { .. }),
+            "{f}: got {err:?}"
+        );
+    }
 }
 
 #[test]

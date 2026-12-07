@@ -3,8 +3,6 @@
 //! only need the names (e.g. the SQL transformer) don't have to pull in
 //! the full trigger module.
 //!
-//! Re-exported from `crate::crdt::trigger` once that module is ported.
-//!
 //! # The name-suffix rule
 //!
 //! One suffix governs CRDT participation: **`_no_sync`**, on tables *and*

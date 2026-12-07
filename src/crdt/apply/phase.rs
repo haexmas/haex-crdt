@@ -1,0 +1,230 @@
+//! One apply phase: plan every row group, write each plan, and retry the
+//! writes a UNIQUE or PRIMARY KEY constraint refused.
+//!
+//! Row groups run in HLC order, but a UNIQUE value can still be held by a
+//! row whose own change comes later in the same phase: a peer moved B's
+//! name away and gave A B's old name, and only A's and B's latest changes
+//! arrive. A's write fails until B's has landed. So a refused write waits
+//! until the phase's other rows are written, then runs again, round after
+//! round while a round lands at least one write. Only a write that still
+//! fails then goes to [`ApplyPolicy::on_constraint`]. NOT NULL and CHECK
+//! depend on the row alone and go to the hook at once.
+//!
+//! Within a phase no other group writes the same row, so a retried write
+//! carries the same LWW decision it was planned with.
+
+use std::str::FromStr;
+
+use rusqlite::Transaction;
+use serde_json::Value as JsonValue;
+use uhlc::Timestamp;
+
+use crate::crdt::apply::delete_propagation::DeleteShadowMap;
+use crate::crdt::apply::engine::plan_row_group;
+use crate::crdt::apply::policy::ApplyPolicy;
+use crate::crdt::apply::policy_types::{ConstraintDecision, RowWrite, WrittenColumn};
+use crate::crdt::apply::report::{
+    ApplyOutcome, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason, SkippedChange,
+};
+use crate::crdt::apply::row::StagedColumn;
+use crate::crdt::apply::write::{
+    classify_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
+};
+use crate::crdt::scanner::ColumnChange;
+use crate::crdt::trigger::ColumnInfo;
+use crate::error::{Error, Result};
+
+/// A row group: its `(table, row_pks)` key and its changes with their batch
+/// index, in HLC order.
+pub(super) type RowGroup = ((String, String), Vec<(usize, ColumnChange)>);
+
+/// A row group's write after core selection, ready to run and to run again.
+pub(super) struct PlannedWrite<'g> {
+    pub table_name: &'g str,
+    pub row_pks_json: &'g str,
+    pub row_pks: serde_json::Map<String, JsonValue>,
+    pub schema: Vec<ColumnInfo>,
+    pub staged: Vec<StagedColumn<'g>>,
+    pub column_hlcs_json: String,
+    pub row_hlc: String,
+    pub where_clause: String,
+    pub pk_values: Vec<JsonValue>,
+    pub exists: bool,
+    pub has_sigs_column: bool,
+}
+
+/// A write a constraint refused, with the error and its classification.
+struct Refused<'g> {
+    plan: PlannedWrite<'g>,
+    error: rusqlite::Error,
+    kind: ConstraintKind,
+}
+
+/// Plans and writes every group of one phase; see the module docs.
+pub(super) fn run_phase<'g>(
+    tx: &Transaction<'_>,
+    policy: &mut dyn ApplyPolicy,
+    groups: &'g [RowGroup],
+    shadow: &DeleteShadowMap,
+    outcome: &mut ApplyOutcome,
+    max_accepted_hlc: &mut Option<String>,
+) -> Result<()> {
+    let mut refused: Vec<Refused<'g>> = Vec::new();
+    for ((table_name, row_pks_json), group) in groups {
+        let Some(plan) =
+            plan_row_group(tx, policy, table_name, row_pks_json, group, shadow, outcome)?
+        else {
+            continue;
+        };
+        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc)?);
+    }
+
+    while !refused.is_empty() {
+        let before = refused.len();
+        let mut still = Vec::with_capacity(before);
+        for Refused { plan, .. } in refused {
+            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc)?);
+        }
+        refused = still;
+        if refused.len() == before {
+            break;
+        }
+    }
+
+    for Refused { plan, error, kind } in refused {
+        report_refused(tx, policy, &plan, error, kind, outcome)?;
+    }
+    Ok(())
+}
+
+/// Runs `plan`'s write. Returns the write when a UNIQUE or PRIMARY KEY
+/// constraint refused it, so the phase can retry it; any other constraint
+/// is reported at once, and any other SQL error aborts the batch.
+fn attempt<'g>(
+    tx: &Transaction<'_>,
+    policy: &mut dyn ApplyPolicy,
+    plan: PlannedWrite<'g>,
+    outcome: &mut ApplyOutcome,
+    max_accepted_hlc: &mut Option<String>,
+) -> Result<Option<Refused<'g>>> {
+    let written = if plan.exists {
+        write_update(
+            tx,
+            plan.table_name,
+            &plan.staged,
+            &plan.column_hlcs_json,
+            &plan.row_hlc,
+            &plan.where_clause,
+            &plan.pk_values,
+            plan.has_sigs_column,
+        )?
+    } else {
+        write_insert(
+            tx,
+            plan.table_name,
+            &plan.schema,
+            &plan.row_pks,
+            &plan.staged,
+            &plan.column_hlcs_json,
+            &plan.row_hlc,
+            plan.has_sigs_column,
+        )?
+    };
+
+    let error = match written {
+        WriteOutcome::Written => {
+            let columns = written_columns(&plan.staged);
+            policy.after_row(tx, row_write(&plan, &columns))?;
+
+            // Only now — write and `after_row` both succeeded — does this
+            // row's HLCs enter local state and the clock.
+            outcome.report.applied += plan.staged.len();
+            for s in &plan.staged {
+                fold_max_accepted_hlc(max_accepted_hlc, &s.change.hlc_timestamp);
+            }
+            return Ok(None);
+        }
+        WriteOutcome::SqlFailure(error) => error,
+    };
+    let Some(kind) = classify_constraint(&error) else {
+        return Err(Error::Sqlite(error));
+    };
+    rollback_row_savepoint(tx)?;
+    if matches!(kind, ConstraintKind::Unique | ConstraintKind::PrimaryKey) {
+        return Ok(Some(Refused { plan, error, kind }));
+    }
+    report_refused(tx, policy, &plan, error, kind, outcome)?;
+    Ok(None)
+}
+
+/// Hands a refused write to `on_constraint` and records the skip, or aborts
+/// the batch as the policy decides.
+fn report_refused(
+    tx: &Transaction<'_>,
+    policy: &mut dyn ApplyPolicy,
+    plan: &PlannedWrite<'_>,
+    error: rusqlite::Error,
+    kind: ConstraintKind,
+    outcome: &mut ApplyOutcome,
+) -> Result<()> {
+    let violation = ConstraintViolation {
+        write: if plan.exists {
+            RowWriteKind::Update
+        } else {
+            RowWriteKind::Insert
+        },
+        kind,
+    };
+    let columns = written_columns(&plan.staged);
+    match policy.on_constraint(tx, row_write(plan, &columns), violation, &error)? {
+        ConstraintDecision::SkipRow => {
+            outcome.report.skipped_constraint += plan.staged.len();
+            for s in &plan.staged {
+                outcome.skipped.push(SkippedChange {
+                    input_index: s.input_index,
+                    reason: SkipReason::Constraint(violation),
+                });
+            }
+            Ok(())
+        }
+        ConstraintDecision::Abort => Err(Error::Sqlite(error)),
+    }
+}
+
+fn row_write<'a>(plan: &'a PlannedWrite<'_>, columns: &'a [WrittenColumn<'a>]) -> RowWrite<'a> {
+    RowWrite {
+        table_name: plan.table_name,
+        row_pks_json: plan.row_pks_json,
+        row_pks: &plan.row_pks,
+        schema: &plan.schema,
+        columns,
+        row_hlc: &plan.row_hlc,
+    }
+}
+
+fn written_columns<'a>(staged: &'a [StagedColumn<'a>]) -> Vec<WrittenColumn<'a>> {
+    staged
+        .iter()
+        .map(|s| WrittenColumn {
+            input_index: s.input_index,
+            change: s.change,
+            value: &s.value,
+        })
+        .collect()
+}
+
+fn fold_max_accepted_hlc(max_accepted_hlc: &mut Option<String>, hlc: &str) {
+    let incoming =
+        Timestamp::from_str(hlc).expect("preflight must reject malformed full HLC timestamps");
+    let is_newer = match max_accepted_hlc.as_deref() {
+        Some(current) => {
+            let current = Timestamp::from_str(current)
+                .expect("max_accepted_hlc must contain a valid HLC timestamp");
+            incoming > current
+        }
+        None => true,
+    };
+    if is_newer {
+        *max_accepted_hlc = Some(hlc.to_string());
+    }
+}

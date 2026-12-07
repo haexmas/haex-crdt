@@ -83,7 +83,7 @@ pub enum DatabaseError {
     #[error("Mutex Poisoned error: {reason}")]
     MutexPoisoned { reason: String },
 
-    #[error("Datenbankverbindung fehlgeschlagen für Pfad '{path}': {source}")]
+    #[error("Failed to open database at '{path}': {source}")]
     ConnectionFailed {
         path: String,
         #[source]
@@ -91,7 +91,7 @@ pub enum DatabaseError {
     },
 
     /// Setting or reading a PRAGMA failed in SQLite.
-    #[error("PRAGMA-Befehl '{pragma}' konnte nicht gesetzt werden: {source}")]
+    #[error("PRAGMA '{pragma}' failed: {source}")]
     PragmaFailed {
         pragma: String,
         #[source]
@@ -99,10 +99,10 @@ pub enum DatabaseError {
     },
 
     /// A PRAGMA took effect with an unexpected value.
-    #[error("PRAGMA-Befehl '{pragma}' konnte nicht gesetzt werden: {reason}")]
+    #[error("PRAGMA '{pragma}' has an unexpected value: {reason}")]
     PragmaError { pragma: String, reason: String },
 
-    #[error("Datei-I/O-Fehler für Pfad '{path}': {source}")]
+    #[error("File I/O error for '{path}': {source}")]
     IoError {
         path: String,
         #[source]

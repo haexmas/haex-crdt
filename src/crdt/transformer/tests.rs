@@ -12,7 +12,8 @@
 //! - SELECT passes through, including recursion into subqueries
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::transformer::CrdtTransformer;
+use crate::crdt::transformer::{replaces_rows_on_conflict, CrdtTransformer};
+use crate::db::error::DatabaseError;
 use sqlparser::dialect::SQLiteDialect;
 use sqlparser::parser::Parser;
 use uhlc::HLC;
@@ -294,5 +295,40 @@ fn test_delete_from_sync_table_stays_delete() {
     assert!(
         !result.to_uppercase().contains("UPDATE"),
         "DELETE must not be rewritten. Got: {result}"
+    );
+}
+
+#[test]
+fn replace_conflict_clauses_on_keys_are_detected_and_not_null_ones_are_not() {
+    for sql in [
+        "CREATE TABLE a (id TEXT PRIMARY KEY ON CONFLICT REPLACE, v TEXT)",
+        "CREATE TABLE b (id TEXT PRIMARY KEY, v TEXT unique on conflict replace)",
+        "CREATE TABLE c (id TEXT, v TEXT, PRIMARY KEY (id) ON CONFLICT REPLACE)",
+        "CREATE TABLE d (id TEXT PRIMARY KEY, v TEXT, UNIQUE (v)\n ON  CONFLICT REPLACE)",
+    ] {
+        assert!(replaces_rows_on_conflict(sql), "{sql}");
+    }
+    for sql in [
+        "CREATE TABLE e (id TEXT PRIMARY KEY, v TEXT NOT NULL ON CONFLICT REPLACE)",
+        "CREATE TABLE f (id TEXT PRIMARY KEY ON CONFLICT ABORT, v TEXT UNIQUE)",
+        "CREATE TABLE g (id TEXT PRIMARY KEY, v TEXT DEFAULT 'it''s ON CONFLICT REPLACE')",
+        "CREATE TABLE h (id TEXT PRIMARY KEY, -- ON CONFLICT REPLACE\n v TEXT)",
+        "CREATE TABLE i (id TEXT PRIMARY KEY /* UNIQUE ON CONFLICT REPLACE */, v TEXT)",
+        "CREATE TABLE j (id TEXT PRIMARY KEY, \"on conflict replace\" TEXT)",
+    ] {
+        assert!(!replaces_rows_on_conflict(sql), "{sql}");
+    }
+}
+
+#[test]
+fn sync_table_with_a_replace_conflict_clause_is_rejected() {
+    let error = CrdtTransformer::new()
+        .transform_ddl_statement(
+            "CREATE TABLE items (id TEXT PRIMARY KEY, email TEXT UNIQUE ON CONFLICT REPLACE)",
+        )
+        .expect_err("a REPLACE conflict clause must be rejected");
+    assert!(
+        matches!(error, DatabaseError::UnsupportedStatement { .. }),
+        "Unexpected error: {error}"
     );
 }

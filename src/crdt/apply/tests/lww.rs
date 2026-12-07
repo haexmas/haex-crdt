@@ -170,6 +170,22 @@ fn unknown_table_counts_every_incoming_column_change_as_skipped() {
 }
 
 #[test]
+fn a_table_without_crdt_metadata_is_counted_apart_from_an_unknown_one() {
+    let (mut conn, hlc, _dev) = make_fixture();
+    conn.execute_batch("CREATE TABLE plain (id TEXT PRIMARY KEY NOT NULL, a TEXT);")
+        .unwrap();
+    let report = apply_remote_changes(
+        &mut conn,
+        vec![change("plain", "r1", "a", HLC2, json!("x"))],
+        &hlc,
+        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+    )
+    .unwrap();
+    assert_eq!(report.report.skipped_missing_crdt_metadata, 1);
+    assert_eq!(report.report.skipped_unknown_table, 0);
+}
+
+#[test]
 fn hlc_service_advances_past_the_highest_received_timestamp() {
     // After applying, the local HLC must be at least the highest incoming
     // timestamp. Without this, a following local write could get a stale HLC
@@ -296,6 +312,48 @@ fn nullable_column_hlcs_are_treated_as_empty_on_update() {
 }
 
 #[test]
+fn a_null_primary_key_value_names_no_row() {
+    let (mut conn, hlc, _dev) = make_fixture();
+    conn.execute(
+        &format!(
+            "CREATE TABLE counters (
+                id INTEGER PRIMARY KEY,
+                body TEXT,
+                {HLC_TIMESTAMP_COLUMN} TEXT,
+                {COLUMN_HLCS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
+                {COLUMN_SIGS_COLUMN} TEXT NOT NULL DEFAULT '{{}}'
+            )"
+        ),
+        [],
+    )
+    .unwrap();
+    let null_key = |hlc_ts: &str| ColumnChange {
+        row_pks: r#"{"id":null}"#.to_string(),
+        ..change("counters", "unused", "body", hlc_ts, json!("x"))
+    };
+
+    // Without the check each batch inserted a fresh row under a new rowid.
+    for hlc_ts in [HLC1, HLC2] {
+        let outcome = apply_remote_changes(
+            &mut conn,
+            vec![null_key(hlc_ts)],
+            &hlc,
+            &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        )
+        .unwrap();
+        assert_eq!(
+            outcome.skipped[0].reason,
+            crate::crdt::apply::SkipReason::InvalidRowIdentity
+        );
+        assert_eq!(outcome.report.skipped_invalid_row_identity, 1);
+    }
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM counters", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[test]
 fn composite_primary_keys_are_validated_and_bound_by_name() {
     let (mut conn, hlc, _dev) = make_fixture();
     conn.execute(
@@ -359,5 +417,5 @@ fn composite_primary_keys_are_validated_and_bound_by_name() {
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);
-    assert_eq!(report.report.skipped_unknown_table, 2);
+    assert_eq!(report.report.skipped_invalid_row_identity, 2);
 }

@@ -1,4 +1,4 @@
-//! Transactional write and read paths on [`Database`].
+//! Transactional write path on [`Database`].
 //!
 //! [`Database::write`] opens one SQLite transaction and hands the caller a
 //! [`CrdtTransaction`]. Every write in it runs through the CRDT transformer,
@@ -7,31 +7,24 @@
 //! Tables ending in `_no_sync` pass through the transformer untouched, so the
 //! same call writes synced and device-local tables.
 //!
-//! [`Database::read`] runs a closure on a restricted query view while
-//! `PRAGMA query_only` and a SQLite authorizer prevent writes around the
-//! transformer.
-//!
-//! [`Database::write_guarded`] and [`Database::read_guarded`] use the same
-//! transaction and view with a consumer [`SqlGuard`] around each statement;
-//! see [`super::guard`] and, for schema changes, [`super::schema`].
+//! [`Database::write_guarded`] uses the same transaction with a consumer
+//! [`SqlGuard`] around each statement; see [`super::guard`] and, for schema
+//! changes, [`super::schema`]. The read path lives in [`super::read`].
 
-use rusqlite::hooks::{AuthContext, Authorization};
 use rusqlite::types::{ToSqlOutput, ValueRef};
-use rusqlite::{
-    Connection, OptionalExtension, Params, Row, ToSql, Transaction, TransactionBehavior,
-};
-use sqlparser::ast::{Statement, TableFactor};
-use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
+use sqlparser::ast::{Statement, TableFactor, TableObject};
 
 use super::guard::{
-    install_read_only, run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows,
-    SqlGuard,
+    run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
 };
+use super::read::query_rows;
 use super::schema::{self, SchemaChange};
 use super::Database;
+use crate::crdt::cleanup::foreign_key_check;
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::HlcService;
-use crate::db::core::execute::{explicitly_written_columns, parse_crdt_write, transform_write};
+use crate::db::core::execute::{assigned_columns, parse_crdt_write, transform_write};
 use crate::db::core::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -57,77 +50,10 @@ pub struct CrdtTransaction<'a> {
     aborted: Option<String>,
 }
 
-/// Read-only view of the database connection passed to [`Database::read`]
-/// and [`Database::read_guarded`].
-///
-/// The view exposes query operations only. The underlying connection also has
-/// a SQLite authorizer installed while the callback runs, so SQL that attempts
-/// to write, change pragmas, or alter transaction state is rejected.
-pub struct ReadOnlyConnection<'c> {
-    conn: &'c Connection,
-    guard: Option<&'c SqlGuard>,
-}
-
 /// The SQL to run for one statement and the schema change it makes.
 struct PreparedStatement {
     sql: String,
     schema: Option<SchemaChange>,
-}
-
-impl ReadOnlyConnection<'_> {
-    /// Runs a query expected to return one row.
-    pub fn query_row<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<T>
-    where
-        P: Params,
-        F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
-    {
-        self.guarded(|| self.conn.query_row(sql, params, f))
-    }
-
-    /// Runs a query and maps every returned row.
-    pub fn query_map<T, P, F>(&self, sql: &str, params: P, f: F) -> rusqlite::Result<Vec<T>>
-    where
-        P: Params,
-        F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
-    {
-        self.guarded(|| Ok(query_rows(self.conn, sql, params, f)?.rows))
-    }
-
-    /// Like [`Self::query_map`], with the column names (also when no row
-    /// comes back) and typed errors: [`DatabaseError::SqlGuardDenied`],
-    /// [`DatabaseError::SqlGuardInterrupted`],
-    /// [`DatabaseError::MultipleStatements`].
-    pub fn query_with_columns<T, P, F>(&self, sql: &str, params: P, f: F) -> Result<QueryRows<T>>
-    where
-        P: Params,
-        F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
-    {
-        let run = || query_rows(self.conn, sql, params, f);
-        let result = match self.guard {
-            None => run(),
-            Some(guard) => {
-                let (result, interrupted) = run_guarded(self.conn, guard, GuardScope::Read, run)
-                    .map_err(DatabaseError::from)?;
-                if interrupted {
-                    return Err(DatabaseError::SqlGuardInterrupted {
-                        sql: sql.to_string(),
-                    }
-                    .into());
-                }
-                result
-            }
-        };
-        Ok(result.map_err(|source| statement_error(sql, source))?)
-    }
-
-    /// Runs `run` inside the guard window of [`Database::read_guarded`], or
-    /// directly under [`Database::read`].
-    fn guarded<T>(&self, run: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
-        let Some(guard) = self.guard else {
-            return run();
-        };
-        run_guarded(self.conn, guard, GuardScope::Read, run).and_then(|(result, _)| result)
-    }
 }
 
 impl CrdtTransaction<'_> {
@@ -225,19 +151,25 @@ impl CrdtTransaction<'_> {
     ) -> Result<T> {
         self.ensure_open()?;
         let prepared = self.prepare(sql, params)?;
-        let Some(guard) = self.guard else {
-            let result = exec(&self.tx, &prepared.sql);
-            return self.finish(&prepared.sql, result, false);
-        };
         if let Some(change) = &prepared.schema {
             schema::begin(&self.tx, change)?;
         }
-        let outcome = run_guarded(&self.tx, guard, GuardScope::Write, || {
-            exec(&self.tx, &prepared.sql)
-        });
-        let result = outcome
-            .map_err(|source| DatabaseError::from(source).into())
-            .and_then(|(result, interrupted)| self.finish(&prepared.sql, result, interrupted));
+        let result = match self.guard {
+            None => {
+                let result = exec(&self.tx, &prepared.sql);
+                self.finish(&prepared.sql, result, false)
+            }
+            Some(guard) => {
+                let outcome = run_guarded(&self.tx, guard, GuardScope::Write, || {
+                    exec(&self.tx, &prepared.sql)
+                });
+                outcome
+                    .map_err(|source| DatabaseError::from(source).into())
+                    .and_then(|(result, interrupted)| {
+                        self.finish(&prepared.sql, result, interrupted)
+                    })
+            }
+        };
         let Some(change) = &prepared.schema else {
             return result;
         };
@@ -251,8 +183,7 @@ impl CrdtTransaction<'_> {
 
     /// Parses `sql`, rejects writes to CRDT meta columns, and for a write
     /// charges its parameters against the size limit and stamps the HLC.
-    /// Returns the SQL to run and, in a guarded write, the schema change it
-    /// makes.
+    /// Returns the SQL to run and the schema change it makes.
     fn prepare(&mut self, sql: &str, params: &[&dyn ToSql]) -> Result<PreparedStatement> {
         let mut statement = parse_crdt_write(sql)?;
         if matches!(statement, Statement::Query(_)) {
@@ -263,11 +194,7 @@ impl CrdtTransaction<'_> {
         }
         reject_primary_key_update(&self.tx, &statement)?;
         self.charge(params)?;
-        if self.guard.is_none() {
-            let (_hlc, sql, _) = transform_write(&self.tx, self.hlc, &mut statement)?;
-            return Ok(PreparedStatement { sql, schema: None });
-        }
-        schema::check_rename(&statement)?;
+        schema::check_alter(&statement)?;
         if self.options.local && !schema::transforms_in_local_mode(&self.tx, &statement)? {
             return Ok(PreparedStatement {
                 sql: strip_main_schema_prefix(&statement.to_string()),
@@ -346,12 +273,6 @@ impl Database {
         self.with_locked_conn(|conn| self.run_write(conn, None, GuardedWriteOptions::default(), f))
     }
 
-    /// Runs `f` on a read-only view of the connection. SQL writes, PRAGMA
-    /// changes, and transaction control inside `f` are rejected.
-    pub fn read<R>(&self, f: impl FnOnce(&ReadOnlyConnection<'_>) -> Result<R>) -> Result<R> {
-        self.run_read(None, f)
-    }
-
     /// The write-size limit per transaction from
     /// [`super::DatabaseConfig::max_transaction_bytes`].
     pub fn max_transaction_bytes(&self) -> usize {
@@ -389,90 +310,10 @@ impl Database {
         let value = f(&mut crdt_tx)?;
         crdt_tx.ensure_open()?;
         if options.schema_mode {
-            schema::foreign_key_check(&crdt_tx.tx)?;
+            foreign_key_check(&crdt_tx.tx)?;
         }
         crdt_tx.tx.commit().map_err(DatabaseError::from)?;
         Ok(value)
-    }
-
-    /// The read view behind [`Self::read`] and [`Self::read_guarded`].
-    pub(super) fn run_read<R>(
-        &self,
-        guard: Option<&SqlGuard>,
-        f: impl FnOnce(&ReadOnlyConnection<'_>) -> Result<R>,
-    ) -> Result<R> {
-        self.with_locked_conn(|conn| {
-            let query_only = QueryOnly::enable(conn)?;
-            let result = {
-                let read_only = match ReadOnlyConnection::enable(conn, guard) {
-                    Ok(read_only) => read_only,
-                    Err(error) => {
-                        drop(query_only);
-                        return Err(error);
-                    }
-                };
-                catch_unwind(AssertUnwindSafe(|| f(&read_only)))
-            };
-            let _ = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
-            drop(query_only);
-            match result {
-                Ok(result) => result,
-                Err(payload) => resume_unwind(payload),
-            }
-        })
-    }
-}
-
-/// Prepares `sql` and maps every row, keeping the column names.
-fn query_rows<T, P, F>(
-    conn: &Connection,
-    sql: &str,
-    params: P,
-    f: F,
-) -> rusqlite::Result<QueryRows<T>>
-where
-    P: Params,
-    F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
-{
-    let mut statement = conn.prepare(sql)?;
-    let columns = statement
-        .column_names()
-        .into_iter()
-        .map(str::to_string)
-        .collect();
-    let rows = statement
-        .query_map(params, f)?
-        .collect::<rusqlite::Result<Vec<T>>>()?;
-    Ok(QueryRows { columns, rows })
-}
-
-/// Holds `PRAGMA query_only` on for its lifetime.
-struct QueryOnly<'c>(&'c Connection);
-
-impl<'c> QueryOnly<'c> {
-    /// Enables `PRAGMA query_only` and returns a guard that disables it on drop.
-    /// Returns an error if SQLite cannot enable the pragma.
-    fn enable(conn: &'c Connection) -> Result<Self> {
-        conn.pragma_update(None, "query_only", true)
-            .map_err(DatabaseError::from)?;
-        Ok(QueryOnly(conn))
-    }
-}
-
-impl<'c> ReadOnlyConnection<'c> {
-    fn enable(conn: &'c Connection, guard: Option<&'c SqlGuard>) -> Result<Self> {
-        install_read_only(conn).map_err(DatabaseError::from)?;
-        Ok(ReadOnlyConnection { conn, guard })
-    }
-}
-
-impl Drop for QueryOnly<'_> {
-    /// Attempts to disable `PRAGMA query_only`, ignoring reset errors because
-    /// `Drop` cannot return them. A failed reset leaves the connection read-only.
-    fn drop(&mut self) {
-        // Drop cannot report the error. If resetting fails the connection
-        // stays read-only, so later writes fail loudly rather than silently.
-        let _ = self.0.pragma_update(None, "query_only", false);
     }
 }
 
@@ -507,21 +348,29 @@ fn value_bytes(value: ValueRef<'_>) -> usize {
     }
 }
 
-/// An UPDATE of a primary-key column of a synced table is not a rename: the
-/// peers key every column HLC and the delete log by the old key, so the row
-/// would fork. Use DELETE and INSERT instead.
+/// An UPDATE (or an `ON CONFLICT DO UPDATE`) of a primary-key column of a
+/// synced table is not a rename: the peers key every column HLC and the
+/// delete log by the old key, so the row would fork. Use DELETE and INSERT
+/// instead. `rowid`, `oid` and `_rowid_` count as the key unless a real
+/// column carries that name: on a table whose key is an INTEGER PRIMARY KEY
+/// they are that key.
 fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Result<()> {
-    let Statement::Update(update) = statement else {
-        return Ok(());
-    };
-    let TableFactor::Table { name, .. } = &update.table.relation else {
-        return Ok(());
+    let name = match statement {
+        Statement::Update(update) => match &update.table.relation {
+            TableFactor::Table { name, .. } => name,
+            _ => return Ok(()),
+        },
+        Statement::Insert(insert) => match &insert.table {
+            TableObject::TableName(name) => name,
+            _ => return Ok(()),
+        },
+        _ => return Ok(()),
     };
     let Some(table) = name.0.last().and_then(|p| p.as_ident()) else {
         return Ok(());
     };
-    let written = explicitly_written_columns(statement);
-    if written.is_empty() {
+    let assigned = assigned_columns(statement);
+    if assigned.is_empty() {
         return Ok(());
     }
     let mut stmt = tx
@@ -535,14 +384,22 @@ fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Res
     if !columns.iter().any(|(c, _)| c == HLC_TIMESTAMP_COLUMN) {
         return Ok(());
     }
-    if let Some((pk, _)) = columns
+    let is_column = |name: &str| columns.iter().any(|(c, _)| c.eq_ignore_ascii_case(name));
+    let key = columns
         .iter()
-        .find(|(c, pk)| *pk > 0 && written.contains(&c.to_ascii_lowercase()))
-    {
+        .find(|(c, pk)| *pk > 0 && assigned.contains(&c.to_ascii_lowercase()))
+        .map(|(c, _)| c.as_str())
+        .or_else(|| {
+            assigned
+                .iter()
+                .map(String::as_str)
+                .find(|c| ["rowid", "oid", "_rowid_"].contains(c) && !is_column(c))
+        });
+    if let Some(key) = key {
         return Err(DatabaseError::UnsupportedStatement {
             sql: statement.to_string(),
             reason: format!(
-                "UPDATE of primary-key column '{pk}' would fork the row across peers; \
+                "assigning primary-key column '{key}' would fork the row across peers; \
                  DELETE and INSERT instead"
             ),
         }

@@ -2,7 +2,7 @@
 //! skip, `after_row` / `before_commit` failure semantics, and that a skip
 //! anywhere in the pipeline never advances the local clock.
 //!
-//! `on_insert_constraint` coverage (real NOT NULL / UNIQUE / PRIMARY KEY
+//! `on_constraint` coverage (real NOT NULL / UNIQUE / PRIMARY KEY
 //! violations) lives in `insert_constraint.rs`.
 //!
 //! `SignatureApplyPolicy`-mediated behavior (drift, reserved columns,
@@ -21,7 +21,8 @@ use serde_json::json;
 use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture};
 use crate::crdt::apply::{
     apply_remote_changes, ApplyOutcome, ApplyPolicy, ColumnDecision, ConstraintDecision,
-    RowDecision, RowInput, RowWrite, SignatureWrite, SkipReason,
+    ConstraintKind, ConstraintViolation, RowDecision, RowInput, RowWrite, RowWriteKind,
+    SignatureWrite, SkipReason,
 };
 use crate::crdt::hlc::hlc_is_newer;
 use crate::crdt::scanner::ColumnChange;
