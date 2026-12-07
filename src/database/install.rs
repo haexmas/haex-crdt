@@ -69,14 +69,21 @@ pub fn install_crdt(
 
     migrate_legacy_metadata_columns(&tx)?;
 
-    let table_sql: Option<String> = tx
+    // SQLite resolves table names case-insensitively, but the triggers, the
+    // delete log and the dirty marks record the name verbatim and sync
+    // matches it exactly. Use the name the table was created with, so
+    // installing `T` on table `t` cannot split its sync identity.
+    let (table_name, table_sql): (String, Option<String>) = tx
         .query_row(
-            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            "SELECT name, sql FROM sqlite_master \
+             WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
             [table_name],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
-        .map_err(DatabaseError::from)?;
+        .map_err(DatabaseError::from)?
+        .unwrap_or_else(|| (table_name.to_string(), None));
+    let table_name = table_name.as_str();
     if table_sql.is_some_and(|sql| replaces_rows_on_conflict(&sql)) {
         return Err(DatabaseError::ValidationError {
             reason: format!("install_crdt: '{table_name}': {REPLACE_CONSTRAINT_REASON}"),
