@@ -12,7 +12,9 @@ mod null_column_hlcs;
 mod upsert_dirty_conflict;
 
 use super::*;
+use crate::crdt::columns::{HLC_FUNCTION_NAME, UUID_FUNCTION_NAME};
 use crate::db::error::DatabaseError;
+use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::Connection;
 use std::sync::atomic::{AtomicU64, Ordering};
