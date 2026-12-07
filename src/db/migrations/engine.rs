@@ -11,7 +11,8 @@
 //!
 //! # Guarantees
 //! - Each migration applies in its own `IMMEDIATE` transaction so a partial
-//!   failure never leaves the DB half-migrated.
+//!   failure never leaves the DB half-migrated. A migration statement that
+//!   begins, commits or rolls back a transaction is refused.
 //! - Foreign keys are off while a migration runs and `PRAGMA
 //!   foreign_key_check` runs before its commit. A `PRAGMA foreign_keys`
 //!   inside the migration is a no-op within the transaction, so without this
@@ -31,7 +32,9 @@ use sha2::{Digest, Sha256};
 
 use crate::crdt::cleanup::{foreign_key_check, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
+use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
+use crate::db::error::DatabaseError;
 use crate::error::{Error, MigrationJournal, Result};
 use crate::migration::{MigrationName, MigrationSource};
 use crate::table_names::{TABLE_APP_MIGRATIONS, TABLE_CRDT_MIGRATIONS};
@@ -248,28 +251,60 @@ fn execute_statements(tx: &Transaction<'_>, content: &str, transform_ddl: bool) 
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        let words = bare_words(statement);
+        if words.as_deref().is_some_and(ends_transaction) {
+            return Err(DatabaseError::UnsupportedStatement {
+                reason: "a migration runs inside a transaction the crate owns; it cannot \
+                         begin, commit or roll back one"
+                    .to_string(),
+                sql: statement.to_string(),
+            }
+            .into());
+        }
         let sql = match &transformer {
             Some(t) => match t.transform_ddl_statement(statement) {
                 Ok(sql) => sql,
                 // sqlparser does not understand every statement SQLite runs,
                 // so others pass through as written. A CREATE TABLE it cannot
                 // parse would silently lose its CRDT columns and never sync.
-                Err(error)
-                    if statement
-                        .split_whitespace()
-                        .take(2)
-                        .map(str::to_ascii_uppercase)
-                        .eq(["CREATE", "TABLE"]) =>
+                Err(DatabaseError::ParseError { .. })
+                    if !creates_table(statement, words.as_deref()) =>
                 {
-                    return Err(error.into());
+                    statement.to_string()
                 }
-                Err(_) => statement.to_string(),
+                Err(error) => return Err(error.into()),
             },
             None => statement.to_string(),
         };
         tx.execute(&sql, [])?;
     }
     Ok(())
+}
+
+/// Whether a statement is a `CREATE TABLE`, read from its [`bare_words`]
+/// (so a leading comment does not hide it) or, when it does not tokenize,
+/// from its first two whitespace-separated words.
+fn creates_table(statement: &str, words: Option<&[String]>) -> bool {
+    match words {
+        Some(words) => words.iter().take(2).eq(["CREATE", "TABLE"]),
+        None => statement
+            .split_whitespace()
+            .take(2)
+            .map(str::to_ascii_uppercase)
+            .eq(["CREATE", "TABLE"]),
+    }
+}
+
+/// Whether a statement, given by its [`bare_words`], begins, commits or
+/// rolls back a transaction. Committing would persist the migration's
+/// effects before the foreign-key check and the journal entry. A savepoint
+/// and `ROLLBACK TO` stay inside the transaction and are allowed.
+fn ends_transaction(words: &[String]) -> bool {
+    match words.first().map(String::as_str) {
+        Some("BEGIN" | "COMMIT" | "END") => true,
+        Some("ROLLBACK") => !words.iter().any(|word| word == "TO"),
+        _ => false,
+    }
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

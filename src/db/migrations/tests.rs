@@ -6,6 +6,7 @@ use std::time::Duration;
 use rusqlite::Connection;
 
 mod legacy;
+mod statements;
 
 use super::bootstrap::CRATE_MIGRATIONS;
 use super::engine::run_migrations;
