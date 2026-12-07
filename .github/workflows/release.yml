@@ -4,13 +4,17 @@
 # - `release-pr`: keeps one release PR (`chore: release vX.Y.Z`) current,
 #   with the next version in Cargo.toml and its CHANGELOG.md entry;
 # - `release`: when the pushed commit comes from a merged release PR
-#   (`release_always = false` in release-plz.toml), creates the tag `vX.Y.Z`
-#   and the GitHub release. Nothing is published to a registry.
+#   (`release_always = false` in release-plz.toml), publishes the version to
+#   crates.io and then creates the tag `vX.Y.Z` and the GitHub release. If
+#   the publish fails, no tag is created.
 #
 # Both jobs act with a short-lived token of the release GitHub App
 # (secrets RELEASE_PLZ_APP_CLIENT_ID / RELEASE_PLZ_APP_PRIVATE_KEY): a PR
-# opened with GITHUB_TOKEN would not start CI. Third-party actions are pinned
-# by full commit SHA, the release-plz binary by version.
+# opened with GITHUB_TOKEN would not start CI. The release job publishes
+# with CARGO_REGISTRY_TOKEN, a crates.io token limited to haex-crdt, for the
+# first publish only; crates.io trusted publishing replaces it once the
+# crate exists (research R12). Third-party actions are pinned by full commit
+# SHA, the release-plz binary by version.
 
 name: Release
 
@@ -55,6 +59,7 @@ jobs:
           version: 0.4.3
         env:
           GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
   release-plz-pr:
     name: Release-plz PR
