@@ -1,0 +1,91 @@
+# Release workflow for haex-crdt; see specs/001-release-workflow/.
+#
+# On every push to main, release-plz:
+# - `release-pr`: keeps one release PR (`chore: release vX.Y.Z`) current,
+#   with the next version in Cargo.toml and its CHANGELOG.md entry;
+# - `release`: when the pushed commit comes from a merged release PR
+#   (`release_always = false` in release-plz.toml), creates the tag `vX.Y.Z`
+#   and the GitHub release. Nothing is published to a registry.
+#
+# Both jobs act with a short-lived token of the release GitHub App
+# (secrets RELEASE_PLZ_APP_CLIENT_ID / RELEASE_PLZ_APP_PRIVATE_KEY): a PR
+# opened with GITHUB_TOKEN would not start CI. Third-party actions are pinned
+# by full commit SHA, the release-plz binary by version.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+env:
+  RUST_VERSION: 1.96.0
+  RUSTUP_MAX_RETRIES: 10
+
+jobs:
+  release-plz-release:
+    name: Release-plz release
+    if: github.repository == 'haexmas/haex-crdt'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLZ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Run release-plz release
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+
+  release-plz-pr:
+    name: Release-plz PR
+    if: github.repository == 'haexmas/haex-crdt'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Create GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_PLZ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d1031067263f94b142dd6c0ce24c5eb9d02d52a0
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: Run release-plz release-pr
+        uses: release-plz/action@9e6a522cd311cdbedafbbb111a9aa82d2f97f90b # v0.5.149
+        with:
+          command: release-pr
+          version: 0.4.3
+        env:
+          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}

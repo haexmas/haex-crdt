@@ -1,0 +1,20 @@
+# release-plz configuration; see specs/001-release-workflow/research.md.
+
+[workspace]
+# R1: read the last release from the git tags; never publish to a registry.
+git_only = true
+# R3: release only when the commit on main comes from a merged release PR.
+release_always = false
+# R4: only these commit types open a release PR; the others still appear
+# in the changelog once one does.
+release_commits = "^(feat|fix|perf|refactor)"
+# R7: there is no registry baseline to compare against; breaking changes
+# are declared in the commits.
+semver_check = false
+# R8: the tag format of v0.1.0.
+git_tag_name = "v{{ version }}"
+git_release_enable = true
+
+[changelog]
+# R5: default template and parsers; never drop a breaking commit.
+protect_breaking_commits = true
