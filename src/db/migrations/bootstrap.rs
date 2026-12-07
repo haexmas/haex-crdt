@@ -31,7 +31,14 @@
 /// releases. `sql_content` may contain multiple statements separated by the
 /// Drizzle-style `--> statement-breakpoint` marker (see
 /// [`crate::DRIZZLE_STATEMENT_BREAKPOINT`]).
-pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[(
-    "0001_crdt_bootstrap",
-    include_str!("sql/0001_crdt_bootstrap.sql"),
-)];
+pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
+    (
+        "0001_crdt_bootstrap",
+        include_str!("sql/0001_crdt_bootstrap.sql"),
+    ),
+    // The insert trigger looks up a row's tombstone on every insert.
+    (
+        "0002_deleted_rows_row_index",
+        include_str!("sql/0002_deleted_rows_row_index.sql"),
+    ),
+];

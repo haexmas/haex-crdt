@@ -19,7 +19,7 @@ use crate::signature::SignatureProvider;
 /// `ensure_triggers_initialized` when the config leaves it unset. Bump the
 /// crate-side default in lockstep with any trigger-shape change so open
 /// upgrades the DB in place.
-pub const DEFAULT_TRIGGER_VERSION: i32 = 4;
+pub const DEFAULT_TRIGGER_VERSION: i32 = 5;
 
 /// Default of [`DatabaseConfig::max_value_bytes`]: SQLite's own default for
 /// `SQLITE_LIMIT_LENGTH`, so a consumer that does not lower it sees no change.

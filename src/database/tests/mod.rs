@@ -45,6 +45,7 @@ mod no_sync_edit;
 mod nocase_edit;
 mod open;
 mod pk_update;
+mod reinsert;
 mod stamp;
 mod tx_control;
 mod write;

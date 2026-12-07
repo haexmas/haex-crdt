@@ -3,12 +3,14 @@
 //! Ported from `haex-vault`'s `src-tauri/src/crdt/trigger.rs`, trimmed to the
 //! CRDT-generic surface: INSERT/UPDATE/DELETE triggers that populate the
 //! per-column HLC map, append delete-events to [`DELETED_ROWS_TABLE`], and
-//! mark dirty tables in [`TABLE_CRDT_DIRTY_TABLES`] so the scanner picks them
-//! up on the next sync cycle.
+//! mark dirty tables in [`crate::table_names::TABLE_CRDT_DIRTY_TABLES`] so
+//! the scanner picks them up on the next sync cycle. Their SQL lives in
+//! `sql.rs`.
 //!
 //! Business tables carry no soft-delete column. Deletes are hard-deletes on
 //! the source row plus one event row in [`DELETED_ROWS_TABLE`] — see the
-//! BEFORE-DELETE trigger.
+//! BEFORE-DELETE trigger. Inserting the row again removes its event row:
+//! the live row supersedes it — see the AFTER-INSERT trigger.
 //!
 //! Haex-vault-specific concerns (shared-space register cascade, per-space
 //! delete-log fanout, MLS-specific skip lists, consumer-schema column
@@ -17,11 +19,8 @@
 //! `haex-vault`, and consumer-schema opinions belong to the consumer.
 
 use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME,
-    HLC_TIMESTAMP_COLUMN, UUID_FUNCTION_NAME,
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
-use crate::db::core::BLOB_HEX_TAG;
-use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES};
 use rusqlite::{Connection, Result as RusqliteResult, Row, Transaction};
 use serde::Serialize;
 use thiserror::Error;
@@ -226,171 +225,6 @@ pub fn drop_triggers_for_table(tx: &Transaction, table_name: &str) -> Result<(),
     Ok(())
 }
 
-/// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
-fn generate_insert_trigger_sql(
-    table_name: &str,
-    cols_to_track: &[String],
-    primary_key_columns: &[String],
-) -> String {
-    let trigger_name = INSERT_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
-    let json_pairs: Vec<String> = cols_to_track
-        .iter()
-        .map(|col| format!("'{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\""))
-        .collect();
-    let json_object = if json_pairs.is_empty() {
-        "'{}'".to_string()
-    } else {
-        format!("json_object({})", json_pairs.join(", "))
-    };
-
-    let pk_where = if primary_key_columns.is_empty() {
-        "rowid = NEW.rowid".to_string()
-    } else {
-        primary_key_columns
-            .iter()
-            .map(|pk| format!("\"{pk}\" = NEW.\"{pk}\""))
-            .collect::<Vec<_>>()
-            .join(" AND ")
-    };
-
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
-            AFTER INSERT ON \"{table_name}\"
-            FOR EACH ROW
-            WHEN NEW.{HLC_TIMESTAMP_COLUMN} IS NOT NULL
-                AND COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
-            BEGIN
-            UPDATE \"{table_name}\"
-            SET {COLUMN_HLCS_COLUMN} = {json_object}
-            WHERE {pk_where};
-
-            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
-            VALUES ('{table_name}', datetime('now'))
-            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
-            END;"
-    )
-}
-
-fn drop_trigger_sql(trigger_name: &str) -> String {
-    format!("DROP TRIGGER IF EXISTS \"{trigger_name}\";")
-}
-
-/// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`.
-fn generate_update_trigger_sql(
-    table_name: &str,
-    cols_to_track: &[String],
-    primary_key_columns: &[String],
-) -> String {
-    let trigger_name = UPDATE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
-    let pk_where = if primary_key_columns.is_empty() {
-        "rowid = NEW.rowid".to_string()
-    } else {
-        primary_key_columns
-            .iter()
-            .map(|pk| format!("\"{pk}\" = NEW.\"{pk}\""))
-            .collect::<Vec<_>>()
-            .join(" AND ")
-    };
-
-    // `json_set` on a NULL map returns NULL, which would swallow every
-    // column HLC of a row whose map was never initialised (a row written
-    // before the HLC existed, or by a raw INSERT that bypassed the insert
-    // trigger). Start from an empty map instead.
-    let mut update_statements: Vec<String> = Vec::new();
-    for col in cols_to_track {
-        update_statements.push(format!(
-            "UPDATE \"{table_name}\"
-            SET {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\")
-            WHERE {pk_where} AND NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\";"
-        ));
-    }
-    let all_updates = update_statements.join("\n            ");
-
-    let any_tracked_changed = if cols_to_track.is_empty() {
-        "0".to_string()
-    } else {
-        cols_to_track
-            .iter()
-            .map(|col| format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\""))
-            .collect::<Vec<_>>()
-            .join(" OR ")
-    };
-
-    // D-4: constrain the trigger to only fire when at least one *tracked*
-    // column is UPDATE'd. `AFTER UPDATE OF <cols>` is SQLite's built-in
-    // column-scoped trigger form; an UPDATE that touches only skipped
-    // columns (`_no_sync`-suffixed, structural metadata, or PKs) then does
-    // not fire the trigger at all.
-    //
-    // Empty tracked list is degenerate — the trigger body is inert anyway
-    // (the SELECT ... WHERE (0) guard) — so fall back to bare `AFTER UPDATE
-    // ON` since `UPDATE OF` with no column list is a syntax error.
-    let update_of_clause = if cols_to_track.is_empty() {
-        format!("AFTER UPDATE ON \"{table_name}\"")
-    } else {
-        let column_list = cols_to_track
-            .iter()
-            .map(|c| format!("\"{c}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("AFTER UPDATE OF {column_list} ON \"{table_name}\"")
-    };
-
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
-            {update_of_clause}
-            FOR EACH ROW
-            WHEN NEW.{HLC_TIMESTAMP_COLUMN} IS NOT NULL
-                AND COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
-            BEGIN
-            {all_updates}
-
-            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
-            SELECT '{table_name}', datetime('now')
-            WHERE ({any_tracked_changed})
-            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
-            END;"
-    )
-}
-
-/// Generates the SQL for the BEFORE DELETE CRDT trigger for `table_name`.
-fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> String {
-    let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
-    // `json_object` refuses a BLOB argument ("JSON cannot hold BLOB
-    // values"), so a BLOB key is spelled as the tagged object the scanner
-    // emits for it: `{"$blob_hex":"<lowercase hex>"}` (see
-    // `crate::db::core::value::BLOB_HEX_TAG`). The nested `json_object`
-    // keeps its JSON subtype through the CASE, so it embeds as an object.
-    let row_pks_json = pks
-        .iter()
-        .map(|name| {
-            format!(
-                "'{name}', CASE WHEN typeof(OLD.\"{name}\") = 'blob' \
-                 THEN json_object('{BLOB_HEX_TAG}', lower(hex(OLD.\"{name}\"))) \
-                 ELSE OLD.\"{name}\" END"
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-
-    format!(
-        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
-            BEFORE DELETE ON \"{table_name}\"
-            FOR EACH ROW
-            WHEN COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
-            BEGIN
-            INSERT INTO {DELETED_ROWS_TABLE} (id, table_name, row_pks, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN})
-            VALUES ({UUID_FUNCTION_NAME}(), '{table_name}', json_object({row_pks_json}), {HLC_FUNCTION_NAME}(), '{{}}');
-            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
-            VALUES ('{DELETED_ROWS_TABLE}', datetime('now'))
-            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
-            END;"
-    )
-}
-
 /// Adds the three CRDT metadata columns to `table_name` if any are missing.
 /// Returns `true` when a column was added.
 pub fn ensure_crdt_columns(tx: &Transaction, table_name: &str) -> Result<bool, CrdtSetupError> {
@@ -481,6 +315,13 @@ pub(crate) fn has_all_triggers(conn: &Connection, table_name: &str) -> rusqlite:
     }
     Ok(true)
 }
+
+mod sql;
+
+use sql::{
+    drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,
+    generate_update_trigger_sql,
+};
 
 #[cfg(test)]
 mod tests;

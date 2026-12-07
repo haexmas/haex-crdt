@@ -1,0 +1,200 @@
+//! The SQL of the CRDT triggers [`super::setup_triggers_for_table`] installs.
+
+use super::{DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL};
+use crate::crdt::columns::{
+    COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME, HLC_TIMESTAMP_COLUMN,
+    UUID_FUNCTION_NAME,
+};
+use crate::db::core::BLOB_HEX_TAG;
+use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES};
+
+/// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
+pub(super) fn generate_insert_trigger_sql(
+    table_name: &str,
+    cols_to_track: &[String],
+    primary_key_columns: &[String],
+) -> String {
+    let trigger_name = INSERT_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+
+    let json_pairs: Vec<String> = cols_to_track
+        .iter()
+        .map(|col| format!("'{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\""))
+        .collect();
+    let json_object = if json_pairs.is_empty() {
+        "'{}'".to_string()
+    } else {
+        format!("json_object({})", json_pairs.join(", "))
+    };
+
+    let pk_where = if primary_key_columns.is_empty() {
+        "rowid = NEW.rowid".to_string()
+    } else {
+        primary_key_columns
+            .iter()
+            .map(|pk| format!("\"{pk}\" = NEW.\"{pk}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+
+    // A row inserted again supersedes its tombstone. Both may carry the
+    // same HLC (a delete and an insert in one transaction share it), and a
+    // peer lets a tombstone shadow an insert on a tie, so the tombstone
+    // must not ship next to the live row. Every column of the new row
+    // carries an HLC at least as new as the tombstone's, so the row alone
+    // reaches the state here on every peer.
+    let retire_tombstone = if table_name == DELETED_ROWS_TABLE {
+        String::new()
+    } else {
+        format!(
+            "DELETE FROM {DELETED_ROWS_TABLE}
+            WHERE table_name = '{table_name}' AND row_pks = {};",
+            row_pks_json_sql(primary_key_columns, "NEW")
+        )
+    };
+
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
+            AFTER INSERT ON \"{table_name}\"
+            FOR EACH ROW
+            WHEN NEW.{HLC_TIMESTAMP_COLUMN} IS NOT NULL
+                AND COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
+            BEGIN
+            UPDATE \"{table_name}\"
+            SET {COLUMN_HLCS_COLUMN} = {json_object}
+            WHERE {pk_where};
+
+            {retire_tombstone}
+
+            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
+            VALUES ('{table_name}', datetime('now'))
+            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
+            END;"
+    )
+}
+
+pub(super) fn drop_trigger_sql(trigger_name: &str) -> String {
+    format!("DROP TRIGGER IF EXISTS \"{trigger_name}\";")
+}
+
+/// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`.
+pub(super) fn generate_update_trigger_sql(
+    table_name: &str,
+    cols_to_track: &[String],
+    primary_key_columns: &[String],
+) -> String {
+    let trigger_name = UPDATE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+
+    let pk_where = if primary_key_columns.is_empty() {
+        "rowid = NEW.rowid".to_string()
+    } else {
+        primary_key_columns
+            .iter()
+            .map(|pk| format!("\"{pk}\" = NEW.\"{pk}\""))
+            .collect::<Vec<_>>()
+            .join(" AND ")
+    };
+
+    // `json_set` on a NULL map returns NULL, which would swallow every
+    // column HLC of a row whose map was never initialised (a row written
+    // before the HLC existed, or by a raw INSERT that bypassed the insert
+    // trigger). Start from an empty map instead.
+    let mut update_statements: Vec<String> = Vec::new();
+    for col in cols_to_track {
+        update_statements.push(format!(
+            "UPDATE \"{table_name}\"
+            SET {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\")
+            WHERE {pk_where} AND NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\";"
+        ));
+    }
+    let all_updates = update_statements.join("\n            ");
+
+    let any_tracked_changed = if cols_to_track.is_empty() {
+        "0".to_string()
+    } else {
+        cols_to_track
+            .iter()
+            .map(|col| format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\""))
+            .collect::<Vec<_>>()
+            .join(" OR ")
+    };
+
+    // D-4: constrain the trigger to only fire when at least one *tracked*
+    // column is UPDATE'd. `AFTER UPDATE OF <cols>` is SQLite's built-in
+    // column-scoped trigger form; an UPDATE that touches only skipped
+    // columns (`_no_sync`-suffixed, structural metadata, or PKs) then does
+    // not fire the trigger at all.
+    //
+    // Empty tracked list is degenerate — the trigger body is inert anyway
+    // (the SELECT ... WHERE (0) guard) — so fall back to bare `AFTER UPDATE
+    // ON` since `UPDATE OF` with no column list is a syntax error.
+    let update_of_clause = if cols_to_track.is_empty() {
+        format!("AFTER UPDATE ON \"{table_name}\"")
+    } else {
+        let column_list = cols_to_track
+            .iter()
+            .map(|c| format!("\"{c}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("AFTER UPDATE OF {column_list} ON \"{table_name}\"")
+    };
+
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
+            {update_of_clause}
+            FOR EACH ROW
+            WHEN NEW.{HLC_TIMESTAMP_COLUMN} IS NOT NULL
+                AND COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
+            BEGIN
+            {all_updates}
+
+            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
+            SELECT '{table_name}', datetime('now')
+            WHERE ({any_tracked_changed})
+            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
+            END;"
+    )
+}
+
+/// SQL for the `row_pks` JSON of the row `row` (`OLD` or `NEW`) names: the
+/// same text the delete trigger logs, so a tombstone can be found by it.
+///
+/// `json_object` refuses a BLOB argument ("JSON cannot hold BLOB values"),
+/// so a BLOB key is spelled as the tagged object the scanner emits for it:
+/// `{"$blob_hex":"<lowercase hex>"}` (see
+/// `crate::db::core::value::BLOB_HEX_TAG`). The nested `json_object` keeps
+/// its JSON subtype through the CASE, so it embeds as an object.
+fn row_pks_json_sql(pks: &[String], row: &str) -> String {
+    let pairs = pks
+        .iter()
+        .map(|name| {
+            format!(
+                "'{name}', CASE WHEN typeof({row}.\"{name}\") = 'blob' \
+                 THEN json_object('{BLOB_HEX_TAG}', lower(hex({row}.\"{name}\"))) \
+                 ELSE {row}.\"{name}\" END"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("json_object({pairs})")
+}
+
+/// Generates the SQL for the BEFORE DELETE CRDT trigger for `table_name`.
+pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> String {
+    let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+
+    let row_pks_json = row_pks_json_sql(pks, "OLD");
+
+    format!(
+        "CREATE TRIGGER IF NOT EXISTS \"{trigger_name}\"
+            BEFORE DELETE ON \"{table_name}\"
+            FOR EACH ROW
+            WHEN COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
+            BEGIN
+            INSERT INTO {DELETED_ROWS_TABLE} (id, table_name, row_pks, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN})
+            VALUES ({UUID_FUNCTION_NAME}(), '{table_name}', {row_pks_json}, {HLC_FUNCTION_NAME}(), '{{}}');
+            INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
+            VALUES ('{DELETED_ROWS_TABLE}', datetime('now'))
+            ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
+            END;"
+    )
+}
