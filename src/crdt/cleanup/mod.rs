@@ -22,6 +22,7 @@ use crate::db::init::discover_crdt_tables;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 use rusqlite::{Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 use uhlc::Timestamp;
 
@@ -346,15 +347,47 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
     current_hlc_num.saturating_sub(retention_ns)
 }
 
-/// Runs `PRAGMA foreign_key_check`; any violation is
-/// [`DatabaseError::ForeignKeyCheckFailed`] with the child tables. The
-/// partner of [`with_fk_disabled`] for writes that change the schema: with
-/// enforcement off, this is what still refuses an orphaned row.
-pub(crate) fn foreign_key_check(tx: &Transaction) -> Result<(), DatabaseError> {
-    let mut statement = tx.prepare("PRAGMA foreign_key_check")?;
-    let tables = statement
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<std::collections::BTreeSet<String>>>()?;
+/// Rows without a parent, counted per child table and parent table, as
+/// `PRAGMA foreign_key_check` reports them.
+pub(crate) type ForeignKeyViolations = BTreeMap<(String, String), usize>;
+
+/// Counts the rows without a parent in the whole database. Taken before a
+/// write that changes the schema, it is the baseline of
+/// [`foreign_key_check`].
+pub(crate) fn foreign_key_violations(
+    conn: &Connection,
+) -> Result<ForeignKeyViolations, DatabaseError> {
+    let mut statement = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut rows = statement.query([])?;
+    let mut violations = ForeignKeyViolations::new();
+    while let Some(row) = rows.next()? {
+        *violations
+            .entry((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+            .or_default() += 1;
+    }
+    Ok(violations)
+}
+
+/// Fails with [`DatabaseError::ForeignKeyCheckFailed`], naming the child
+/// tables, when the transaction left more rows without a parent in a child
+/// and parent table than `before` counted. The partner of
+/// [`with_fk_disabled`] for writes that change the schema: with enforcement
+/// off, this is what still refuses a row the write orphaned.
+///
+/// Rows that were already orphaned do not count: a sync applies remote
+/// changes with foreign keys off, so a store can hold such rows, and failing
+/// on them would refuse every later migration and keep the store from
+/// opening. Counts, not row ids, are compared, because a table rebuild gives
+/// the copied rows new row ids.
+pub(crate) fn foreign_key_check(
+    tx: &Transaction,
+    before: &ForeignKeyViolations,
+) -> Result<(), DatabaseError> {
+    let tables: BTreeSet<String> = foreign_key_violations(tx)?
+        .into_iter()
+        .filter(|(key, count)| *count > before.get(key).copied().unwrap_or(0))
+        .map(|((table, _parent), _)| table)
+        .collect();
     if tables.is_empty() {
         return Ok(());
     }
