@@ -7,6 +7,19 @@ authors = ["Haex"]
 repository = "https://github.com/haexmas/haex-crdt"
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+keywords = ["crdt", "sqlite", "sqlcipher", "sync", "hlc"]
+categories = ["database", "data-structures"]
+include = [
+    "/src/",
+    "/tests/",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
+
+[package.metadata.docs.rs]
+features = ["raw-connection"]
 
 [lib]
 name = "haex_crdt"
