@@ -36,3 +36,6 @@
   choices; they are recorded under Assumptions and in the requirements that
   name the release artifacts, nowhere else.
 - The version of the first release is settled: `0.5.0` (see Clarifications).
+- Revised after the clarification of 2026-12-07 (publish to crates.io):
+  FR-005, FR-006, FR-007, FR-011, FR-012, US2, SC-004, SC-005, SC-006 and
+  the assumptions; all items re-checked and still pass.

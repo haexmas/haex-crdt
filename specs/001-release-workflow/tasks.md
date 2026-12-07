@@ -140,3 +140,27 @@ then: T005 (needs T002, T006)
 5. T009–T011: checks, commits, PR. The release itself happens after merge
    and after the operator has set up the GitHub App (plan, Operator
    prerequisites); quickstart §2–§5 verify it.
+
+---
+
+## Phase 7: Revision — publish to crates.io (clarification of 2026-12-07)
+
+**Purpose**: the clarification reversed FR-006: every release is published
+to crates.io. These tasks change what T002, T003, T006–T008 produced; the
+research items are R1, R6, R7, R9–R12.
+
+**Independent test**: quickstart §1 (dry runs, package list) before merge;
+§2–§4 after merge.
+
+- [ ] T012 [US1] In `release-plz.toml` remove `git_only = true` and its comment, so release-plz publishes and reads the last release from crates.io (R1); keep `release_always = false`, `release_commits`, `semver_check = false` (comment: no published baseline before 0.5.0, turned on with R12), `git_tag_name`, `git_release_enable` and `[changelog] protect_breaking_commits = true` unchanged; update the header comment.
+- [ ] T013 [US1] In `.github/workflows/release.yml` add `CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}` to the env of the release-plz step of `release-plz-release` only (not `release-plz-pr`: reading crates.io needs no credential) (R6, R7); update the header comment: the release job publishes to crates.io before it tags, the token is for the first publish and is replaced by trusted publishing (R12). Re-run `nix run nixpkgs#actionlint -- .github/workflows/release.yml`.
+- [ ] T014 [P] [US2] In `Cargo.toml` `[package]`, after `license`, add verbatim: `keywords = ["crdt", "sqlite", "sqlcipher", "sync", "hlc"]`, `categories = ["database", "data-structures"]`, `include = ["/src/", "/tests/", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]`; and a table `[package.metadata.docs.rs]` with `features = ["raw-connection"]` (R10).
+- [ ] T015 [US2] In `README.md` replace the three links `../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md` with `https://github.com/haex-space/haex-vault/blob/main/docs/plans/2026-09-04-haex-crdt-extraction-plan.md` (R11). On the status line, name the crates.io dependency `haex-crdt = "0.5"` first and the tag pin as alternative. In `## Releases`: *Pinning* → *Depending on a release* with the crates.io line first and the tag line second, "published versions are never replaced, only yanked" instead of "not published to crates.io"; *Cutting a release*: the crates.io version follows with tag and release, do not run `cargo publish` by hand, the first publish uses the secret `CARGO_REGISTRY_TOKEN` until trusted publishing replaces it (FR-012).
+- [ ] T016 [US1] Dry runs on a throwaway clone of the branch in the scratchpad, inside `nix develop` (LIBCLANG_PATH from nixpkgs `llvmPackages.libclang.lib` if the host libclang does not load): `release-plz update` (nixpkgs release-plz 0.4.3), `cargo package --list`, `cargo publish --dry-run`. Expect quickstart §1. Do not commit the generated `CHANGELOG.md`.
+- [ ] T017 Run `python3 .code-checks/check.py`, `cargo fmt --all -- --check`, `cargo build`, `actionlint`; confirm no secrets or absolute local paths in the diff.
+- [ ] T018 Commit in Conventional-Commits form (`ci: publish releases to crates.io`, `build: package only the crate files for crates.io`, `docs(readme): crates.io dependency and links that work on crates.io`), mark T012–T018 done, push to `001-release-workflow`, update PR #75's title and body (crates.io publishing, operator prerequisites incl. the crates.io token, follow-up R12), and wait for `CI` to pass.
+
+**Follow-up after 0.5.0 is on crates.io** (separate change, research R12,
+quickstart §6): trusted publisher on crates.io; remove `CARGO_REGISTRY_TOKEN`
+from the workflow, `id-token: write` on the release job,
+`semver_check = true`; delete the secret.

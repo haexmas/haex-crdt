@@ -2,147 +2,175 @@
 
 All findings below were checked on 2026-12-07. Behaviour marked **verified**
 was run with release-plz 0.4.3 (nixpkgs) in the haex-crdt devshell, on a
-throwaway clone of `main` at `034a211` that has the tag `v0.1.0`.
+throwaway clone of `main` that has the tag `v0.1.0`, or read in the
+release-plz 0.4.3 source (`crates/release_plz_core/src/command/release.rs`,
+tag `release-plz-v0.4.3`).
 
-## R1 — Versions from git tags, no registry
+The first version of this research kept the crate off crates.io (git-only
+mode). The clarification of 2026-12-07 reversed that: every release is
+published to crates.io. R1, R2, R6, R7 and R9 were revised, R10–R12 added.
 
-- **Decision**: `git_only = true` in `release-plz.toml`.
-- **Rationale**: haex-crdt is not on crates.io, and FR-006 forbids
-  publishing it. In git-only mode release-plz reads the last release from
-  the tags matching `git_tag_name` and skips `cargo publish`; setting
-  `publish = true` together with it is an error. The docs say that packages
-  with `publish = false` are still tagged in this mode.
-- **Verified**: "Latest release of package haex-crdt: tag `v0.1.0`".
-- **Alternatives considered**: the default registry mode with
-  `publish = false` (rejected: release-plz still asks the registry for the
-  latest release, and there is none); cargo-release (rejected: the operator
-  chose release-plz, and cargo-release has no release PR).
+## R1 — Publish to crates.io; read the last release from it
+
+- **Decision**: release-plz's default registry mode: `publish` stays on, no
+  `git_only`. The last release is read from crates.io.
+- **Rationale**: the operator wants others to use the crate. The crate name
+  `haex-crdt` is free on crates.io; every dependency comes from crates.io
+  (no `git` or `path` dependency); `cargo publish --dry-run` packages and
+  verifies the crate without errors (**verified**).
+- **Alternatives considered**: git-only mode (the first decision; rejected
+  by the clarification); release-please as in vault-sdk (rejected: it does
+  not publish, a second workflow would have to run `cargo publish` on the
+  tag, while release-plz publishes, tags and releases in one step).
 
 ## R2 — How the first release becomes 0.5.0
 
 - **Decision**: this feature raises `version` in `Cargo.toml` from `0.4.0`
-  to `0.5.0` by hand, once. release-plz then writes the changelog entry for
-  0.5.0, covering all commits since `v0.1.0`, into its first release
-  proposal.
-- **Rationale**: **verified**. When the manifest's version is above the last
-  tag, release-plz logs "local version (0.5.0) > registry version (0.1.0).
-  Only changelog will be updated." It keeps the version and writes the
-  `## [0.5.0]` entry. Left at `0.4.0`, the first release would be 0.4.0
-  (verified the same way), against the clarification in the spec.
-- **Consequence for the Reuse list**: the version change to `0.5.0` is the
-  one hand edit of the version this feature makes. Every later version
-  change comes from the release proposal (FR-003).
-- **Alternatives considered**: a tag `v0.4.0` on an older commit so that
-  release-plz bumps from 0.4.0 to 0.5.0 by itself (rejected: it invents a
-  release that never existed, and FR-007 forbids tags outside the workflow).
+  to `0.5.0` by hand, once.
+- **Rationale**: **verified** in registry mode: release-plz logs "Package
+  `haex-crdt` not found", then "next version is 0.5.0", keeps the
+  manifest's version and writes the `## [0.5.0]` entry covering all commits
+  since `v0.1.0`, with all 29 breaking commits marked. After the first
+  publish it computes later versions from the version on crates.io.
+  (In git-only mode the same hand edit was needed, otherwise the first
+  release would have been 0.4.0; also verified.)
+- **Alternatives considered**: a tag `v0.4.0` on an older commit (rejected:
+  it invents a release that never existed; FR-007).
 
 ## R3 — Only the merged proposal releases
 
 - **Decision**: `release_always = false`.
-- **Rationale**: with it, `release-plz release` releases only when the
+- **Rationale**: `release-plz release` publishes and tags only when the
   commit on `main` comes from a merged release PR (FR-010). Merging this
-  feature's own PR, which carries `0.5.0` without a tag, therefore releases
-  nothing; the release waits for the proposal.
+  feature's PR, which carries `0.5.0`, therefore publishes nothing.
 
 ## R4 — Which commits open a proposal
 
 - **Decision**: `release_commits = "^(feat|fix|perf|refactor)"`.
-- **Rationale**: the package has no `include` list, so every tracked file is
-  part of it, and without this filter a `docs:` or `chore(spaex):` commit
-  alone would open a proposal (spec edge case). **Verified**: after a
-  release, a lone `docs:` commit gives "no commit matches the
-  `release_commits` regex"; a `fix:` gives 0.5.1; a `feat!:` gives 0.6.0
-  (pre-1.0 rule of FR-001). Commits outside the filter still appear in the
-  changelog once a matching commit opens the proposal.
-- **Alternatives considered**: an `include` list in `Cargo.toml` (rejected:
-  it changes what a git dependency checks out for consumers and is a
-  separate decision).
+- **Rationale**: **verified**: after a release, a lone `docs:` commit gives
+  "no commit matches the `release_commits` regex"; a `fix:` gives 0.5.1; a
+  `feat!:` gives 0.6.0 (pre-1.0 rule of FR-001). Commits outside the filter
+  still appear in the changelog once a matching commit opens the proposal.
+  With the `include` list of R10, release-plz also ignores commits that
+  touch no packaged file.
 
 ## R5 — Changelog format and merge commits
 
 - **Decision**: keep release-plz's default changelog template and parsers
   (Keep a Changelog layout; `feat` → Added, `fix` → Fixed, everything else
   → Other; breaking changes marked `[**breaking**]`), add no parser that
-  skips commits, and leave `protect_breaking_commits` at a value that never
-  drops a breaking commit (`true`).
-- **Rationale**: **verified** on the history since `v0.1.0`: 184 commits,
-  29 of them breaking, all 29 marked `[**breaking**]` in the entry
-  (SC-003). The constitution requires changelog tooling to process merge
-  commits and not to exempt auto-generated merge subjects. release-plz does
-  not filter by subject: it attributes a commit to the package by the
-  changes it brings. A merge commit that brings changes of its own (a merge
-  commit with a Conventional-Commits header, as `541e465 fix!: …`, or a
-  conflict resolution) is listed; a merge that adds nothing beyond its
-  branch is represented by the branch's commits. No configuration in this
-  feature exempts any commit by its subject.
+  skips commits, and set `protect_breaking_commits = true`.
+- **Rationale**: **verified** on the history since `v0.1.0`: all 29
+  breaking commits are marked `[**breaking**]` (SC-003). The constitution
+  requires changelog tooling to process merge commits and not to exempt
+  auto-generated merge subjects. release-plz does not filter by subject: a
+  merge commit that brings changes of its own is listed; a merge that adds
+  nothing beyond its branch is represented by the branch's commits.
 - **Observed, accepted**: a merge commit with a Conventional header and its
   branch commit with the same subject both appear (e.g. the tombstone fix
-  of #71). That is the history as it is; the changelog is not edited by
-  hand.
+  of #71).
 
-## R6 — Token for the release proposal
+## R6 — Credentials
 
-- **Finding**: a pull request opened with the workflow's `GITHUB_TOKEN`
-  starts no other workflows, so `ci.yml` would not run on the release
-  proposal (FR-003). In addition, the repository setting "Allow GitHub
-  Actions to create and approve pull requests" is off
-  (`can_approve_pull_request_reviews: false`), so `GITHUB_TOKEN` cannot open
-  the proposal at all. `main` has no required status checks, so nothing
-  would stop a merge without checks.
-- **Decision (recommended, operator to confirm)**: a GitHub App owned by
-  the `haexmas` organisation, installed on haex-crdt only, with repository
+- **Release proposal (GitHub)**: a pull request opened with `GITHUB_TOKEN`
+  starts no other workflows, and the repository setting that lets
+  `GITHUB_TOKEN` open PRs is off. **Decision** (operator confirmed): a
+  GitHub App owned by `haexmas`, installed on haex-crdt only, repository
   permissions Contents: read & write and Pull requests: read & write; its
-  Client ID and private key stored as the repository secrets
-  `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`. The workflow mints
-  a short-lived installation token with `actions/create-github-app-token`.
-- **Rationale**: proposals opened with an App token start `ci.yml`
-  normally; the token expires after an hour and is scoped to one
-  repository; it is not tied to a person's account (FR-011).
-- **Alternatives considered**:
-  - Fine-grained personal access token as a secret: simplest to set up, but
-    tied to a person, with an expiry to renew, and the person appears as
-    author of every proposal.
-  - `GITHUB_TOKEN` plus turning on the repository setting, and closing and
-    reopening each proposal by hand to start CI: no secret, but every
-    release needs a manual step, and forgetting it merges an unchecked PR.
+  Client ID and private key are the repository secrets
+  `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`.
+  `actions/create-github-app-token` v3 mints a one-hour installation token
+  per job, narrowed with `permission-*` inputs; v3 deprecates the `app-id`
+  input in favour of `client-id`.
+- **Publishing (crates.io)**: trusted publishing (OIDC, no secret) can only
+  be configured for a crate that exists: the crates.io API creates a GitHub
+  configuration for a named crate, and there is no pending-publisher
+  mechanism. **Decision** (operator chose option A): the first publish uses
+  a crates.io API token with the scope `publish-new`, limited to the crate
+  `haex-crdt` and with a short expiry, as the repository secret
+  `CARGO_REGISTRY_TOKEN`, read only by the `release` job. Afterwards: R12.
+- **Alternatives considered**: a permanent API token (rejected: a
+  long-lived secret); publishing 0.5.0 by hand (rejected: bypasses the
+  proposal, and release-plz then sees the version as already published and
+  skips the tag, **verified** in the source: `is_already_published` →
+  `return Ok(false)` before `create_git_tag_and_release`).
 
 ## R7 — Workflow shape
 
-- **Decision**: a new `.github/workflows/release.yml`, triggered on `push`
-  to `main`, with two jobs as release-plz documents them:
-  - `release-plz-release` runs `command: release`; permissions
-    `contents: write`, `pull-requests: read`.
-  - `release-plz-pr` runs `command: release-pr`; permissions
-    `contents: write`, `pull-requests: write`; `concurrency` group
-    `release-plz-${{ github.ref }}` with `cancel-in-progress: false`, so two
-    quick merges end in the state of the later one (spec edge case).
-  - Both check out with `fetch-depth: 0` (the tags and the history are
-    needed) and `persist-credentials: false`, install the toolchain pinned
-    to ci.yml's `RUST_VERSION`, and pin the release-plz binary through the
-    action's `version` input to the verified `0.4.3`.
-  - Workflow-level `permissions: {}`; each job asks only for its own.
-  - Third-party actions (`release-plz/action`,
-    `actions/create-github-app-token`) are pinned by full commit SHA, as
-    ci.yml pins `dtolnay/rust-toolchain`; `release-plz/action` v0.5.149 is
-    `9e6a522cd311cdbedafbbb111a9aa82d2f97f90b`.
-- **Rationale**: a separate file keeps ci.yml's workflow-wide
-  `contents: read` intact (FR-011); the job split is the documented setup.
-- `semver_check = false`: cargo-semver-checks compares against a registry
-  baseline, which does not exist here, and breaking changes are already
-  declared in the commits.
+- **Decision**: `.github/workflows/release.yml`, triggered on `push` to
+  `main`, with the two documented jobs:
+  - `release-plz-release`: `command: release`; job permissions
+    `contents: write`, `pull-requests: read`; App token narrowed to the
+    same; env `CARGO_REGISTRY_TOKEN` from the secret.
+  - `release-plz-pr`: `command: release-pr`; job permissions
+    `contents: write`, `pull-requests: write`; App token narrowed to the
+    same; `concurrency` group `release-plz-${{ github.ref }}` with
+    `cancel-in-progress: false`. No registry credential: reading crates.io
+    needs none.
+  - Both check out with `fetch-depth: 0` and `persist-credentials: false`
+    (release-plz pushes with the token it receives as `--git-token`, as in
+    its documented setup), install the toolchain pinned to ci.yml's
+    `RUST_VERSION`, and pin the release-plz binary to `0.4.3` through the
+    action's `version` input.
+  - Workflow-level `permissions: {}`; third-party actions pinned by full
+    commit SHA: `release-plz/action` v0.5.149 =
+    `9e6a522cd311cdbedafbbb111a9aa82d2f97f90b`,
+    `actions/create-github-app-token` v3.4.0 =
+    `f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc`.
+- **`semver_check = false`** for now: there is no published baseline before
+  0.5.0. It is turned on with R12, when it can be verified against 0.5.0.
 
 ## R8 — Tag format
 
-- **Decision**: `git_tag_name = "v{{ version }}"`, which is release-plz's
-  default for a single package; set explicitly so that it does not change if
-  a second package appears (FR-008).
-- **Verified**: release-plz recognises the existing `v0.1.0` as the latest
-  release.
+- **Decision**: `git_tag_name = "v{{ version }}"`, set explicitly (FR-008).
+- **Verified**: release-plz recognises the existing `v0.1.0`.
 
-## R9 — Existing tag for the computed version
+## R9 — Order of publish, tag and release; existing versions
 
-- **Finding**: release-plz does not move tags; it releases a version only if
-  its tag does not exist yet. A conflicting tag makes `git push` of the tag
-  fail, and the job fails visibly (FR-007, spec edge case). Nothing in the
-  workflow deletes or force-pushes tags; branch protection already forbids
-  force pushes on `main`.
+- **Verified** in the source: `release_package` runs `cargo publish` first;
+  if it fails, the function bails before `create_git_tag_and_release`, so
+  no tag or GitHub release exists for an unpublished version (spec edge
+  case, SC-005). A version already on crates.io is not published again.
+  release-plz checks whether the tag exists before releasing and never
+  moves or deletes tags; nothing in the workflow force-pushes.
+
+## R10 — Package contents and metadata
+
+- **Decision**: in `Cargo.toml`,
+  `include = ["/src/", "/tests/", "/README.md", "/CHANGELOG.md", "/LICENSE-APACHE", "/LICENSE-MIT"]`,
+  `keywords = ["crdt", "sqlite", "sqlcipher", "sync", "hlc"]`,
+  `categories = ["database", "data-structures"]`, and
+  `[package.metadata.docs.rs] features = ["raw-connection"]` so docs.rs
+  documents the whole API.
+- **Rationale**: without `include`, the package holds 263 files, among them
+  `.spaex`, `.specify`, `.claude`, `.agents`, `specs` and the nix flake.
+  With it, **verified**: 140 files (src, tests, README, CHANGELOG, licences,
+  plus the files cargo adds), 231 KiB compressed, `cargo publish --dry-run`
+  without warnings (FR-006). `include` changes only what `cargo package`
+  ships and what release-plz counts as a package change; consumers of the
+  git tag still build from the repository.
+
+## R11 — README links on crates.io
+
+- **Finding**: crates.io renders the README and resolves relative links
+  against the repository URL. Links into `src/` work; three links to
+  `../haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md` would
+  point into haex-crdt and break.
+- **Decision**: replace them with the absolute URL in the public
+  haex-space/haex-vault repository
+  (`https://github.com/haex-space/haex-vault/blob/main/docs/plans/2026-09-04-haex-crdt-extraction-plan.md`,
+  checked to exist on `main`) (FR-012).
+
+## R12 — After the first publish: trusted publishing
+
+- **Finding** (**verified** in the source): release-plz 0.4.3 uses crates.io
+  trusted publishing by itself when no registry token is set, the job runs
+  on GitHub Actions and can request an OIDC token. A secret that is set but
+  empty makes it fail instead (`verify_ci_cargo_registry_token`), so the
+  `CARGO_REGISTRY_TOKEN` line must leave the workflow, not only the secret.
+- **Decision**: a follow-up change after 0.5.0 is on crates.io: the operator
+  adds a trusted publisher for `haex-crdt` (owner `haexmas`, repository
+  `haex-crdt`, workflow `release.yml`); the workflow drops the
+  `CARGO_REGISTRY_TOKEN` env and gives the `release` job `id-token: write`;
+  `semver_check` is turned on and checked against 0.5.0; then the operator
+  deletes the secret and revokes the token (FR-011).
