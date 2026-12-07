@@ -311,6 +311,10 @@ fn replace_conflict_clauses_on_keys_are_detected_and_not_null_ones_are_not() {
     for sql in [
         "CREATE TABLE e (id TEXT PRIMARY KEY, v TEXT NOT NULL ON CONFLICT REPLACE)",
         "CREATE TABLE f (id TEXT PRIMARY KEY ON CONFLICT ABORT, v TEXT UNIQUE)",
+        "CREATE TABLE g (id TEXT PRIMARY KEY, v TEXT DEFAULT 'it''s ON CONFLICT REPLACE')",
+        "CREATE TABLE h (id TEXT PRIMARY KEY, -- ON CONFLICT REPLACE\n v TEXT)",
+        "CREATE TABLE i (id TEXT PRIMARY KEY /* UNIQUE ON CONFLICT REPLACE */, v TEXT)",
+        "CREATE TABLE j (id TEXT PRIMARY KEY, \"on conflict replace\" TEXT)",
     ] {
         assert!(!replaces_rows_on_conflict(sql), "{sql}");
     }
