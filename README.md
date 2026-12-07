@@ -2,9 +2,23 @@
 
 SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Logical Clocks). Extracted from haex-vault 2.x (Legacy); consumed by `haex-vault` 3.x, which supersedes it.
 
-**Status**: `v0.4.0` (unreleased). Trait foundation, HLC service, SQL transformers, trigger installer, scanner, cleanup, migration engine, apply pipeline, public `Database` facade, cross-process file locking, and the plan §8 end-to-end acceptance test all land. Dual-licensed **MIT OR Apache-2.0**. The Git dependency below will work once the `v0.4.0` tag is published: `haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.4.0" }`.
+**Status**: `v0.5.0`. Trait foundation, HLC service, SQL transformers, trigger installer, scanner, cleanup, migration engine, apply pipeline, public `Database` facade, cross-process file locking, and the plan §8 end-to-end acceptance test all land. Dual-licensed **MIT OR Apache-2.0**. Depend on a release by its tag: `haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.5.0" }`; see [Releases](#releases) and [`CHANGELOG.md`](CHANGELOG.md).
 
 **Ownership**: source lived in haex-vault 2.x (Legacy). This repository is the extraction target; `haex-vault` 3.x depends on it. The surface only haex-vault 2.x needed (the JSON `DbConnection` layer with `execute` / `execute_with_crdt` / `select` / `select_with_crdt`, `PostWriteHook`, the `test-shims` feature) has been removed; the write path is `Database::write`, the read path `Database::read`.
+
+## Releases
+
+**Pinning.** A release is a git tag `vX.Y.Z`; depend on it by tag, not by commit:
+
+```toml
+haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.5.0" }
+```
+
+Tags are never moved, deleted or reused. The crate is not published to crates.io.
+
+**Versions.** Versions follow semantic versioning and are derived from the Conventional Commits on `main`. Below 1.0, a breaking change (`!` or a `BREAKING CHANGE:` footer) raises the minor version, a `feat` raises the minor version, and a `fix` raises the patch version. [`CHANGELOG.md`](CHANGELOG.md) has one entry per release and marks every breaking change `[**breaking**]`; to upgrade, read the entries between your current tag and the new one.
+
+**Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the tag and the GitHub release follow. Do not edit the version in `Cargo.toml` or create `v*` tags by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request.
 
 ## Scope
 
