@@ -56,19 +56,25 @@ fn a_column_added_in_a_write_is_tracked_by_the_update_trigger() {
     db.write(|tx| tx.execute("UPDATE items SET note = 'n' WHERE id = 'r1'", &[]))
         .unwrap();
 
-    let note_hlc: Option<String> = db
+    // The ALTER gives the new column a baseline HLC; a stale update trigger
+    // would leave it there instead of recording the UPDATE's HLC.
+    let (note_hlc, row_hlc): (Option<String>, String) = db
         .with_locked_conn(|conn| {
             conn.query_row(
-                &format!("SELECT json_extract({COLUMN_HLCS_COLUMN}, '$.note') FROM items"),
+                &format!(
+                    "SELECT json_extract({COLUMN_HLCS_COLUMN}, '$.note'), \
+                     {HLC_TIMESTAMP_COLUMN} FROM items"
+                ),
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .map_err(Error::from)
         })
         .unwrap();
-    assert!(
-        note_hlc.is_some(),
-        "the update trigger must record an HLC for the added column"
+    assert_eq!(
+        note_hlc.as_deref(),
+        Some(row_hlc.as_str()),
+        "the update trigger must record the UPDATE's HLC for the added column"
     );
 }
 

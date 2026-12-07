@@ -69,13 +69,6 @@ fn legacy_crdt_identifiers_are_migrated_before_current_bootstrap() {
             continue;
         }
         run_migrations(&mut conn, &empty_source()).unwrap();
-        // The compatibility conversion must be stable on the next open too.
-        assert_eq!(
-            run_migrations(&mut conn, &empty_source())
-                .unwrap()
-                .crate_applied,
-            0
-        );
         if stored_digest.is_some() {
             let applied_at: String = conn
                 .query_row(
@@ -160,6 +153,14 @@ fn legacy_crdt_identifiers_are_migrated_before_current_bootstrap() {
         assert!(deleted_columns
             .iter()
             .any(|name| name == COLUMN_SIGS_COLUMN));
+
+        // The converted store must not be converted or bootstrapped again.
+        assert_eq!(
+            run_migrations(&mut conn, &empty_source())
+                .unwrap()
+                .crate_applied,
+            0
+        );
     }
 }
 
@@ -182,6 +183,35 @@ fn conflicting_legacy_and_current_tables_abort_without_merging() {
     assert!(matches!(err, Error::MigrationCompatibility { .. }));
     assert!(table_exists(&conn, TABLE_CRDT_CONFIGS));
     assert!(table_exists(&conn, "haex_crdt_configs"));
+}
+
+#[test]
+fn a_legacy_table_the_conflict_check_cannot_read_aborts_without_merging() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    run_migrations(&mut conn, &empty_source()).unwrap();
+    // A legacy table whose columns differ: the conflict check cannot read
+    // `value`, and a merge would copy `payload` into `value` by position.
+    conn.execute_batch(
+        "CREATE TABLE haex_crdt_configs (
+             key TEXT PRIMARY KEY NOT NULL, type TEXT NOT NULL, payload TEXT NOT NULL
+         );
+         INSERT INTO haex_crdt_configs VALUES ('legacy_only', 'system', 'p');",
+    )
+    .unwrap();
+
+    let err = run_migrations(&mut conn, &empty_source()).unwrap_err();
+    assert!(matches!(err, Error::Sqlite(_)), "got {err:?}");
+    assert!(table_exists(&conn, "haex_crdt_configs"));
+    let merged: bool = conn
+        .query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {TABLE_CRDT_CONFIGS} WHERE key = 'legacy_only')"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!merged, "the unreadable legacy row must not be merged");
 }
 
 #[test]
