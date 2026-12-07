@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: User description: "Release workflow for haex-crdt: automated versioning, CHANGELOG.md and tagged GitHub releases derived from the Conventional Commits on main (release-plz, no crates.io publish), so consumers such as haex-vault can pin a tag instead of a commit SHA."
+**Input**: User description: "Release workflow for haex-crdt: automated versioning, CHANGELOG.md and tagged GitHub releases derived from the Conventional Commits on main (release-plz, no crates.io publish), so consumers such as haex-vault can pin a tag instead of a commit SHA." Revised in clarification: every release is also published to crates.io, so that others can use the crate.
 
 ## Context
 
@@ -16,7 +16,8 @@ said `0.4.0` since 2026-09-08 and the README calls it unreleased and promises
 a `v0.4.0` tag that does not exist. There is no changelog. The one consumer,
 haex-vault, therefore pins a commit SHA and keeps a hand-written comment of
 the pull requests it picked up; when it updates, nothing tells it which of
-the changes since its pin break its code.
+the changes since its pin break its code. The crate is not on crates.io, so
+nobody outside these repositories can depend on it in the usual way.
 
 Every commit on `main` already follows Conventional Commits, breaking
 changes carry `!` and a `BREAKING CHANGE:` footer, and squash merges are
@@ -32,9 +33,9 @@ Without further action a pending release proposal appears and stays current:
 it states the next version and the changelog entry for every change since
 the last release. When the maintainer decides to release, they review and
 merge that proposal like any other pull request, and the release is cut:
-the manifest carries the new version, the changelog has the new entry, a
-`vX.Y.Z` tag points at the release commit, and a GitHub release with the
-same notes exists.
+the manifest carries the new version, the changelog has the new entry, the
+version is published on crates.io, a `vX.Y.Z` tag points at the release
+commit, and a GitHub release with the same notes exists.
 
 **Why this priority**: It is the whole feature. Without it there is no tag to
 pin and no record of what changed.
@@ -55,32 +56,39 @@ changelog.
    **When** the proposal is computed while the version is below 1.0, **Then**
    it raises the minor version and the entry marks the change as breaking.
 4. **Given** the maintainer merges the proposal, **When** the merge lands on
-   `main`, **Then** exactly one tag `vX.Y.Z` and one GitHub release for that
-   version exist, and the release notes equal the changelog entry.
+   `main`, **Then** version `X.Y.Z` is on crates.io, exactly one tag
+   `vX.Y.Z` and one GitHub release for that version exist, and the release
+   notes equal the changelog entry.
 5. **Given** the release proposal is open, **When** the maintainer does not
-   merge it, **Then** nothing is tagged or released.
+   merge it, **Then** nothing is published, tagged or released.
 
 ---
 
-### User Story 2 - Consumer pins and upgrades by tag (Priority: P1)
+### User Story 2 - Consumer depends on a release (Priority: P1)
 
-A consumer such as haex-vault declares the dependency by tag
-(`tag = "vX.Y.Z"`) instead of a commit SHA. When it upgrades, it reads the
-changelog entries between its old and new tag and sees every breaking change
-with its description, without reading commit history.
+A consumer such as haex-vault, or any other Rust project, declares the
+dependency by version from crates.io (`haex-crdt = "X.Y"`), or by git tag
+(`tag = "vX.Y.Z"`), instead of a commit SHA. When it upgrades, it reads the
+changelog entries between its old and new version and sees every breaking
+change with its description, without reading commit history.
 
 **Why this priority**: It is why the feature exists; the haex-vault update
 waits for it.
 
-**Independent Test**: Resolve the dependency by the released tag in a
-scratch project and build it; read the changelog between two tags.
+**Independent Test**: Resolve the dependency by the released version from
+crates.io, and by its tag, in a scratch project and build it; read the
+changelog between two releases.
 
 **Acceptance Scenarios**:
 
-1. **Given** a release `vX.Y.Z` exists, **When** a consumer depends on the
+1. **Given** a release `X.Y.Z` exists, **When** a consumer depends on
+   `haex-crdt = "X.Y.Z"` from crates.io, **Then** the build resolves
+   version `X.Y.Z`, and the published package holds the crate's source,
+   tests, README, changelog and licence files and nothing else.
+2. **Given** a release `vX.Y.Z` exists, **When** a consumer depends on the
    repository at that tag, **Then** the build resolves to the release commit
    and the crate reports version `X.Y.Z`.
-2. **Given** two releases exist, **When** a consumer reads the changelog
+3. **Given** two releases exist, **When** a consumer reads the changelog
    between them, **Then** every breaking change in that range is listed with
    its description.
 
@@ -126,6 +134,11 @@ README on the release commit.
 - The workflow lacks permission to push or to open the proposal: the run
   fails visibly; nothing is half-released (no tag without release or release
   without tag).
+- Publishing to crates.io fails (missing or expired credentials, a rejected
+  package): the run fails visibly, and no tag or GitHub release is created
+  for that version.
+- The version is already on crates.io: it is not published again, and the
+  run does not move or recreate anything.
 - A merge commit with a custom Conventional-Commits subject lands (allowed
   by the constitution): it is read like any other commit.
 
@@ -145,13 +158,16 @@ README on the release commit.
 - **FR-004**: The workflow MUST maintain `CHANGELOG.md` in the repository,
   with one entry per release, grouped by change type, breaking changes
   marked, newest first.
-- **FR-005**: Merging the release proposal MUST create the tag `vX.Y.Z` and a
-  GitHub release whose notes are that version's changelog entry; nothing
-  else may create release tags.
-- **FR-006**: The workflow MUST NOT publish the crate to crates.io or any
-  other registry.
+- **FR-005**: Merging the release proposal MUST publish the version to
+  crates.io and then create the tag `vX.Y.Z` and a GitHub release whose notes
+  are that version's changelog entry; nothing else may publish versions or
+  create release tags.
+- **FR-006**: The workflow MUST publish every release to crates.io. The
+  published package MUST contain only the crate's source, its tests, the
+  README, the changelog and the licence files, and MUST carry the metadata
+  crates.io shows (description, licence, repository, keywords, categories).
 - **FR-007**: The workflow MUST NOT move, delete or overwrite an existing tag
-  or release.
+  or release, and MUST NOT publish a version that is already on crates.io.
 - **FR-008**: Release tags MUST keep the existing `v` prefix format of
   `v0.1.0`.
 - **FR-009**: The first release MUST be `0.5.0`, MUST cover the history
@@ -160,18 +176,24 @@ README on the release commit.
 - **FR-010**: A release MUST happen only through the maintainer merging the
   proposal; the workflow itself MUST NOT release on a plain push to `main`.
 - **FR-011**: The workflow MUST run with the least repository permissions
-  that let it open the proposal, push the tag and create the release, and
-  MUST NOT need secrets beyond what the repository already grants its
-  workflows, unless a required check on the proposal cannot start otherwise
-  (see Assumptions).
+  that let it open the proposal, publish, push the tag and create the
+  release, and MUST NOT need secrets beyond what the repository already
+  grants its workflows, except where a required check on the proposal cannot
+  start otherwise or crates.io cannot be reached otherwise (see
+  Assumptions). A crates.io credential MUST be limited to publishing this
+  crate and MUST be replaced by a credential-free mechanism once crates.io
+  allows it for the crate.
 - **FR-012**: The release process MUST be documented in the repository:
-  how a release is cut, how a consumer pins it, and how the version is
-  chosen.
+  how a release is cut, how a consumer depends on it (crates.io and tag), and
+  how the version is chosen. Links in the README MUST also work on
+  crates.io.
 
 ### Key Entities
 
-- **Release**: a version `X.Y.Z`, its tag `vX.Y.Z` on the release commit, its
-  changelog entry and its GitHub release; immutable once created.
+- **Release**: a version `X.Y.Z`, its package on crates.io, its tag
+  `vX.Y.Z` on the release commit, its changelog entry and its GitHub
+  release; immutable once created (a published version can be yanked, not
+  deleted).
 - **Release proposal**: the one open pull request that would produce the
   next release; recomputed as `main` moves.
 - **Changelog entry**: the human-readable list of changes of one release,
@@ -188,10 +210,13 @@ README on the release commit.
   changes, the release proposal reflects them.
 - **SC-003**: 100% of the breaking changes merged since `v0.1.0` appear,
   marked as breaking, in the changelog of the first release.
-- **SC-004**: haex-vault can replace its SHA pin with a tag pin, and its
-  update to the first release can be planned from the changelog alone.
-- **SC-005**: No release tag exists without a matching GitHub release and
-  changelog entry, and vice versa.
+- **SC-004**: haex-vault can replace its SHA pin with a crates.io version
+  or a tag pin, and its update to the first release can be planned from the
+  changelog alone.
+- **SC-005**: No release tag exists without a matching crates.io version,
+  GitHub release and changelog entry, and vice versa.
+- **SC-006**: A Rust project outside the haexmas repositories can add
+  `haex-crdt = "0.5"` and build against it without access to any of them.
 
 ## Clarifications
 
@@ -201,13 +226,22 @@ README on the release commit.
   never-tagged number) or `0.5.0`? → A: `0.5.0`. haex-vault already calls
   its SHA pin "0.4.0"; the breaking changes since then must show as a
   breaking bump.
+- Q: Should releases be published to crates.io? → A: Yes, so that others can
+  use the crate. The first publish uses a crates.io token limited to
+  publishing this crate; once the crate exists, publishing switches to
+  crates.io trusted publishing and the token is removed.
 
 ## Assumptions
 
 - The tool is release-plz, as the operator chose, run as a GitHub Actions
-  workflow; registry publishing is turned off.
-- Without a crates.io release to compare against, the last release is read
-  from the git tags.
+  workflow; it publishes to crates.io.
+- The last release is read from crates.io; before the first publish there is
+  none, and the first release keeps the manifest's version.
+- crates.io trusted publishing can be set up only for a crate that exists, so
+  the first publish needs a token. The operator creates it, limited to this
+  crate, and removes it after switching to trusted publishing.
+- A version published to crates.io cannot be deleted, only yanked; from
+  `0.5.0` on, third parties may depend on the public API.
 - Pull requests that the workflow opens with the repository's default token
   do not start other workflows on GitHub. If the existing required checks
   therefore never run on the release proposal, a dedicated token or GitHub
