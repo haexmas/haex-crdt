@@ -347,9 +347,9 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
     current_hlc_num.saturating_sub(retention_ns)
 }
 
-/// Rows without a parent, counted per child table and parent table, as
-/// `PRAGMA foreign_key_check` reports them.
-pub(crate) type ForeignKeyViolations = BTreeMap<(String, String), usize>;
+/// Rows without a parent, counted per child table, parent table and foreign
+/// key constraint, as `PRAGMA foreign_key_check` reports them.
+pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, i64), usize>;
 
 /// Counts the rows without a parent in the whole database. Taken before a
 /// write that changes the schema, it is the baseline of
@@ -362,7 +362,11 @@ pub(crate) fn foreign_key_violations(
     let mut violations = ForeignKeyViolations::new();
     while let Some(row) = rows.next()? {
         *violations
-            .entry((row.get::<_, String>(0)?, row.get::<_, String>(2)?))
+            .entry((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
             .or_default() += 1;
     }
     Ok(violations)
@@ -370,7 +374,7 @@ pub(crate) fn foreign_key_violations(
 
 /// Fails with [`DatabaseError::ForeignKeyCheckFailed`], naming the child
 /// tables, when the transaction left more rows without a parent in a child
-/// and parent table than `before` counted. The partner of
+/// and foreign key constraint than `before` counted. The partner of
 /// [`with_fk_disabled`] for writes that change the schema: with enforcement
 /// off, this is what still refuses a row the write orphaned.
 ///
@@ -386,7 +390,7 @@ pub(crate) fn foreign_key_check(
     let tables: BTreeSet<String> = foreign_key_violations(tx)?
         .into_iter()
         .filter(|(key, count)| *count > before.get(key).copied().unwrap_or(0))
-        .map(|((table, _parent), _)| table)
+        .map(|((table, _parent, _foreign_key_id), _)| table)
         .collect();
     if tables.is_empty() {
         return Ok(());

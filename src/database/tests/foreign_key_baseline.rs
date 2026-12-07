@@ -24,6 +24,14 @@ const NOTES: (&str, &str) = (
     "0003_notes",
     "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT);",
 );
+const LINKS: (&str, &str) = (
+    "0002_links",
+    "CREATE TABLE links (
+         id TEXT PRIMARY KEY NOT NULL,
+         from_id TEXT REFERENCES items(id),
+         to_id TEXT REFERENCES items(id)
+     );",
+);
 
 /// A store whose `tags` holds one row without a parent.
 fn store_with_an_orphan() -> Fixture {
@@ -97,6 +105,38 @@ fn a_migration_that_orphans_another_row_still_fails() {
     .expect("open must fail");
 
     assert_fk_failure(err, "tags");
+}
+
+#[test]
+fn violations_of_distinct_foreign_keys_to_the_same_parent_do_not_offset() {
+    let fx = Fixture::with_source(source(&[ITEMS, LINKS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    db.with_locked_conn(|conn| {
+        conn.execute("PRAGMA foreign_keys = OFF", [])?;
+        conn.execute("INSERT INTO links (id, from_id) VALUES ('l1', 'gone')", [])?;
+        conn.execute("PRAGMA foreign_keys = ON", [])?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let err = reopen_with(
+        &fx,
+        &[
+            ITEMS,
+            LINKS,
+            (
+                "0003_replace_orphan",
+                "INSERT INTO items (id) VALUES ('gone');
+--> statement-breakpoint
+                 INSERT INTO links (id, to_id) VALUES ('l2', 'missing');",
+            ),
+        ],
+    )
+    .err()
+    .expect("the new violation is on a different foreign key and must fail");
+
+    assert_fk_failure(err, "links");
 }
 
 #[test]
