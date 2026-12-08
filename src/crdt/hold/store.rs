@@ -162,6 +162,48 @@ pub(crate) fn all(conn: &Connection) -> Result<Vec<StoredGroup>> {
     Ok(groups)
 }
 
+/// Every held group of the given scopes.
+pub(crate) fn in_scopes(conn: &Connection, scopes: &BTreeSet<String>) -> Result<Vec<StoredGroup>> {
+    let sql = format!("SELECT {COLUMNS} FROM {TABLE_HELD_GROUPS} WHERE scope = ?1");
+    let mut groups = Vec::new();
+    for scope in scopes {
+        groups.extend(query(conn, &sql, &[scope])?);
+    }
+    Ok(groups)
+}
+
+/// The id and HLC of every held group of `scope`, without their changes.
+pub(crate) fn hlcs_in_scope(conn: &Connection, scope: &str) -> Result<Vec<(i64, String)>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, hlc FROM {TABLE_HELD_GROUPS} WHERE scope = ?1"
+    ))?;
+    let rows = statement
+        .query_map([scope], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// Removes the held groups of `scope` (`None`: the unscoped ones) whose HLC
+/// is at most `up_to`, and returns how many.
+pub(crate) fn discard(conn: &Connection, scope: Option<&str>, up_to: &str) -> Result<usize> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, hlc FROM {TABLE_HELD_GROUPS} WHERE scope IS ?1"
+    ))?;
+    let rows = statement
+        .query_map([scope], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut discarded = 0;
+    for (id, hlc) in rows {
+        if hlc_order::compare(&hlc, up_to) != std::cmp::Ordering::Greater {
+            delete(conn, id)?;
+            discarded += 1;
+        }
+    }
+    Ok(discarded)
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
