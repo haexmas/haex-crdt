@@ -77,6 +77,7 @@ pub use crdt::hold::{
     GroupOutcome, GroupRef, GroupView, HeldGroup, HeldReason, Hold, HoldLimits, HoldOptions,
     HoldPolicy, NoHoldPolicy, Refused, DEFAULT_HOLD_LIMIT_BYTES,
 };
+pub use crdt::progress::ProgressVector;
 pub use crdt::scanner::{
     paginate_changes, scan_dirty_tables, scan_table_for_local_changes, ColumnChange, Paginable,
     ScanFilters, PULL_PAGE_BUDGET,
@@ -108,8 +109,8 @@ pub use table_names::{
 
 pub use database::{
     serialized_parameter_bytes, CrdtTransaction, Database, DatabaseConfig, GuardedWriteOptions,
-    InstallCrdtOptions, QueryRows, ReadOnlyConnection, SqlAuthorizer, SqlCipherKey, SqlGuard,
-    SqlProgress, DEFAULT_TRIGGER_VERSION, MAX_VALUE_BYTES,
+    InstallCrdtOptions, QueryRows, ReadOnlyConnection, RetryResult, SqlAuthorizer, SqlCipherKey,
+    SqlGuard, SqlProgress, DEFAULT_TRIGGER_VERSION, MAX_VALUE_BYTES,
 };
 /// Re-export of the authorizer types a [`SqlGuard`] works with.
 pub use rusqlite::hooks::{AuthAction, AuthContext, Authorization};

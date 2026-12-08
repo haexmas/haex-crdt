@@ -1,21 +1,20 @@
 //! Inputs a peer produces legitimately must not abort every retry of a batch
-//! under `SignatureApplyPolicy`: they are skipped and recorded, and the rest
-//! of the batch lands. That includes a constraint an UPDATE violates.
+//! under `SignatureApplyPolicy`: a value that does not decode is skipped, a
+//! row that fails a constraint holds its transaction group, and the rest of
+//! the batch lands. That includes a constraint an UPDATE violates.
 
 use serde_json::json;
 
 use super::{change, create_crdt_table, make_fixture};
-use crate::crdt::apply::{
-    apply_remote_changes, ConstraintKind, ConstraintViolation, RowWriteKind, SignatureApplyPolicy,
-    SkipReason,
-};
+use crate::crdt::apply::{apply_remote_changes, ConstraintKind, SignatureApplyPolicy, SkipReason};
+use crate::crdt::hold::HeldReason;
 use crate::signature::NoopSignatureProvider;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
 
 #[test]
-fn a_partial_row_that_cannot_be_inserted_is_skipped() {
+fn a_partial_row_that_cannot_be_inserted_holds_its_group() {
     let (mut conn, hlc, _dev) = make_fixture();
     // A peer edited only `note` of a row this device no longer has; `title`
     // is NOT NULL without a default, so the row cannot be recreated.
@@ -31,18 +30,14 @@ fn a_partial_row_that_cannot_be_inserted_is_skipped() {
     )
     .unwrap();
 
-    assert_eq!(outcome.report.applied, 1);
-    let skipped = outcome
-        .skipped
-        .iter()
-        .find(|s| s.input_index == 0)
-        .expect("the partial row must be recorded");
+    // Both rows belong to one transaction group: it waits whole.
+    assert_eq!(outcome.report.applied, 0);
+    assert_eq!(outcome.report.held, 2);
     assert_eq!(
-        skipped.reason,
-        SkipReason::Constraint(ConstraintViolation {
-            write: RowWriteKind::Insert,
-            kind: ConstraintKind::NotNull,
-        })
+        outcome.groups.held[0].reason,
+        HeldReason::IncompleteRow {
+            table: "items".into()
+        }
     );
 }
 
@@ -68,7 +63,7 @@ fn a_value_that_does_not_decode_skips_only_its_column() {
 }
 
 #[test]
-fn an_update_that_violates_a_unique_constraint_is_skipped() {
+fn an_update_that_violates_a_unique_constraint_is_held() {
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "email TEXT UNIQUE");
     let mut policy = SignatureApplyPolicy::new(&NoopSignatureProvider);
@@ -93,12 +88,12 @@ fn an_update_that_violates_a_unique_constraint_is_skipped() {
     .unwrap();
 
     assert_eq!(outcome.report.applied, 0);
-    assert_eq!(outcome.report.skipped_constraint, 1);
+    assert_eq!(outcome.report.held, 1);
     assert_eq!(
-        outcome.skipped[0].reason,
-        SkipReason::Constraint(ConstraintViolation {
-            write: RowWriteKind::Update,
+        outcome.groups.held[0].reason,
+        HeldReason::Constraint {
+            table: "items".into(),
             kind: ConstraintKind::Unique,
-        })
+        }
     );
 }

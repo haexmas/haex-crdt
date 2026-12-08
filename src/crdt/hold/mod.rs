@@ -16,6 +16,9 @@ use crate::crdt::apply::ConstraintKind;
 use crate::crdt::scanner::ColumnChange;
 use crate::error::Result;
 
+pub(crate) mod classify;
+pub(crate) mod retry;
+pub(crate) mod settle;
 pub(crate) mod store;
 
 #[cfg(test)]

@@ -295,7 +295,7 @@ pub(crate) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(Stri
 /// Admitted replays that lost LWW still propagate the stored tombstone, but
 /// changes rejected by the policy or core must not cause a target DELETE.
 pub(super) fn collect_inbound_delete_log_ids(
-    changes: &[ColumnChange],
+    changes: &[(usize, ColumnChange)],
     outcome: &ApplyOutcome,
 ) -> HashSet<String> {
     let rejected: HashSet<usize> = outcome
@@ -310,8 +310,8 @@ pub(super) fn collect_inbound_delete_log_ids(
         .map(|skipped| skipped.input_index)
         .collect();
     let mut ids: HashSet<String> = HashSet::new();
-    for (input_index, change) in changes.iter().enumerate() {
-        if change.table_name != DELETED_ROWS_TABLE || rejected.contains(&input_index) {
+    for (input_index, change) in changes {
+        if change.table_name != DELETED_ROWS_TABLE || rejected.contains(input_index) {
             continue;
         }
         if let Ok(map) = serde_json::from_str::<serde_json::Map<String, JsonValue>>(&change.row_pks)

@@ -6,6 +6,7 @@ use serde_json::json;
 use super::{change, create_crdt_table, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hold::HeldReason;
 use crate::crdt::scanner::ColumnChange;
 use crate::signature::NoopSignatureProvider;
 
@@ -128,7 +129,7 @@ fn per_column_lww_lets_older_and_newer_updates_coexist_within_one_row() {
 }
 
 #[test]
-fn unknown_column_is_counted_and_does_not_abort_the_batch() {
+fn unknown_column_holds_its_whole_group() {
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "body TEXT");
 
@@ -137,23 +138,31 @@ fn unknown_column_is_counted_and_does_not_abort_the_batch() {
         vec![
             change("items", "r1", "body", HLC2, json!("v")),
             // `future_field` isn't in the local schema (peer runs a newer
-            // schema version). The good change still lands.
+            // schema version). The group waits for the migration whole: its
+            // other change does not land without it.
             change("items", "r1", "future_field", HLC2, json!("v")),
         ],
         &hlc,
         &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
     )
     .unwrap();
-    assert_eq!(report.report.applied, 1);
-    assert_eq!(report.report.skipped_unknown_column, 1);
-    let body: String = conn
-        .query_row("SELECT body FROM items WHERE id = 'r1'", [], |r| r.get(0))
+    assert_eq!(report.report.applied, 0);
+    assert_eq!(report.report.held, 2);
+    assert_eq!(
+        report.groups.held[0].reason,
+        HeldReason::MissingColumn {
+            table: "items".into(),
+            column: "future_field".into()
+        }
+    );
+    let rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(body, "v");
+    assert_eq!(rows, 0);
 }
 
 #[test]
-fn unknown_table_counts_every_incoming_column_change_as_skipped() {
+fn unknown_table_holds_every_incoming_column_change() {
     let (mut conn, hlc, _dev) = make_fixture();
     let report = apply_remote_changes(
         &mut conn,
@@ -166,11 +175,15 @@ fn unknown_table_counts_every_incoming_column_change_as_skipped() {
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);
-    assert_eq!(report.report.skipped_unknown_table, 2);
+    assert_eq!(report.report.held, 2);
+    assert_eq!(
+        report.groups.held[0].reason,
+        HeldReason::MissingTable("not_installed".into())
+    );
 }
 
 #[test]
-fn a_table_without_crdt_metadata_is_counted_apart_from_an_unknown_one() {
+fn a_table_without_crdt_metadata_is_skipped_not_held() {
     let (mut conn, hlc, _dev) = make_fixture();
     conn.execute_batch("CREATE TABLE plain (id TEXT PRIMARY KEY NOT NULL, a TEXT);")
         .unwrap();
@@ -182,7 +195,7 @@ fn a_table_without_crdt_metadata_is_counted_apart_from_an_unknown_one() {
     )
     .unwrap();
     assert_eq!(report.report.skipped_missing_crdt_metadata, 1);
-    assert_eq!(report.report.skipped_unknown_table, 0);
+    assert_eq!(report.report.held, 0);
 }
 
 #[test]

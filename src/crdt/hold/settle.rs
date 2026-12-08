@@ -1,0 +1,105 @@
+//! Records what one call did with its groups: stores what it holds, removes
+//! what it released or discarded, fills the outcome and advances progress
+//! (spec 002).
+
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use rusqlite::Connection;
+use uuid::Uuid;
+
+use crate::crdt::apply::{ApplyOutcome, SkipReason};
+use crate::crdt::hlc_order;
+use crate::crdt::hold::classify::{Candidate, Held};
+use crate::crdt::hold::store::{self, NewHeld};
+use crate::crdt::hold::GroupRef;
+use crate::crdt::progress::{self, ProgressVector};
+use crate::error::Result;
+
+/// Stores `held`, removes the retried groups among `written`, and records
+/// both in `outcome`. A retried group all of whose changes the delete log
+/// shadowed is discarded rather than released: every row it writes was
+/// deleted (research R4).
+pub(crate) fn settle(
+    conn: &Connection,
+    written: &[Candidate],
+    held: &[Held],
+    outcome: &mut ApplyOutcome,
+) -> Result<()> {
+    let shadowed: HashSet<usize> = outcome
+        .skipped
+        .iter()
+        .filter(|s| s.reason == SkipReason::ShadowedByDelete)
+        .map(|s| s.input_index)
+        .collect();
+    for candidate in written {
+        let Some((id, reason)) = &candidate.stored else {
+            continue;
+        };
+        store::delete(conn, *id)?;
+        let group = GroupRef {
+            origin: candidate.origin,
+            hlc: candidate.hlc.clone(),
+            scope: candidate.scope.clone(),
+            reason: reason.clone(),
+        };
+        let all_shadowed = candidate
+            .changes
+            .iter()
+            .all(|(index, _)| shadowed.contains(index));
+        if all_shadowed {
+            outcome.report.discarded += candidate.changes.len();
+            outcome.report.skipped_shadowed_by_delete -= candidate.changes.len();
+            outcome
+                .skipped
+                .retain(|s| !candidate.changes.iter().any(|(i, _)| *i == s.input_index));
+            outcome.groups.discarded.push(group);
+        } else {
+            outcome.report.released += candidate.changes.len();
+            outcome.groups.released.push(group);
+        }
+    }
+    for Held {
+        candidate,
+        reason,
+        refetch,
+    } in held
+    {
+        let changes = candidate.plain_changes();
+        store::put(
+            conn,
+            &NewHeld {
+                origin: candidate.origin,
+                hlc: &candidate.hlc,
+                scope: candidate.scope.as_deref(),
+                reason,
+                changes: &changes,
+            },
+            *refetch,
+        )?;
+        outcome.report.held += changes.len();
+        outcome.groups.held.push(GroupRef {
+            origin: candidate.origin,
+            hlc: candidate.hlc.clone(),
+            scope: candidate.scope.clone(),
+            reason: reason.clone(),
+        });
+    }
+    progress::advance(conn, &batch_progress(written, held))
+}
+
+/// Per origin, the newest HLC of the batch's groups that were written or
+/// held. Retried groups were counted when they were first held.
+fn batch_progress(written: &[Candidate], held: &[Held]) -> ProgressVector {
+    let mut vector = ProgressVector::new();
+    let groups = written.iter().chain(held.iter().map(|h| &h.candidate));
+    for candidate in groups.filter(|c| c.in_batch && c.origin != Uuid::nil()) {
+        let newer = vector
+            .get(&candidate.origin)
+            .is_none_or(|current| hlc_order::compare(&candidate.hlc, current) == Ordering::Greater);
+        if newer {
+            vector.insert(candidate.origin, candidate.hlc.clone());
+        }
+    }
+    vector
+}

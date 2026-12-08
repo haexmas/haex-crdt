@@ -1,0 +1,95 @@
+//! The held-change and progress surface of [`Database`] (spec 002,
+//! contracts/api.md).
+
+use std::sync::Arc;
+
+use rusqlite::Connection;
+
+use super::Database;
+use crate::crdt::apply::SignatureApplyPolicy;
+use crate::crdt::hold::{retry, store, GroupOutcome, HeldGroup, HoldOptions};
+use crate::crdt::progress::{self, ProgressVector};
+use crate::db::error::DatabaseError;
+use crate::error::Result;
+
+/// The result of an automatic retry, as [`Database::last_retry`] returns it.
+pub type RetryResult = std::result::Result<GroupOutcome, String>;
+
+impl Database {
+    pub(super) fn hold_options(&self) -> HoldOptions<'_> {
+        HoldOptions {
+            limits: self.inner.hold_limits,
+            policy: self.inner.hold_policy.as_ref(),
+        }
+    }
+
+    /// Retries every held group, scope by scope in HLC order, and reports
+    /// what it applied, discarded and still holds.
+    pub fn retry_held(&self) -> Result<GroupOutcome> {
+        let provider = Arc::clone(&self.inner.signature_provider);
+        self.with_locked_conn(|conn| {
+            let mut policy = SignatureApplyPolicy::new(provider.as_ref());
+            retry::retry_all(conn, &self.inner.hlc, &mut policy, self.hold_options())
+        })
+    }
+
+    /// The result of the last automatic retry, run after `open`, after
+    /// [`Self::apply_migrations`] and after every schema-mode write that
+    /// found held groups. Its error is text: a failed retry leaves the groups
+    /// held and never fails the write that triggered it.
+    pub fn last_retry(&self) -> Option<RetryResult> {
+        self.inner
+            .last_retry
+            .lock()
+            .map(|last| last.clone())
+            .unwrap_or(None)
+    }
+
+    /// Runs the automatic retry on `conn` and keeps its result.
+    pub(super) fn retry_after_schema_change(&self, conn: &mut Connection) -> Option<RetryResult> {
+        let mut policy = SignatureApplyPolicy::new(self.inner.signature_provider.as_ref());
+        let result =
+            retry::after_schema_change(conn, &self.inner.hlc, &mut policy, self.hold_options());
+        if result.is_some() {
+            if let Ok(mut last) = self.inner.last_retry.lock() {
+                *last = result.clone();
+            }
+        }
+        result
+    }
+
+    /// Every held group, with scope, origin, HLC, reason, size and tables.
+    pub fn held_groups(&self) -> Result<Vec<HeldGroup>> {
+        self.with_locked_conn(|conn| store::list(conn))
+    }
+
+    /// The newest HLC received from each origin.
+    pub fn progress(&self) -> Result<ProgressVector> {
+        self.with_locked_conn(|conn| progress::read(conn))
+    }
+
+    /// The vector to request from a peer at the start of a pull: the
+    /// progress, lowered to just below every held group marked for a fresh
+    /// copy. Clears the floors refused groups set, because a pull from here
+    /// sends those groups again.
+    pub fn begin_pull(&self) -> Result<ProgressVector> {
+        self.in_transaction(progress::begin_pull)
+    }
+
+    /// Ends a pull: raises each origin to what the peer `served`, unless a
+    /// group of it was refused in this pull, and drops the held groups
+    /// marked for a fresh copy that their origin passed without bringing
+    /// one.
+    pub fn finish_pull(&self, served: &ProgressVector) -> Result<()> {
+        self.in_transaction(|conn| progress::finish_pull(conn, served))
+    }
+
+    fn in_transaction<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
+        self.with_locked_conn(|conn| {
+            let tx = conn.transaction().map_err(DatabaseError::from)?;
+            let result = f(&tx)?;
+            tx.commit().map_err(DatabaseError::from)?;
+            Ok(result)
+        })
+    }
+}

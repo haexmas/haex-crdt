@@ -6,7 +6,8 @@ use rusqlite::Connection;
 use serde_json::json;
 
 use super::{change, create_crdt_table, make_fixture};
-use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
+use crate::crdt::apply::{apply_remote_changes, ConstraintKind, SignatureApplyPolicy};
+use crate::crdt::hold::HeldReason;
 use crate::signature::NoopSignatureProvider;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
@@ -86,7 +87,7 @@ fn a_value_a_later_row_releases_is_taken_by_an_insert() {
 }
 
 #[test]
-fn a_conflict_nothing_in_the_batch_resolves_is_reported_once_per_change() {
+fn a_conflict_nothing_in_the_batch_resolves_holds_both_groups() {
     let (mut conn, hlc) = store_with_a_and_b();
     // A swap needs both values free at once; neither write can land.
     let outcome = apply_remote_changes(
@@ -101,10 +102,14 @@ fn a_conflict_nothing_in_the_batch_resolves_is_reported_once_per_change() {
     .unwrap();
 
     assert_eq!(outcome.report.applied, 0);
-    assert_eq!(outcome.report.skipped_constraint, 2);
-    let mut indices: Vec<usize> = outcome.skipped.iter().map(|s| s.input_index).collect();
-    indices.sort_unstable();
-    assert_eq!(indices, [0, 1]);
+    assert_eq!(outcome.report.held, 2);
+    assert!(outcome.skipped.is_empty());
+    let unique = HeldReason::Constraint {
+        table: "people".into(),
+        kind: ConstraintKind::Unique,
+    };
+    assert!(outcome.groups.held.iter().all(|g| g.reason == unique));
+    assert_eq!(outcome.groups.held.len(), 2);
     assert_eq!(
         names(&conn),
         [

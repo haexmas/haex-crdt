@@ -51,6 +51,11 @@ pub struct MigrationReport {
     pub crate_applied: usize,
     /// Consumer-owned schema migrations applied on this call.
     pub consumer_applied: usize,
+    /// The retry of held remote changes that ran after the migrations, when
+    /// any were held (spec 002): what it applied, discarded and still
+    /// holds, or its error as text. Filled by
+    /// [`crate::Database::apply_migrations`]; `None` from [`run_migrations`].
+    pub retry: Option<std::result::Result<crate::crdt::hold::GroupOutcome, String>>,
 }
 
 /// Reconciles both journals against their sources and applies any pending
@@ -97,6 +102,7 @@ pub fn run_migrations(
     Ok(MigrationReport {
         crate_applied,
         consumer_applied,
+        retry: None,
     })
 }
 

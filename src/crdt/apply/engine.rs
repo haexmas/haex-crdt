@@ -10,8 +10,13 @@
 //!     IMMEDIATE tx {
 //!         disable triggers
 //!         policy.begin(tx, &changes)
-//!         row groups, HLC-ordered, in three phases, each with a freshly
-//!         loaded delete-shadow map:
+//!         gather: the batch's transaction groups, plus the held groups the
+//!             batch can complete (spec 002, research R3)
+//!         classify: hold a group the hold policy holds, that writes a
+//!             missing table or column, or whose scope holds an earlier one
+//!         savepoint, then the rest's row groups, HLC-ordered, in three
+//!         phases, each with a freshly loaded delete-shadow map
+//!         (`attempt.rs`):
 //!             1. delete-log groups
 //!             2. groups updating a row this batch deletes
 //!             (then: propagate inbound delete-log entries into the
@@ -29,6 +34,10 @@
 //!         end of each phase: retry the writes a UNIQUE or PRIMARY KEY
 //!         constraint refused while a round lands one, then
 //!         policy.on_constraint for each still refused (see `phase.rs`)
+//!         on ConstraintDecision::Hold: roll back to the savepoint, hold
+//!             every group of that row, run the phases again without them
+//!         settle: store the held groups, remove the released ones, raise
+//!             the per-origin progress
 //!         policy.before_commit(tx, &changes, &outcome)
 //!         persist max_accepted_hlc (so a restart cannot reissue it)
 //!         enable triggers
@@ -46,14 +55,10 @@ use std::collections::HashSet;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::apply::delete_propagation::{
-    canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
-    load_delete_shadow_map, propagate_deleted_rows_to_target_tables, DeleteShadowMap,
-};
-use crate::crdt::apply::grouping::{
-    build_pk_where_from_map, group_by_hlc_key, group_by_row_key_hlc_ordered,
-};
-use crate::crdt::apply::phase::{run_phase, PlannedWrite};
+use crate::crdt::apply::attempt::write_ready;
+use crate::crdt::apply::delete_propagation::DeleteShadowMap;
+use crate::crdt::apply::grouping::build_pk_where_from_map;
+use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{IndexedChange, RowDecision, RowInput};
 use crate::crdt::apply::preflight::preflight_batch;
@@ -63,10 +68,10 @@ use crate::crdt::apply::row::{
     skip_whole_group,
 };
 use crate::crdt::cleanup::with_fk_disabled;
-use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
-};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
+use crate::crdt::hold::classify::{classify, gather, Retry};
+use crate::crdt::hold::settle::settle;
 use crate::crdt::hold::HoldOptions;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::get_table_schema;
@@ -99,28 +104,25 @@ pub fn apply_remote_changes_with(
     policy: &mut dyn ApplyPolicy,
     options: HoldOptions<'_>,
 ) -> Result<ApplyOutcome> {
-    let _ = options;
     // Every check that can refuse this batch runs here, to completion,
     // before a transaction exists — so a refusal provably wrote nothing.
     preflight_batch(&changes, policy)?;
+    run_batch(conn, changes, hlc_service, policy, options, Retry::ForBatch)
+}
 
-    // Tag every change with its position in the original, unfiltered batch
-    // before any reordering, so `ApplyOutcome::skipped` can name it later.
-    let indexed: Vec<(usize, ColumnChange)> = changes.iter().cloned().enumerate().collect();
-    let ordered_indexed: Vec<(usize, ColumnChange)> =
-        group_by_hlc_key(indexed, |(_, c)| c.hlc_timestamp.as_str())
-            .into_iter()
-            .flat_map(|(_hlc, group)| group.into_iter())
-            .collect();
-    let row_groups = group_by_row_key_hlc_ordered(
-        ordered_indexed,
-        |(_, c)| (c.table_name.clone(), c.row_pks.clone()),
-        |(_, c)| c.hlc_timestamp.as_str(),
-    );
-
+/// The transaction of an apply call or a retry, after the preflight: gather
+/// the batch's groups and the held groups `retry` names, hold what cannot
+/// apply, write the rest, record it all. See the module docs.
+pub(crate) fn run_batch(
+    conn: &mut Connection,
+    changes: RemoteChanges,
+    hlc_service: &HlcService,
+    policy: &mut dyn ApplyPolicy,
+    options: HoldOptions<'_>,
+    retry: Retry,
+) -> Result<ApplyOutcome> {
     let mut outcome = ApplyOutcome::default();
-    // The clock must cover what landed, not what arrived — see the
-    // module-level rationale retained from before this widening.
+    // The clock must cover what landed, not what arrived.
     let mut max_accepted_hlc: Option<String> = None;
 
     with_fk_disabled(conn, |conn| -> Result<()> {
@@ -128,63 +130,13 @@ pub fn apply_remote_changes_with(
         toggle_triggers(&tx, "0")?;
         policy.begin(&tx, &changes)?;
 
-        // Delete-log rows land and fan out first, so a delete and an insert
-        // reusing its UNIQUE value in one batch cannot collide; the shadow map
-        // is reloaded afterwards so it covers the entries just written.
-        let (log_groups, data_groups): (Vec<_>, Vec<_>) = row_groups
-            .into_iter()
-            .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
+        let candidates = gather(&tx, &changes, retry, &options)?;
+        let (mut ready, mut held) = classify(&tx, candidates, &options)?;
+        let (written, max) = write_ready(&tx, policy, &mut ready, &mut held)?;
+        outcome = written;
+        max_accepted_hlc = max;
+        settle(&tx, &ready, &held, &mut outcome)?;
 
-        let log_shadow = load_delete_shadow_map(&tx)?;
-        run_phase(
-            &tx,
-            policy,
-            &log_groups,
-            &log_shadow,
-            &mut outcome,
-            &mut max_accepted_hlc,
-        )?;
-
-        let inbound_delete_ids = collect_inbound_delete_log_ids(&changes, &outcome);
-        let delete_targets = collect_inbound_delete_targets(&tx, &inbound_delete_ids)?;
-        let shadow = load_delete_shadow_map(&tx)?;
-        let (target_updates, remaining_groups): (Vec<_>, Vec<_>) = data_groups
-            .into_iter()
-            .partition(|((table_name, row_pks), _)| {
-                canonical_row_key(table_name, row_pks)
-                    .is_some_and(|key| delete_targets.contains(&key))
-            });
-
-        // Apply updates to rows targeted by this batch's deletes first. The
-        // fan-out then sees their final row HLC and preserves a newer update,
-        // including the row's unchanged columns. Other writes wait until the
-        // deletes have released any UNIQUE values they may reuse.
-        run_phase(
-            &tx,
-            policy,
-            &target_updates,
-            &shadow,
-            &mut outcome,
-            &mut max_accepted_hlc,
-        )?;
-
-        propagate_deleted_rows_to_target_tables(
-            &tx,
-            hlc_service,
-            policy,
-            &inbound_delete_ids,
-            &mut outcome.report,
-        )?;
-
-        let shadow = load_delete_shadow_map(&tx)?;
-        run_phase(
-            &tx,
-            policy,
-            &remaining_groups,
-            &shadow,
-            &mut outcome,
-            &mut max_accepted_hlc,
-        )?;
         policy.before_commit(&tx, &changes, &outcome)?;
         if let Some(hlc) = &max_accepted_hlc {
             HlcService::persist_remote_timestamp(&tx, hlc).map_err(DatabaseError::from)?;
@@ -237,8 +189,8 @@ pub(super) fn plan_row_group<'g>(
 ) -> Result<Option<PlannedWrite<'g>>> {
     let schema = get_table_schema(tx, table_name)?;
     if schema.is_empty() {
-        skip_whole_group(outcome, group, SkipReason::MissingTable);
-        return Ok(None);
+        // The classification held every group writing a missing table.
+        return Err(vanished(table_name, None));
     }
     if !schema.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN)
         || !schema.iter().any(|c| c.name == COLUMN_HLCS_COLUMN)
@@ -298,11 +250,15 @@ pub(super) fn plan_row_group<'g>(
 
     let mut eligible_indices: Vec<usize> = Vec::new();
     for (i, ic) in indexed_changes.iter().enumerate() {
-        match classify_eligibility(&ic.change.column_name, &existing_columns, &expected_pks) {
+        match classify_eligibility(&ic.change.column_name, &expected_pks) {
+            Ok(()) if !existing_columns.contains(ic.change.column_name.as_str()) => {
+                // The classification held every group writing a missing
+                // column that could land.
+                return Err(vanished(table_name, Some(&ic.change.column_name)));
+            }
             Ok(()) => eligible_indices.push(i),
             Err(reason) => {
                 match reason {
-                    SkipReason::UnknownColumn => outcome.report.skipped_unknown_column += 1,
                     SkipReason::ReservedColumn => outcome.report.skipped_reserved_column += 1,
                     SkipReason::NoSyncColumn => outcome.report.skipped_no_sync_column += 1,
                     _ => unreachable!("classify_eligibility only returns the three column reasons"),
@@ -398,4 +354,18 @@ pub(super) fn plan_row_group<'g>(
         exists: row_exists,
         has_sigs_column,
     }))
+}
+
+/// A table or column the classification found and the write path does not:
+/// nothing changes the schema between the two in one transaction, so this
+/// is a broken invariant, not a peer's input.
+fn vanished(table_name: &str, column: Option<&str>) -> Error {
+    let what = match column {
+        Some(column) => format!("column '{column}' of table '{table_name}'"),
+        None => format!("table '{table_name}'"),
+    };
+    DatabaseError::ValidationError {
+        reason: format!("the {what} disappeared while a remote batch was applied"),
+    }
+    .into()
 }
