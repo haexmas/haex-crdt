@@ -28,15 +28,21 @@ use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
+use super::resurrect::{newest_shipped_hlc, shipped_columns, shipped_hlcs};
+use super::row::fetch_existing_hlcs;
 
 /// Decide whether to honour a delete-log entry, given the HLC of the entry
 /// and the HLC of the target row currently in the table (if any).
 ///
 /// CRDT semantics: a delete is a timestamped operation. If the target row
-/// carries a row-level HLC strictly newer than the delete-log entry, the
-/// row was inserted or updated *after* the delete and must be kept — that
-/// is a "resurrection" and must NOT be dropped. Row-absent → propagate is
-/// a no-op DELETE (safe).
+/// carries an HLC strictly newer than the delete-log entry, the row was
+/// inserted or updated *after* the delete and must be kept — that is a
+/// "resurrection" and must NOT be dropped. Row-absent → propagate is a
+/// no-op DELETE (safe).
+///
+/// The apply pipeline passes the newest HLC the row's columns ship with,
+/// not its row-level HLC: the row-level HLC also moves on an update that
+/// changes no value, which brings the row back on no peer.
 pub fn should_propagate_delete(delete_log_hlc: &str, target_row_hlc: Option<&str>) -> bool {
     match target_row_hlc {
         None => true,
@@ -131,7 +137,7 @@ pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
-) -> Result<(), DatabaseError> {
+) -> crate::error::Result<()> {
     for id in delete_log_ids {
         let entry = tx.query_row(
             &format!(
@@ -148,7 +154,7 @@ pub fn propagate_deleted_rows_to_target_tables(
         let (target_table, row_pks_json, delete_hlc) = match entry {
             Ok(r) => r,
             Err(rusqlite::Error::QueryReturnedNoRows) => continue,
-            Err(e) => return Err(DatabaseError::from(e)),
+            Err(e) => return Err(e.into()),
         };
         let Some(delete_hlc) = delete_hlc else {
             continue;
@@ -200,19 +206,16 @@ pub fn propagate_deleted_rows_to_target_tables(
             .map(|v| v as &dyn rusqlite::ToSql)
             .collect();
 
-        // Resurrection check: if the target row was inserted or updated
-        // after this delete-log entry, keep it.
-        let select_hlc_sql =
-            format!("SELECT {HLC_TIMESTAMP_COLUMN} FROM \"{target_table}\" WHERE {where_clause}");
-        let target_row_hlc: Option<String> =
-            match tx.query_row(&select_hlc_sql, param_refs.as_slice(), |row| {
-                row.get::<_, Option<String>>(0)
-            }) {
-                Ok(hlc) => hlc,
-                Err(rusqlite::Error::QueryReturnedNoRows) => None,
-                Err(e) => return Err(DatabaseError::from(e)),
-            };
-        if !should_propagate_delete(&delete_hlc, target_row_hlc.as_deref()) {
+        // Resurrection check: keep the row if a column it ships was written
+        // after the delete. An absent row needs no DELETE.
+        let Some((row_hlc, column_hlcs)) =
+            fetch_existing_hlcs(tx, &target_table, &where_clause, &values)?
+        else {
+            continue;
+        };
+        let columns = shipped_columns(&schema);
+        let shipped = shipped_hlcs(&columns, &row_hlc, &column_hlcs);
+        if !should_propagate_delete(&delete_hlc, newest_shipped_hlc(&shipped, &row_hlc)) {
             report.skipped_delete_target_newer += 1;
             continue;
         }

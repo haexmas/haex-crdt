@@ -10,6 +10,7 @@
 //! - [`clock`] — a remote timestamp survives a restart
 //! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
+//! - [`delete_conflict`] — a delete against an update that changes no value
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
@@ -38,6 +39,7 @@ use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
 mod clock;
 mod crate_objects;
 mod delegates;
+mod delete_conflict;
 mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;

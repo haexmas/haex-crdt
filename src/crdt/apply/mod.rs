@@ -27,6 +27,7 @@ mod policy_types;
 mod preflight;
 mod preimage;
 mod report;
+mod resurrect;
 mod row;
 mod signature_policy;
 mod write;
