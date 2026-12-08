@@ -22,12 +22,10 @@
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::apply::policy::{ApplyPolicy, RestampColumn};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
 use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::trigger::ColumnInfo;
-use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
@@ -69,20 +67,28 @@ pub(super) fn newest_shipped_hlc<'a>(
     hlc_max(shipped.iter().flatten().copied())
 }
 
-/// True if a column of the row ships with an HLC that is not newer than the
-/// delete, so the deleting peer cannot get it back without a new stamp.
-pub(super) fn needs_restamp(shipped: &[Option<&str>], delete_hlc: &str) -> bool {
-    shipped
+/// The shipped columns whose HLC is not newer than the delete: the deleting
+/// peer has lost them and cannot get them back without a new stamp. A column
+/// that ships no HLC (absent from a non-empty column-HLC map) is not among
+/// them, since this store has no write of it to ship either. Empty when
+/// every column the row ships is already newer, so a replay of the same
+/// delete stamps nothing.
+pub(super) fn columns_to_restamp(
+    columns: &[&str],
+    shipped: &[Option<&str>],
+    delete_hlc: &str,
+) -> Vec<String> {
+    columns
         .iter()
-        .any(|hlc| !hlc.is_some_and(|hlc| hlc_is_newer(hlc, delete_hlc)))
+        .zip(shipped)
+        .filter(|(_, hlc)| hlc.is_some_and(|hlc| !hlc_is_newer(hlc, delete_hlc)))
+        .map(|(column, _)| (*column).to_string())
+        .collect()
 }
 
-/// Stamps the effective shipped columns and row newer than `newest_seen`,
-/// refreshes signatures for signed columns through the apply policy, and
-/// marks the table dirty so a scan offers the row again.
+/// The row a delete lost to and the columns of it to stamp anew.
 pub(super) struct RestampSpec<'a> {
     pub table_name: &'a str,
-    pub row_pks_json: &'a str,
     pub columns: &'a [String],
     pub where_clause: &'a str,
     pub pk_params: &'a [&'a dyn ToSql],
@@ -90,9 +96,15 @@ pub(super) struct RestampSpec<'a> {
     pub has_sigs_column: bool,
 }
 
+/// Stamps `columns` and the row with a fresh HLC of this store just after
+/// `newest_seen`, and marks the table dirty so a scan offers them again.
+///
+/// A column signature covers the column's HLC, so the old signatures of the
+/// stamped columns no longer match: they are removed, and the stamped
+/// columns ship unsigned, like any other value this crate stamps without a
+/// signature of its own. Signatures of the other columns stay.
 pub(super) fn restamp_row(
     tx: &Transaction<'_>,
-    policy: &mut dyn ApplyPolicy,
     hlc_service: &HlcService,
     restamp: RestampSpec<'_>,
 ) -> Result<()> {
@@ -101,64 +113,23 @@ pub(super) fn restamp_row(
         .map_err(DatabaseError::from)?
         .to_string();
 
-    let mut signatures = if restamp.has_sigs_column {
-        let json: Option<String> = tx.query_row(
-            &format!(
-                "SELECT {COLUMN_SIGS_COLUMN} FROM \"{}\" WHERE {}",
-                restamp.table_name, restamp.where_clause
-            ),
-            restamp.pk_params,
-            |row| row.get(0),
-        )?;
-        json.filter(|json| !json.is_empty())
-            .map(|json| serde_json::from_str::<serde_json::Map<String, JsonValue>>(&json))
-            .transpose()
-            .map_err(|source| DatabaseError::SerializationError {
-                context: format!("column signatures for table '{}'", restamp.table_name),
-                source,
-            })?
-            .unwrap_or_default()
-    } else {
-        serde_json::Map::new()
-    };
-    for column in restamp.columns {
-        let existing_signature = signatures.get(column).cloned();
-        let sql_value: rusqlite::types::Value = tx.query_row(
-            &format!(
-                "SELECT \"{column}\" FROM \"{}\" WHERE {}",
-                restamp.table_name, restamp.where_clause
-            ),
-            restamp.pk_params,
-            |row| row.get(0),
-        )?;
-        let value = ValueConverter::rusqlite_value_to_json(&sql_value);
-        if let Some(signature) = policy.restamp_signature(
-            tx,
-            RestampColumn {
-                table_name: restamp.table_name,
-                row_pks: restamp.row_pks_json,
-                column_name: column,
-                hlc_timestamp: &stamp,
-                value: &value,
-                existing_signature: existing_signature.as_ref(),
-            },
-        )? {
-            if restamp.has_sigs_column {
-                signatures.insert(column.clone(), signature);
-            }
-        } else if restamp.has_sigs_column {
-            signatures.remove(column);
-        }
-    }
-
     // `?1` is the stamp; the bare `?` of the WHERE clause number on from 2.
     let paths: String = restamp
         .columns
         .iter()
         .map(|column| format!(", '$.{column}', ?1"))
         .collect();
+    let removed: String = restamp
+        .columns
+        .iter()
+        .map(|column| format!(", '$.{column}'"))
+        .collect();
     let signature_assignment = if restamp.has_sigs_column {
-        format!("{COLUMN_SIGS_COLUMN} = ?2, ")
+        format!(
+            "{COLUMN_SIGS_COLUMN} = CASE WHEN json_valid({COLUMN_SIGS_COLUMN}) \
+             THEN json_remove({COLUMN_SIGS_COLUMN}{removed}) \
+             ELSE {COLUMN_SIGS_COLUMN} END, "
+        )
     } else {
         String::new()
     };
@@ -168,15 +139,7 @@ pub(super) fn restamp_row(
          WHERE {}",
         restamp.table_name, restamp.where_clause
     );
-    let signature_json =
-        serde_json::to_string(&signatures).map_err(|source| DatabaseError::SerializationError {
-            context: format!("column signatures for table '{}'", restamp.table_name),
-            source,
-        })?;
     let mut params: Vec<&dyn ToSql> = vec![&stamp];
-    if restamp.has_sigs_column {
-        params.push(&signature_json);
-    }
     params.extend_from_slice(restamp.pk_params);
     tx.execute(&sql, params.as_slice())?;
 

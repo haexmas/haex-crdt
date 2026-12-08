@@ -4,6 +4,7 @@
 
 use super::super::*;
 use super::{source, Fixture};
+use crate::crdt::columns::{COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::{ColumnChange, ScanFilters};
 
 const NULLABLE: (&str, &str) = (
@@ -159,4 +160,72 @@ fn a_write_on_the_brought_back_row_does_not_ship_the_columns_it_lacks() {
     let kept = vec![("a".to_string(), None, Some("b".to_string()))];
     assert_eq!(rows(&b), kept);
     assert_eq!(rows(&a), kept, "the deleting store shipped an empty `body`");
+}
+
+fn row_text(db: &Database, column: &str) -> Option<String> {
+    let sql = format!("SELECT {column} FROM items WHERE id = 'a'");
+    db.read(|ro| ro.query_row(&sql, [], |r| r.get(0)).map_err(Error::from))
+        .unwrap()
+}
+
+/// A row with a column this store never wrote (absent from its column-HLC
+/// map) gives a replayed delete nothing to stamp, so the replay leaves the
+/// row as it is.
+#[test]
+fn a_replayed_delete_leaves_a_row_with_an_unwritten_column_alone() {
+    let (a, b) = (open(NULLABLE), open(NULLABLE));
+    write(
+        &a,
+        "INSERT INTO items (id, title, body) VALUES ('a', 't', 'b')",
+    );
+    let title_only: Vec<ColumnChange> = own_changes(&a, None)
+        .into_iter()
+        .filter(|c| c.column_name == "title")
+        .collect();
+    b.apply_remote_changes(title_only).unwrap();
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+    let delete = own_changes(&a, None);
+
+    b.apply_remote_changes(delete.clone()).unwrap();
+    let stamped = row_text(&b, HLC_TIMESTAMP_COLUMN);
+    b.apply_remote_changes(delete).unwrap();
+
+    assert_eq!(row_text(&b, HLC_TIMESTAMP_COLUMN), stamped);
+    assert_eq!(rows(&b), vec![("a".into(), Some("edited".into()), None)]);
+}
+
+/// A signature covers the column's HLC: the columns the restamp gives a new
+/// HLC lose theirs, the columns it leaves alone keep theirs.
+#[test]
+fn a_restamp_removes_the_signatures_of_the_columns_it_stamps() {
+    let a = open(NULLABLE);
+    let mut fixture = Fixture::with_source(source(&[NULLABLE]));
+    fixture.config.signature_provider = std::sync::Arc::new(super::EchoSignatureProvider);
+    let b = Database::open(fixture.config).unwrap();
+    write(
+        &a,
+        "INSERT INTO items (id, title, body) VALUES ('a', 't', 'b')",
+    );
+    let signed: Vec<ColumnChange> = own_changes(&a, None)
+        .into_iter()
+        .map(|mut change| {
+            change.sig = Some(serde_json::json!(format!("{}-sig", change.column_name)));
+            change
+        })
+        .collect();
+    b.apply_remote_changes(signed).unwrap();
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+
+    b.apply_remote_changes(own_changes(&a, None)).unwrap();
+
+    let sigs: serde_json::Value =
+        serde_json::from_str(&row_text(&b, COLUMN_SIGS_COLUMN).unwrap()).unwrap();
+    assert_eq!(
+        sigs.get("body"),
+        None,
+        "the restamped column kept its signature"
+    );
+    assert_eq!(sigs.get("title"), Some(&serde_json::json!("title-sig")));
 }

@@ -61,31 +61,6 @@ pub trait SignatureProvider: Send + Sync {
     /// through the same provider's [`SignatureProvider::verify_column`] on the receiving side.
     fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>>;
 
-    /// Encode bytes returned by [`Self::sign_column`] in the JSON shape this
-    /// provider stores in `ColumnChange::sig`. The default is lowercase hex;
-    /// providers using another wire shape can override it.
-    fn encode_column_signature(&self, signature: &[u8]) -> Result<JsonValue> {
-        Ok(JsonValue::String(
-            signature.iter().map(|byte| format!("{byte:02x}")).collect(),
-        ))
-    }
-
-    /// Re-sign a value whose HLC changed during delete-conflict recovery.
-    /// Providers with author or scope data inside the old JSON signature can
-    /// override this to preserve their own metadata while attesting the new
-    /// preimage. The default signs as this provider and encodes the bytes.
-    fn resign_column(&self, preimage: &[u8], _existing_signature: &JsonValue) -> Result<JsonValue> {
-        let signature = self.sign_column(preimage)?;
-        if signature.is_empty() {
-            return Err(crate::db::error::DatabaseError::ValidationError {
-                reason: "signature provider returned no signature while re-signing a CRDT value"
-                    .to_string(),
-            }
-            .into());
-        }
-        self.encode_column_signature(&signature)
-    }
-
     /// Verify a column change's signature against its preimage. Called by
     /// [`crate::crdt::apply::apply_remote_changes`] during the preflight
     /// pass — before any write, and before the apply transaction is opened.

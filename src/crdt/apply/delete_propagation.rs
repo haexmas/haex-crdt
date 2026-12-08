@@ -21,7 +21,7 @@ use serde_json::Value as JsonValue;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
-use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
@@ -29,10 +29,9 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
-use super::policy::ApplyPolicy;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
 use super::resurrect::{
-    needs_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs, RestampSpec,
+    columns_to_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs, RestampSpec,
 };
 use super::row::fetch_existing_hlcs;
 
@@ -141,7 +140,6 @@ pub fn insert_suppressed_by_deletes(
 pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
-    policy: &mut dyn ApplyPolicy,
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
@@ -226,25 +224,16 @@ pub fn propagate_deleted_rows_to_target_tables(
         let newest = newest_shipped_hlc(&shipped, &row_hlc);
         if !should_propagate_delete(&delete_hlc, newest) {
             report.skipped_delete_target_newer += 1;
-            if needs_restamp(&shipped, &delete_hlc) {
+            let restamp_columns = columns_to_restamp(&columns, &shipped, &delete_hlc);
+            if !restamp_columns.is_empty() {
                 let newest_seen =
                     hlc_max([delete_hlc.as_str()].into_iter().chain(newest)).unwrap_or(&delete_hlc);
-                let restamp_columns: Vec<String> = columns
-                    .iter()
-                    .zip(&shipped)
-                    .filter_map(|(column, hlc)| {
-                        hlc.filter(|hlc| !hlc_is_newer(hlc, &delete_hlc))
-                            .map(|_| (*column).to_string())
-                    })
-                    .collect();
                 let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
                 restamp_row(
                     tx,
-                    policy,
                     hlc_service,
                     RestampSpec {
                         table_name: &target_table,
-                        row_pks_json: &row_pks_json,
                         columns: &restamp_columns,
                         where_clause: &where_clause,
                         pk_params: &param_refs,
