@@ -42,7 +42,11 @@
 //!    `haex_crdt_configs_no_sync` — or seed it on first open — using the
 //!    UUID the bootstrap hook returned.
 //! 5. Ensure CRDT triggers are at the requested `trigger_version`.
-//! 6. Stamp rows written before the HLC existed — by the bootstrap hook or
+//! 6. Once per store, on the first open with signed changes (0.7): sign
+//!    every value the store holds under its HLC, queue it for resend, and
+//!    sign the changes of every held group. Resumes per table if
+//!    interrupted; an error fails the open.
+//! 7. Stamp rows written before the HLC existed — by the bootstrap hook or
 //!    a data-seeding migration — with one fresh HLC and a full column-HLC
 //!    map, and mark their tables dirty, so they sync like any other row.
 //!    The delete-log entries of rows they deleted from a synced table are
@@ -54,6 +58,7 @@ mod held;
 mod install;
 mod read;
 pub mod schema;
+mod sign_upgrade;
 mod stamp;
 mod write;
 
@@ -186,6 +191,9 @@ impl Database {
         }
         ensure_triggers_for_all_tables(&mut conn)?;
 
+        // Before the stamp pass: rows it stamps are writes of this open,
+        // which ship anyway and need no resend.
+        sign_upgrade::sign_existing_values(&mut conn, &hlc, config.signature_provider.as_ref())?;
         stamp::stamp_unstamped_rows(&mut conn, &hlc, config.signature_provider.as_ref())?;
 
         // Migrations may have created what held changes wait for.

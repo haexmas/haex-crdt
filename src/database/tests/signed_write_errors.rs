@@ -21,14 +21,14 @@ const ITEMS: (&str, &str) = (
 
 /// Signs like the test signer until `fail` is set, then fails or returns
 /// empty signatures.
-struct Flaky {
+pub(super) struct Flaky {
     inner: TestSigner,
-    fail: AtomicBool,
+    pub(super) fail: AtomicBool,
     empty: bool,
 }
 
 impl Flaky {
-    fn new(empty: bool) -> Arc<Self> {
+    pub(super) fn new(empty: bool) -> Arc<Self> {
         Arc::new(Self {
             inner: TestSigner::new("vault"),
             fail: AtomicBool::new(false),

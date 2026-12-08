@@ -168,7 +168,12 @@ HLC is initialized and unstamped rows are stamped:
 3. Record the upgrade as complete.
 
 `open` returns only after the pass completes. An interrupted pass resumes
-with the tables not yet recorded. Signing and queueing **all** values, not
+with the tables not yet recorded.
+
+*Amended during implementation*: each row gets a delivery HLC of its own
+rather than one per table, since one delivery of a whole table is one group
+too large to page or hold. The pass runs just before the stamp of
+unstamped rows, whose rows are new writes and need no resend. Signing and queueing **all** values, not
 only the store's own, is a refinement of FR-015.
 
 **Rationale**: FR-012 to FR-014. Per-table transactions bound the size of

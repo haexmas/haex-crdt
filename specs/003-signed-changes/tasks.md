@@ -423,7 +423,7 @@ once.
 
 **Independent test**: T039 to T042.
 
-- [ ] T039 [P] [US3] `src/database/tests/sign_upgrade.rs`. Build a "0.6"
+- [X] T039 [P] [US3] `src/database/tests/sign_upgrade.rs`. Build a "0.6"
   store:
   - values of three origins, including one applied from a peer;
   - clear the signature columns, delete the upgrade record, triggers off;
@@ -435,21 +435,21 @@ once.
     FR-015, SC-004 at 100,000 values in an `#[ignore]` variant);
   - the held group's changes verify and it stays held (US3-4, FR-013);
   - a second open signs and queues nothing (US3-5).
-- [ ] T040 [P] [US3] `src/database/tests/sign_upgrade_resume.rs`: a
+- [X] T040 [P] [US3] `src/database/tests/sign_upgrade_resume.rs`: a
   test-only hook makes the pass fail after the first table. The open
   returns the error and no scan is possible. The next open completes the
   rest and leaves the first table untouched (US3-3, FR-014).
-- [ ] T041 [P] [US3] `src/database/tests/sign_upgrade_errors.rs`: a
+- [X] T041 [P] [US3] `src/database/tests/sign_upgrade_errors.rs`: a
   provider that cannot sign makes the open fail and says why (edge case:
   key unavailable).
-- [ ] T042 [P] [US3] `tests/signed_mixed_versions.rs`, with two stores:
+- [X] T042 [P] [US3] `tests/signed_mixed_versions.rs`, with two stores:
   - B is not upgraded (signatures cleared, upgrade record removed, kept
     closed); A is upgraded;
   - B's unsigned changes, applied on A, are refused as `Signature`;
   - B is then opened, which upgrades it; its resends reach A through a
     relay that pulls by per-origin progress, apply, and both stores are
     equal (US3-6, FR-015, FR-016).
-- [ ] T043 [US3] Upgrade pass in a new `src/database/sign_upgrade.rs`. Per
+- [X] T043 [US3] Upgrade pass in a new `src/database/sign_upgrade.rs`. Per
   synced table not yet recorded, in its own `IMMEDIATE` transaction:
   - read every row's columns that have an HLC;
   - sign them in bulk under that HLC;
@@ -460,11 +460,27 @@ once.
   Then sign the changes of every held group (`src/crdt/hold/store.rs`
   gains a call that rewrites a group's stored changes). Record completion
   and remove the per-table records.
-- [ ] T044 [US3] Call the pass from `Database::open`
+- [X] T044 [US3] Call the pass from `Database::open`
   (`src/database/mod.rs`) after `stamp_unstamped_rows` and before the
   retry of held groups. An error fails the open.
 
 **Checkpoint**: T039 to T042 pass. The whole suite is green.
+
+**Implementation notes (Phase 6)**:
+
+- Each row's resend gets a delivery HLC of its own instead of one per
+  table (research R8 amended): one delivery of a whole table would be one
+  group, too large to page or to hold, and refused for its hold limit.
+- The pass runs right before `stamp_unstamped_rows`, not after: rows the
+  stamp pass stamps are writes of this open, which ship anyway and need no
+  resend. A new store finds no stamped row and queues nothing.
+- The delete log is signed and queued like any synced table.
+- The test hook of T040 is a thread-local `FAIL_BEFORE_TABLE` in
+  `src/database/sign_upgrade.rs`; `src/crdt/hold/store.rs` gained
+  `rewrite_changes`.
+- SC-004 at 100,000 values (`#[ignore]` test in
+  `src/database/tests/sign_upgrade.rs`): 1.35 s in release on the
+  development machine.
 
 ---
 

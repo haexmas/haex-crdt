@@ -82,6 +82,11 @@ path = "tests/sync_model/main.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "signed_mixed_versions"
+path = "tests/signed_mixed_versions.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "apply_cost"
 path = "tests/apply_cost.rs"
 required-features = ["raw-connection", "test-support"]
