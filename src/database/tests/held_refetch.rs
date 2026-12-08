@@ -134,3 +134,24 @@ fn a_pull_that_passes_the_group_without_a_copy_drops_it() {
         .unwrap();
     assert!(a.held().is_empty());
 }
+
+#[test]
+fn a_copy_from_an_unknown_signer_keeps_the_marked_group_past_the_pull() {
+    let (group, a, _renamed) = marked();
+    let hlc = group[0].hlc_timestamp.clone();
+    let origin = hlc_origin(&hlc).unwrap();
+
+    // The copy arrives, but its signer is unknown: the stored payload stays.
+    a.db.begin_pull().unwrap();
+    let copy: Vec<ColumnChange> = group
+        .iter()
+        .cloned()
+        .map(|c| super::signed_apply::signed_by("stranger", c))
+        .collect();
+    let outcome = a.db.apply_remote_changes(copy).unwrap();
+    assert_eq!(outcome.groups.held.len(), 1);
+    a.db.finish_pull(&ProgressVector::from([(origin, hlc)]))
+        .unwrap();
+
+    assert_eq!(a.held().len(), 1, "the copy came, so the group stays");
+}

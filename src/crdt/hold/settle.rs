@@ -67,7 +67,13 @@ pub(crate) fn settle(
     {
         let changes = &candidate.changes;
         let preserve_stored_payload = candidate.in_batch && candidate.stored.is_some() && !received;
-        if !preserve_stored_payload {
+        if preserve_stored_payload {
+            // The copy came, only its payload is not kept: the end of the
+            // pull must not drop the group as one the peer no longer has.
+            if let Some((id, _)) = &candidate.stored {
+                store::mark_received(conn, *id)?;
+            }
+        } else {
             store::put(
                 conn,
                 &NewHeld {
