@@ -54,6 +54,9 @@ pub(super) struct PlannedWrite<'g> {
     pub staged: Vec<StagedColumn<'g>>,
     pub column_hlcs_json: String,
     pub row_hlc: String,
+    /// Nullable UNIQUE-index columns cleared by LWW that were not part of
+    /// the incoming group and therefore are not in `staged`.
+    pub unique_clear_columns: Vec<String>,
     pub where_clause: String,
     pub pk_values: Vec<JsonValue>,
     pub exists: bool,
@@ -219,6 +222,7 @@ fn attempt_inner<'g>(
             tx,
             plan.table_name,
             &plan.staged,
+            &plan.unique_clear_columns,
             &plan.column_hlcs_json,
             &plan.row_hlc,
             &plan.where_clause,

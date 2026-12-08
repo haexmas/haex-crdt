@@ -90,6 +90,7 @@ pub(super) fn write_update(
     tx: &Transaction<'_>,
     table_name: &str,
     staged: &[StagedColumn<'_>],
+    unique_clear_columns: &[String],
     column_hlcs_json: &str,
     max_hlc_for_row: &str,
     where_clause: &str,
@@ -106,6 +107,11 @@ pub(super) fn write_update(
         .iter()
         .map(|s| format!("\"{}\" = ?", s.change.column_name))
         .collect();
+    set_parts.extend(
+        unique_clear_columns
+            .iter()
+            .map(|column| format!("\"{column}\" = NULL")),
+    );
     set_parts.push(format!("{COLUMN_HLCS_COLUMN} = ?"));
     set_parts.push(format!("{HLC_TIMESTAMP_COLUMN} = ?"));
     if write_sigs {

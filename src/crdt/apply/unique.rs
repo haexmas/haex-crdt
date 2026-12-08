@@ -43,8 +43,14 @@ use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 /// A `UNIQUE` index over plain columns, with the ones that may be `NULL`.
 struct UniqueIndex {
-    columns: Vec<String>,
+    columns: Vec<UniqueColumn>,
     nullable: Vec<String>,
+}
+
+/// A plain column in a unique index and the collation used by that index.
+struct UniqueColumn {
+    name: String,
+    collation: String,
 }
 
 /// What resolving one collision left to do once the write lands.
@@ -96,6 +102,15 @@ pub(super) fn resolve(
             }
         }
         for column in &index.nullable {
+            if plan.exists
+                && !plan
+                    .staged
+                    .iter()
+                    .any(|staged| staged.change.column_name == *column)
+                && !plan.unique_clear_columns.contains(column)
+            {
+                plan.unique_clear_columns.push(column.clone());
+            }
             if !cleared.columns.contains(column) {
                 cleared.columns.push(column.clone());
             }
@@ -165,14 +180,20 @@ fn incoming_claim(
     let mut values = Vec::with_capacity(index.columns.len());
     let mut hlcs: Vec<String> = Vec::new();
     for column in &index.columns {
-        let staged = plan.staged.iter().find(|s| &s.change.column_name == column);
+        if plan.unique_clear_columns.contains(&column.name) {
+            return Ok(None);
+        }
+        let staged = plan
+            .staged
+            .iter()
+            .find(|s| s.change.column_name == column.name);
         let value = match staged {
             Some(staged) => {
                 hlcs.push(staged.change.hlc_timestamp.clone());
                 staged.value.clone()
             }
             None if plan.exists => {
-                let (value, hlc) = stored_cell(tx, plan, column)?;
+                let (value, hlc) = stored_cell(tx, plan, &column.name)?;
                 hlcs.extend(hlc);
                 value
             }
@@ -228,7 +249,14 @@ fn holder_of(
         .columns
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("\"{c}\" = ?{}", i + 1))
+        .map(|(i, c)| {
+            format!(
+                "{} COLLATE {} = ?{}",
+                quote_identifier(&c.name),
+                quote_identifier(&c.collation),
+                i + 1
+            )
+        })
         .collect();
     let sql = format!(
         "SELECT {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN} FROM \"{}\" \
@@ -253,7 +281,7 @@ fn holder_of(
     };
     let map = parse_column_hlcs(map.as_deref(), plan.table_name)?;
     let claim_hlc = hlc_max(index.columns.iter().filter_map(|column| {
-        let own = map.get(column).and_then(JsonValue::as_str);
+        let own = map.get(&column.name).and_then(JsonValue::as_str);
         shipped_hlc(own, row_hlc.as_deref(), map.is_empty())
     }))
     .map(str::to_string);
@@ -316,12 +344,24 @@ fn unique_indexes(tx: &Transaction<'_>, table_name: &str) -> Result<Vec<UniqueIn
     };
     let mut indexes = Vec::with_capacity(names.len());
     for name in names {
-        let columns: Vec<Option<String>> = {
-            let mut stmt = tx.prepare("SELECT name FROM pragma_index_info(?1) ORDER BY seqno")?;
-            let rows = stmt.query_map([&name], |row| row.get(0))?;
+        let columns: Vec<(Option<String>, Option<String>)> = {
+            let mut stmt = tx.prepare(
+                "SELECT name, coll FROM pragma_index_xinfo(?1) \
+				 WHERE key = 1 ORDER BY seqno",
+            )?;
+            let rows = stmt.query_map([&name], |row| Ok((row.get(0)?, row.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
-        let Some(columns) = columns.into_iter().collect::<Option<Vec<String>>>() else {
+        let Some(columns) = columns
+            .into_iter()
+            .map(|(name, collation)| {
+                Some(UniqueColumn {
+                    name: name?,
+                    collation: collation?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
             continue;
         };
         let nullable = {
@@ -330,10 +370,14 @@ fn unique_indexes(tx: &Transaction<'_>, table_name: &str) -> Result<Vec<UniqueIn
             let rows = stmt.query_map([table_name], |row| row.get::<_, String>(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
                 .into_iter()
-                .filter(|c| columns.contains(c))
+                .filter(|c| columns.iter().any(|column| &column.name == c))
                 .collect()
         };
         indexes.push(UniqueIndex { columns, nullable });
     }
     Ok(indexes)
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
