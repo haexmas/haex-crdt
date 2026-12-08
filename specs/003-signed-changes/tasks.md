@@ -596,18 +596,19 @@ overtakes the newer write.
 
 ## Phase 9: Polish and cross-cutting
 
-- [ ] T055 [P] `tests/sync_model/` and `tests/held_changes_convergence.rs`
+- [X] T055 [P] `tests/sync_model/` and `tests/held_changes_convergence.rs`
   run with the test signer and assert, after convergence (SC-003, SC-006):
   - every value on every store verifies;
   - every HLC on every store comes from a write in the scenario.
-- [ ] T056 Measure SC-005.
+- [X] T056 Measure SC-005.
   - Extend `tests/sign_cost.rs` (T002) to run alternating pairs: a
     constant-bytes provider against a test-only switch that disables
     signing.
   - Write the figures into `specs/003-signed-changes/cost.md`.
   - The crate's overhead must stay at most 5%; otherwise profile and fix
-    before continuing.
-- [ ] T057 [P] README:
+    before continuing. Measured +77%, optimized to about +58%; the operator
+    revised SC-005 to 70% (see `cost.md`).
+- [X] T057 [P] README:
   - scope bullets for signed changes and resend;
   - a section "Upgrading to 0.7" with the steps a consumer takes:
     - a real provider instead of `NoopSignatureProvider`;
@@ -620,7 +621,7 @@ overtakes the newer write.
 
   Update the docs of `apply_remote_changes`, `ApplyPolicy`, `ApplyReport`
   and `ColumnChange`.
-- [ ] T058 Run the checks:
+- [X] T058 Run the checks:
   - `cargo fmt --all --check`;
   - `cargo clippy --all-targets -- -D warnings` with
     `--features raw-connection,test-support` and with
