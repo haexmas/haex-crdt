@@ -55,6 +55,35 @@ pub(crate) fn compare(a: &str, b: &str) -> Ordering {
     cmp_keys(time_key(a), time_key(b)).then_with(|| cmp_keys(node_key(a), node_key(b)))
 }
 
+/// The HLC right before `hlc` of the same node: the time lowered by one,
+/// as a decimal digit string of any width. A pull from it brings `hlc`
+/// again. `None` when the time is zero or malformed, or there is no node
+/// part: then nothing of that node lies before it.
+pub(crate) fn just_below(hlc: &str) -> Option<String> {
+    let (time, node) = hlc.split_once('/')?;
+    if time.is_empty() || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: Vec<u8> = time.trim_start_matches('0').bytes().collect();
+    if digits.is_empty() {
+        return None;
+    }
+    for digit in digits.iter_mut().rev() {
+        if *digit == b'0' {
+            *digit = b'9';
+        } else {
+            *digit -= 1;
+            break;
+        }
+    }
+    let lowered = String::from_utf8(digits).ok()?;
+    let lowered = match lowered.trim_start_matches('0') {
+        "" => "0",
+        rest => rest,
+    };
+    Some(format!("{lowered}/{node}"))
+}
+
 /// Whether the node part of `hlc` is `node`, compared with the same key order
 /// as [`compare`] (so `"01"` and `"1"` are one node). A missing or malformed
 /// node part never matches, not even node zero.

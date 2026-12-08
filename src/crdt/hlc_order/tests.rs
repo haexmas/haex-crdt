@@ -130,3 +130,35 @@ fn is_node_matches_by_key_and_never_on_malformed_parts() {
     assert!(is_node(&format!("5/{wide}"), 1u128 << 124));
     assert!(!is_node(&format!("5/1{wide}"), 1u128 << 124));
 }
+
+#[test]
+fn just_below_lowers_the_time_at_any_width() {
+    assert_eq!(just_below("10/ab").as_deref(), Some("9/ab"));
+    assert_eq!(just_below("100/ab").as_deref(), Some("99/ab"));
+    assert_eq!(just_below("1/ab").as_deref(), Some("0/ab"));
+    assert_eq!(
+        just_below(&format!("{T_OVER_U64}/1")).as_deref(),
+        Some("99999999999999999999998/1")
+    );
+    assert_eq!(
+        just_below("1000000000000000000000000000000/7").as_deref(),
+        Some("999999999999999999999999999999/7")
+    );
+}
+
+#[test]
+fn just_below_has_nothing_below_zero_or_malformed_input() {
+    assert_eq!(just_below("0/ab"), None);
+    assert_eq!(just_below("000/ab"), None);
+    assert_eq!(just_below("x/ab"), None);
+    assert_eq!(just_below("/ab"), None);
+    assert_eq!(just_below("10"), None);
+}
+
+#[test]
+fn just_below_orders_right_before() {
+    for hlc in ["10/ab", "100/ab", &format!("{T_OVER_U64}/1"), "7/0"] {
+        let below = just_below(hlc).unwrap();
+        assert_eq!(compare(&below, hlc), Ordering::Less, "{below} < {hlc}");
+    }
+}
