@@ -29,7 +29,7 @@ sets; a story's phase ends with its tests and the whole suite green.
 
 ## Phase 1: Setup
 
-- [ ] T001 Measure the 0.5 baseline for SC-003 before any code changes: add `tests/apply_cost.rs` (an `#[ignore]` test, `raw-connection`) that opens a store with one synced table, applies 200 batches of 50 transaction groups each that all apply, and prints the median time per `apply_remote_changes` call over 5 runs; run it in release mode on this branch's base and write the figure, the machine and the command into `specs/002-held-changes/cost.md`.
+- [X] T001 Measure the 0.5 baseline for SC-003 before any code changes: add `tests/apply_cost.rs` (an `#[ignore]` test, `raw-connection`) that opens a store with one synced table, applies 200 batches of 50 transaction groups each that all apply, and prints the median time per `apply_remote_changes` call over 5 runs; run it in release mode on this branch's base and write the figure, the machine and the command into `specs/002-held-changes/cost.md`.
 
 ---
 
