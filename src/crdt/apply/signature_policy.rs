@@ -32,7 +32,7 @@
 
 use rusqlite::Transaction;
 
-use crate::crdt::apply::policy::ApplyPolicy;
+use crate::crdt::apply::policy::{ApplyPolicy, RestampColumn};
 use crate::crdt::apply::policy_types::{
     ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
 };
@@ -91,18 +91,18 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
     fn restamp_signature(
         &mut self,
         _tx: &Transaction<'_>,
-        table_name: &str,
-        row_pks: &str,
-        column_name: &str,
-        hlc_timestamp: &str,
-        value: &serde_json::Value,
-        existing_signature: Option<&serde_json::Value>,
+        column: RestampColumn<'_>,
     ) -> Result<Option<serde_json::Value>> {
-        let Some(existing_signature) = existing_signature else {
+        let Some(existing_signature) = column.existing_signature else {
             return Ok(None);
         };
-        let preimage =
-            column_sig_preimage_from_parts(table_name, row_pks, column_name, hlc_timestamp, value);
+        let preimage = column_sig_preimage_from_parts(
+            column.table_name,
+            column.row_pks,
+            column.column_name,
+            column.hlc_timestamp,
+            column.value,
+        );
         self.provider
             .resign_column(&preimage, existing_signature)
             .map(Some)

@@ -32,7 +32,7 @@ use super::grouping::build_pk_where_from_map;
 use super::policy::ApplyPolicy;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
 use super::resurrect::{
-    needs_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs,
+    needs_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs, RestampSpec,
 };
 use super::row::fetch_existing_hlcs;
 
@@ -229,23 +229,25 @@ pub fn propagate_deleted_rows_to_target_tables(
             if needs_restamp(&shipped, &delete_hlc) {
                 let newest_seen =
                     hlc_max([delete_hlc.as_str()].into_iter().chain(newest)).unwrap_or(&delete_hlc);
-                let restamp_columns: Vec<&str> = columns
+                let restamp_columns: Vec<String> = columns
                     .iter()
                     .zip(&shipped)
-                    .filter_map(|(column, hlc)| hlc.map(|_| *column))
+                    .filter_map(|(column, hlc)| hlc.map(|_| (*column).to_string()))
                     .collect();
                 let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
                 restamp_row(
                     tx,
                     policy,
                     hlc_service,
-                    &target_table,
-                    &row_pks_json,
-                    &restamp_columns,
-                    &where_clause,
-                    &param_refs,
-                    newest_seen,
-                    has_sigs_column,
+                    RestampSpec {
+                        table_name: &target_table,
+                        row_pks_json: &row_pks_json,
+                        columns: &restamp_columns,
+                        where_clause: &where_clause,
+                        pk_params: &param_refs,
+                        newest_seen,
+                        has_sigs_column,
+                    },
                 )?;
             }
             continue;
