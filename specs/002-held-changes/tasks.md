@@ -113,8 +113,8 @@ groups of the scope wait; the consumer discards and lists.
 
 **Independent test**: T029.
 
-- [ ] T029 [P] [US5] `src/database/tests/held_refetch.rs`: hold a group for a column, rename the column locally, a policy answers `Hold::Refetch` → `begin_pull()` returns just below the group for its origin, `progress()` unchanged (US5-1); applying the fresh copy with the new name releases it and the value lands; `finish_pull` past the group without a copy removes it (US5-2); `finish_pull` not reaching it keeps the mark (US5-3); a fresh copy held again replaces the marked row.
-- [ ] T030 [US5] Implement the mark in `src/crdt/hold/classify.rs` and `src/crdt/hold/store.rs` (`refetch = 1`, replace on fresh copy), the lowering in `begin_pull` with `just_below` and the mark removal in `finish_pull` (`src/crdt/progress.rs`).
+- [X] T029 [P] [US5] `src/database/tests/held_refetch.rs`: hold a group for a column, rename the column locally, a policy answers `Hold::Refetch` → `begin_pull()` returns just below the group for its origin, `progress()` unchanged (US5-1); applying the fresh copy with the new name releases it and the value lands; `finish_pull` past the group without a copy removes it (US5-2); `finish_pull` not reaching it keeps the mark (US5-3); a fresh copy held again replaces the marked row.
+- [X] T030 [US5] Implement the mark in `src/crdt/hold/classify.rs` and `src/crdt/hold/store.rs` (`refetch = 1`, replace on fresh copy), the lowering in `begin_pull` with `just_below` and the mark removal in `finish_pull` (`src/crdt/progress.rs`).
 
 ---
 
