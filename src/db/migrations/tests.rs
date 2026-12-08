@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
+mod held_tables;
 mod legacy;
 mod statements;
 

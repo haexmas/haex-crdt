@@ -41,4 +41,11 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
         "0002_deleted_rows_row_index",
         include_str!("sql/0002_deleted_rows_row_index.sql"),
     ),
+    // Remote transaction groups that cannot apply yet (spec 002).
+    ("0003_held_groups", include_str!("sql/0003_held_groups.sql")),
+    // Per-origin sync progress (spec 002).
+    (
+        "0004_origin_progress",
+        include_str!("sql/0004_origin_progress.sql"),
+    ),
 ];
