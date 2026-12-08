@@ -8,6 +8,7 @@
 //!   binding, reinstall refuse/allow, unsafe identifier
 //! - [`migration_triggers`] — tables a later migration creates get CRDT triggers
 //! - [`clock`] — a remote timestamp survives a restart
+//! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
@@ -45,6 +46,7 @@ mod install_crdt;
 mod migration_triggers;
 mod no_sync_edit;
 mod nocase_edit;
+mod noop_upsert;
 mod open;
 mod open_errors;
 mod pk_update;

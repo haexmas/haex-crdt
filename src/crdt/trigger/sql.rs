@@ -108,12 +108,20 @@ pub(super) fn generate_update_trigger_sql(
     }
     let all_updates = update_statements.join("\n            ");
 
+    // An `ON CONFLICT DO UPDATE` stamps the column HLCs of every column it
+    // assigns, also of one it sets to its current value (see
+    // `InsertTransformer::augment_do_update`). That stamp wins LWW here, so
+    // it must ship: a changed HLC map marks the table dirty like a changed
+    // value does, or the peers keep a value this store has overwritten.
     let any_tracked_changed = if cols_to_track.is_empty() {
         "0".to_string()
     } else {
         cols_to_track
             .iter()
             .map(|col| format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\""))
+            .chain(std::iter::once(format!(
+                "NEW.\"{COLUMN_HLCS_COLUMN}\" IS NOT OLD.\"{COLUMN_HLCS_COLUMN}\""
+            )))
             .collect::<Vec<_>>()
             .join(" OR ")
     };
