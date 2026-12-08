@@ -247,7 +247,7 @@ pub fn propagate_deleted_rows_to_target_tables(
                     hlc_service
                         .advance_past_remote(&delete_hlc)
                         .map_err(DatabaseError::from)?;
-                    delivery = Some(
+                    *delivery = Some(
                         hlc_service
                             .new_timestamp_and_persist(tx)
                             .map_err(DatabaseError::from)?
