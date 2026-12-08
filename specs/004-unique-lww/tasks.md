@@ -88,8 +88,8 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 ## Phase 5: Polish and cross-cutting
 
 - [ ] T015 Run the sync model with the slug column: `PROPTEST_CASES=1000 cargo test --release --test sync_model` (target dir outside `/tmp`); all four properties pass (SC-001). Keep any new regression seed in `tests/proptest-regressions/main.txt`.
-- [ ] T016 [P] FR-008 in `README.md`: a short section on `UNIQUE` collisions: the newer claim keeps the value, the store holding it clears the older claim to `NULL` as its own write, `NOT NULL`/partial/expression indexes stay held, an apply can leave a clear to push (`unique_cleared`).
-- [ ] T017 [P] FR-008 in the docs of `ApplyPolicy::on_constraint` in `src/crdt/apply/policy.rs` and the module doc of `src/crdt/apply/signature_policy.rs`: which `UNIQUE` refusals still reach the hook after LWW resolution.
+- [X] T016 [P] FR-008 in `README.md`: a short section on `UNIQUE` collisions: the newer claim keeps the value, the store holding it clears the older claim to `NULL` as its own write, `NOT NULL`/partial/expression indexes stay held, an apply can leave a clear to push (`unique_cleared`).
+- [X] T017 [P] FR-008 in the docs of `ApplyPolicy::on_constraint` in `src/crdt/apply/policy.rs` and the module doc of `src/crdt/apply/signature_policy.rs`: which `UNIQUE` refusals still reach the hook after LWW resolution.
 - [ ] T018 Run the quickstart checks: `cargo fmt --all --check`, clippy `--lib --tests` with `-D warnings` on both feature sets, `cargo test` on both, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `python3 .code-checks/check.py` and `--commits origin/main..HEAD`; remove `.code-checks/__pycache__` afterwards; `wc -l` of `unique.rs`, `phase.rs`, `report.rs` below 500.
 
 ---
