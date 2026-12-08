@@ -171,9 +171,10 @@ whose reason names the `UNIQUE` constraint.
   as received, and stamp the cleared columns as its own local write, newer
   than both claims.
 - **FR-003**: The clear MUST be offered by the next scan like any local
-  write, carry a signature produced the way a local write's signature is
-  produced (through the apply policy today, at write time once spec 003
-  lands), and mark its table dirty.
+  write and mark its table dirty. Its cells are stamped the way the crate
+  stamps a column it keeps against a delete: their old signatures are
+  removed and they ship unsigned today; once spec 003 lands they are signed
+  at write time like every local write.
 - **FR-004**: If the incoming claim is the newer one, the store MUST NOT
   write a clear; the group MUST be handed to the apply policy as in spec
   002.

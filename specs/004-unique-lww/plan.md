@@ -12,11 +12,12 @@ non-partial `UNIQUE` index of the table the store compares the incoming
 claim with the claim of the local row that holds the value. If the local
 claim is newer and the index has a nullable column, the incoming row is
 written with those columns `NULL`, and once the write lands the cleared
-columns are stamped with a fresh local HLC and signature through the
-existing restamp path, so the next scan ships the clear. In every other
+columns are stamped with a fresh local HLC through the existing restamp
+path, which drops their old signatures, so the next scan ships the clear. In every other
 case the group goes to the policy unchanged, which holds it as in spec 002.
 The apply outcome counts the cleared cells. The prototype on this branch
-(commit 191bb04) already does this except the counter and the docs.
+(commit 75f347c after the rebase onto eb2ee7e) does this except the
+counter and the docs, and still calls the old `restamp_row` signature.
 Decisions in [research.md](research.md), terms in
 [data-model.md](data-model.md), API and behaviour in
 [contracts/api.md](contracts/api.md).
@@ -29,7 +30,8 @@ Decisions in [research.md](research.md), terms in
 serde_json. No new dependency.
 
 **Storage**: the store's own SQLite file. No migration: the clear is an
-ordinary write to consumer columns plus their HLC map and signatures.
+ordinary write to consumer columns plus their HLC map; the cleared
+columns' signatures are removed.
 
 **Testing**: `cargo test` on both feature sets (default, `raw-connection`);
 unit tests in `src/database/tests/unique_conflict.rs`; the proptest sync
@@ -79,8 +81,9 @@ Re-check after Phase 1: no change; the design adds no violation.
 **Reused as it is**
 
 - `restamp_row` / `RestampSpec`, `src/crdt/apply/resurrect.rs`: stamps the
-  cleared columns with a fresh HLC, renews their signatures through
-  `policy.restamp_signature` and marks the table dirty.
+  cleared columns with a fresh HLC, removes their signatures and marks the
+  table dirty (its signature as of eb2ee7e: no policy, no
+  `row_pks_json`).
 - `shipped_hlc`, `src/crdt/scanner/emit.rs`: the HLC a holder's column
   carries, the row HLC only for an empty map, so the comparison matches
   what the scanner ships.

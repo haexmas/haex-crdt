@@ -33,8 +33,8 @@ migration):
    index (see [data-model.md](../data-model.md)). If its own row holds the
    newer claim and the index has a nullable column, the write is made with
    those columns `NULL` and the rest of the group lands. The cleared cells
-   are stamped with a fresh local HLC, signed through the policy's
-   `restamp_signature`, and their table is marked dirty.
+   are stamped with a fresh local HLC, their signatures are removed (they
+   ship unsigned until spec 003), and their table is marked dirty.
 3. Otherwise the refusal reaches `on_constraint` with
    `ConstraintKind::Unique` as before; `SignatureApplyPolicy` holds the
    group.
