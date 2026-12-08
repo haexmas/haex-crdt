@@ -64,3 +64,23 @@ fn the_same_columns_resent_by_two_stores_apply_once() {
     assert_eq!(second.report.applied, 0);
     assert_eq!(second.report.skipped_stale, 2);
 }
+
+#[test]
+fn a_second_delete_against_a_newer_edit_resends_the_row_again() {
+    let stores = seeded(super::resend_support::NULLABLE, 2);
+    let (a, b) = (&stores[0], &stores[1]);
+    let mut relay = super::resend_support::Relay::new(&[a, b]);
+    write(a, "DELETE FROM items WHERE id = 'a'");
+    write(b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+    relay.settle();
+    let whole: Vec<Row> = vec![("a".into(), Some("edited".into()), Some("b".into()))];
+    assert_eq!(rows(a), whole);
+
+    write(a, "DELETE FROM items WHERE id = 'a'");
+    write(b, "UPDATE items SET title = 'again' WHERE id = 'a'");
+    relay.settle();
+
+    let whole: Vec<Row> = vec![("a".into(), Some("again".into()), Some("b".into()))];
+    assert_eq!(rows(b), whole);
+    assert_eq!(rows(a), whole);
+}

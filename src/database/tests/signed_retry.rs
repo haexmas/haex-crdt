@@ -107,3 +107,58 @@ fn a_revoked_signer_is_refused_in_a_new_batch() {
     assert!(db.held_groups().unwrap().is_empty());
     assert_eq!(rows(&db), 0);
 }
+
+fn title(db: &Database) -> Option<String> {
+    db.read(|conn| {
+        Ok(conn
+            .query_row("SELECT title FROM items WHERE id = 'a'", [], |r| r.get(0))
+            .map_err(crate::db::error::DatabaseError::from)?)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_copy_that_does_not_verify_leaves_the_held_group_in_place() {
+    let signer = TestSigner::new("vault");
+    let (_fx, db, change) = setup(&signer, "newcomer");
+    db.apply_remote_changes(vec![change.clone()]).unwrap();
+
+    // The same delivery HLC, another value, no valid signature.
+    let forged = ColumnChange {
+        value: json!("forged"),
+        ..change
+    };
+    let outcome = db.apply_remote_changes(vec![forged]).unwrap();
+
+    assert_eq!(
+        outcome.groups.refused[0].reason,
+        RefusalReason::Signature { change: Some(0) }
+    );
+    assert_eq!(db.held_groups().unwrap().len(), 1);
+    signer.learn("newcomer");
+    assert_eq!(db.retry_held().unwrap().released.len(), 1);
+    assert_eq!(title(&db).as_deref(), Some("a"));
+}
+
+#[test]
+fn a_copy_from_an_unknown_signer_does_not_replace_the_held_group() {
+    let signer = TestSigner::new("vault");
+    let (_fx, db, change) = setup(&signer, "newcomer");
+    db.apply_remote_changes(vec![change.clone()]).unwrap();
+
+    // The same delivery HLC, another value, signed by a stranger.
+    let unsigned = ColumnChange {
+        value: json!("forged"),
+        sig: None,
+        ..change
+    };
+    let outcome = db
+        .apply_remote_changes(vec![signed_by("stranger", unsigned)])
+        .unwrap();
+
+    assert_eq!(outcome.groups.held.len(), 1);
+    assert_eq!(db.held_groups().unwrap().len(), 1);
+    signer.learn("newcomer");
+    assert_eq!(db.retry_held().unwrap().released.len(), 1);
+    assert_eq!(title(&db).as_deref(), Some("a"));
+}

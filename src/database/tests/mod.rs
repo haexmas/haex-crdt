@@ -57,6 +57,7 @@ mod delete_conflict;
 mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;
+mod guarded_signing;
 mod held_constraint;
 mod held_import;
 mod held_incomplete;
