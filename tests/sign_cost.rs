@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use haex_crdt::rusqlite::ToSql;
@@ -27,6 +27,11 @@ use uuid::Uuid;
 const ROWS: usize = 10_000;
 const COLUMNS: usize = 10;
 const RUNS: usize = 15;
+
+/// The signing switch is process-wide, and the test harness runs tests in
+/// parallel: each measurement holds this lock, so none times a write the
+/// other has switched off.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 fn config(path: PathBuf, provider: Arc<dyn SignatureProvider>) -> DatabaseConfig {
     let columns: String = (0..COLUMNS).map(|c| format!(", c{c} TEXT")).collect();
@@ -97,6 +102,7 @@ impl SignatureProvider for ConstantBytes {
 #[test]
 #[ignore = "measurement; run in release mode with --ignored --nocapture"]
 fn bulk_write_cost() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let runs: Vec<Duration> = (0..RUNS)
         .map(|_| one_run(Arc::new(TestSigner::new("vault"))))
         .collect();
@@ -112,6 +118,7 @@ fn bulk_write_cost() {
 #[test]
 #[ignore = "measurement; run in release mode with --ignored --nocapture"]
 fn signing_overhead() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let mut signed = Vec::with_capacity(RUNS);
     let mut unsigned = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {
