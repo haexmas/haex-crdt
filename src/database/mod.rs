@@ -80,7 +80,9 @@ use crate::crdt::scanner::{
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::open_and_init_db;
 use crate::db::error::DatabaseError;
-use crate::db::init::{ensure_triggers_for_all_tables, ensure_triggers_initialized};
+use crate::db::init::{
+    ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
+};
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
 use crate::db::migrations::{run_migrations, MigrationReport};
 use crate::error::{Error, Result};
@@ -153,7 +155,8 @@ impl Database {
         )
         .map_err(DatabaseError::from)?;
 
-        run_migrations(&mut conn, config.migration_source.as_ref())?;
+        let migrations = run_migrations(&mut conn, config.migration_source.as_ref())?;
+        let migrations_applied = migrations.crate_applied + migrations.consumer_applied > 0;
 
         // Run the consumer bootstrap hook inside a fresh transaction the
         // crate owns. The hook returns the device UUID for this open and
@@ -173,7 +176,11 @@ impl Database {
         hlc.initialize_in_place(&conn, device_uuid)
             .map_err(DatabaseError::from)?;
 
-        ensure_triggers_initialized(&mut conn, config.trigger_version)?;
+        let triggers_already_current =
+            ensure_triggers_initialized(&mut conn, config.trigger_version)?;
+        if migrations_applied && triggers_already_current {
+            refresh_triggers_for_all_tables(&mut conn)?;
+        }
         ensure_triggers_for_all_tables(&mut conn)?;
 
         stamp::stamp_unstamped_rows(&mut conn, &hlc)?;
@@ -247,7 +254,11 @@ impl Database {
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
             let mut report = run_migrations(conn, self.inner.migration_source.as_ref())?;
-            ensure_triggers_for_all_tables(conn)?;
+            if report.crate_applied + report.consumer_applied > 0 {
+                refresh_triggers_for_all_tables(conn)?;
+            } else {
+                ensure_triggers_for_all_tables(conn)?;
+            }
             stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
             report.retry = self.retry_after_schema_change(conn);
             Ok(report)
