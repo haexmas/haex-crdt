@@ -347,9 +347,14 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
     current_hlc_num.saturating_sub(retention_ns)
 }
 
-/// Rows without a parent, counted per child table, parent table and foreign
-/// key constraint, as `PRAGMA foreign_key_check` reports them.
-pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, i64), usize>;
+/// Rows without a parent, counted per child table, parent table and the
+/// child columns of the foreign key, as `PRAGMA foreign_key_check` reports
+/// them.
+///
+/// The columns, not the foreign key id, tell two foreign keys of one table
+/// apart: SQLite numbers the foreign keys by their place in the table's
+/// definition, so a rebuild that adds one renumbers the others.
+pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, String), usize>;
 
 /// Counts the rows without a parent in the whole database. Taken before a
 /// write that changes the schema, it is the baseline of
@@ -357,15 +362,21 @@ pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, i64), usize>;
 pub(crate) fn foreign_key_violations(
     conn: &Connection,
 ) -> Result<ForeignKeyViolations, DatabaseError> {
-    let mut statement = conn.prepare("PRAGMA foreign_key_check")?;
+    let mut statement = conn.prepare(
+        "SELECT c.\"table\", c.parent, \
+                (SELECT group_concat(k.\"from\", ',') FROM \
+                    (SELECT \"from\" FROM pragma_foreign_key_list(c.\"table\") \
+                     WHERE id = c.fkid ORDER BY seq) AS k) \
+         FROM pragma_foreign_key_check AS c",
+    )?;
     let mut rows = statement.query([])?;
     let mut violations = ForeignKeyViolations::new();
     while let Some(row) = rows.next()? {
         *violations
             .entry((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
             ))
             .or_default() += 1;
     }
@@ -374,7 +385,7 @@ pub(crate) fn foreign_key_violations(
 
 /// Fails with [`DatabaseError::ForeignKeyCheckFailed`], naming the child
 /// tables, when the transaction left more rows without a parent in a child
-/// and foreign key constraint than `before` counted. The partner of
+/// table, parent table and foreign key than `before` counted. The partner of
 /// [`with_fk_disabled`] for writes that change the schema: with enforcement
 /// off, this is what still refuses a row the write orphaned.
 ///
@@ -390,7 +401,7 @@ pub(crate) fn foreign_key_check(
     let tables: BTreeSet<String> = foreign_key_violations(tx)?
         .into_iter()
         .filter(|(key, count)| *count > before.get(key).copied().unwrap_or(0))
-        .map(|((table, _parent, _foreign_key_id), _)| table)
+        .map(|((table, _parent, _columns), _)| table)
         .collect();
     if tables.is_empty() {
         return Ok(());
