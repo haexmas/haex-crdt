@@ -7,12 +7,26 @@
 //! it would ship is newer than the delete ([`newest_shipped_hlc`]): the
 //! row-level HLC also moves on an update that changes no value, and such an
 //! update ships nothing that could bring the row back over there.
+//!
+//! Keeping the row is not enough on its own. The deleting peer receives only
+//! the columns written after the delete; the older ones it has deleted, and
+//! no peer offers them again, since a scan with a cursor or an origin filter
+//! passes over them. It would hold the row with those columns empty, or
+//! refuse it for a NOT NULL column. The peer that keeps the row therefore
+//! stamps every column of it anew ([`restamp_row`]), so the whole row ships
+//! as a write of this store, newer than the delete. Once every column is
+//! newer, a replay of the same delete leaves the row alone.
 
+use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::hlc::hlc_max;
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
 use crate::crdt::scanner::partition_columns;
 use crate::crdt::trigger::ColumnInfo;
+use crate::db::error::DatabaseError;
+use crate::error::Result;
+use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 /// The columns a scan emits, by the scanner's own rule.
 pub(super) fn shipped_columns(schema: &[ColumnInfo]) -> Vec<&str> {
@@ -53,4 +67,59 @@ pub(super) fn newest_shipped_hlc<'a>(
         return Some(row_hlc).filter(|h| !h.is_empty());
     }
     hlc_max(shipped.iter().flatten().copied())
+}
+
+/// True if a column of the row ships with an HLC that is not newer than the
+/// delete, so the deleting peer cannot get it back without a new stamp.
+pub(super) fn needs_restamp(shipped: &[Option<&str>], delete_hlc: &str) -> bool {
+    shipped
+        .iter()
+        .any(|hlc| !hlc.is_some_and(|hlc| hlc_is_newer(hlc, delete_hlc)))
+}
+
+/// Stamps every shipped column of the row `where_clause` names, and the row
+/// itself, with a fresh HLC of this store newer than `newest_seen`, and
+/// marks the table dirty so a scan offers the row again.
+///
+/// The column signatures are left as they are, as on any local write.
+pub(super) fn restamp_row(
+    tx: &Transaction<'_>,
+    hlc_service: &HlcService,
+    table_name: &str,
+    columns: &[&str],
+    where_clause: &str,
+    pk_params: &[&dyn ToSql],
+    newest_seen: &str,
+) -> Result<()> {
+    hlc_service
+        .advance_past_remote(newest_seen)
+        .map_err(DatabaseError::from)?;
+    let stamp = hlc_service
+        .new_timestamp_and_persist(tx)
+        .map_err(DatabaseError::from)?
+        .to_string();
+
+    // `?1` is the stamp; the bare `?` of the WHERE clause number on from 2.
+    let paths: String = columns
+        .iter()
+        .map(|column| format!(", '$.{column}', ?1"))
+        .collect();
+    let sql = format!(
+        "UPDATE \"{table_name}\" SET {HLC_TIMESTAMP_COLUMN} = ?1, \
+         {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'){paths}) \
+         WHERE {where_clause}"
+    );
+    let mut params: Vec<&dyn ToSql> = vec![&stamp];
+    params.extend_from_slice(pk_params);
+    tx.execute(&sql, params.as_slice())?;
+
+    tx.execute(
+        &format!(
+            "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
+             VALUES (?1, datetime('now')) \
+             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified"
+        ),
+        [table_name],
+    )?;
+    Ok(())
 }

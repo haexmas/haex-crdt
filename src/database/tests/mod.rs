@@ -10,7 +10,7 @@
 //! - [`clock`] — a remote timestamp survives a restart
 //! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
-//! - [`delete_conflict`] — a delete against an update that changes no value
+//! - [`delete_conflict`] — a delete against a concurrent update of its row
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
