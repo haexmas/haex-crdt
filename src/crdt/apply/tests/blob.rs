@@ -14,7 +14,7 @@ use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_FUNCTION_NAME, HLC_TIMESTAMP_
 use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::{scan_table_for_local_changes, ColumnChange, ScanFilters};
 use crate::crdt::trigger::ensure_crdt_columns_and_triggers;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const KEY: &[u8] = &[0xDE, 0xAD, 0xBE, 0xEF];
 
@@ -45,7 +45,7 @@ fn apply(conn: &mut Connection, hlc: &HlcService, changes: Vec<ColumnChange>) {
         conn,
         changes,
         hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 }
@@ -162,7 +162,7 @@ fn delete_log_for_a_blob_key_shadows_a_late_insert() {
         &mut b,
         late_insert,
         &hlc_b,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -206,7 +206,7 @@ fn text_spelling_the_blob_tag_stays_text() {
 #[test]
 fn malformed_blob_key_tag_is_an_invalid_row_identity() {
     let (mut b, hlc_b) = replica();
-    let change = ColumnChange {
+    let change = super::resign(ColumnChange {
         table_name: "blobs".to_string(),
         row_pks: r#"{"id":{"$blob_hex":"DEADBEEF"}}"#.to_string(),
         column_name: "note".to_string(),
@@ -214,12 +214,13 @@ fn malformed_blob_key_tag_is_an_invalid_row_identity() {
         value: json!("x"),
         device_id: String::new(),
         sig: None,
-    };
+        delivered_at: None,
+    });
     let outcome = apply_remote_changes(
         &mut b,
         vec![change],
         &hlc_b,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 

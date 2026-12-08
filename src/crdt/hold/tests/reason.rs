@@ -31,6 +31,7 @@ fn every_reason_reads_back_as_it_was_stored() {
         HeldReason::AfterHeld,
         HeldReason::Policy("purging".into()),
         HeldReason::Refetch,
+        HeldReason::UnknownSigner,
     ];
     for reason in reasons {
         let (name, detail) = reason.to_columns();

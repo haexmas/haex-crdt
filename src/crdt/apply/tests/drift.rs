@@ -16,7 +16,7 @@ use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::{hlc_is_newer, MAX_REMOTE_HLC_DRIFT};
 use crate::error::Error;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
 /// The margin test values sit either side of [`MAX_REMOTE_HLC_DRIFT`] by.
@@ -46,7 +46,7 @@ fn an_over_drift_change_is_refused_before_anything_is_written() {
             change("items", "r2", "body", &poisoned, json!("theirs")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect_err("a batch carrying an over-drift HLC must be refused");
 
@@ -75,7 +75,7 @@ fn the_drift_refusal_names_the_timestamp_and_the_measured_drift() {
         &mut conn,
         vec![change("items", "r1", "body", &poisoned, json!("theirs"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect_err("refused");
 
@@ -106,7 +106,7 @@ fn a_timestamp_just_inside_the_tolerance_is_accepted_and_advances_the_clock() {
         &mut conn,
         vec![change("items", "r1", "body", &ahead, json!("theirs"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect("a timestamp inside the tolerance must be accepted");
 
@@ -142,7 +142,7 @@ fn a_timestamp_far_in_the_past_is_accepted() {
             json!("stale but valid"),
         )],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect("a past timestamp is never a drift refusal");
 
@@ -164,7 +164,7 @@ fn a_malformed_timestamp_is_not_a_drift_refusal() {
         &mut conn,
         vec![change("items", "r1", "body", "not-a-timestamp", json!("x"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect("a malformed HLC must not be refused as drift");
 
@@ -191,7 +191,7 @@ fn a_malformed_full_timestamp_is_refused_before_anything_is_written() {
             ),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect_err("a malformed full HLC must be refused before the transaction");
 
@@ -238,7 +238,7 @@ fn an_over_drift_change_the_write_loop_would_drop_still_fails_the_batch() {
             ),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect_err("the drift gate runs before the reserved-column guard");
 

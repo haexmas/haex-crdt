@@ -18,7 +18,7 @@ fn store_apply_remote_changes_uses_the_configured_signature_provider() {
     )]));
     let db = Database::open(fx.config).unwrap();
     let hlc = "9999999999999999/abcdef0000000000000000000000";
-    let changes = vec![ColumnChange {
+    let changes = vec![super::signed(ColumnChange {
         table_name: "items".to_string(),
         row_pks: r#"{"id":"r1"}"#.to_string(),
         column_name: "body".to_string(),
@@ -26,7 +26,8 @@ fn store_apply_remote_changes_uses_the_configured_signature_provider() {
         value: json!("hello"),
         device_id: String::new(),
         sig: None,
-    }];
+        delivered_at: None,
+    })];
     let report = db.apply_remote_changes(changes).unwrap();
     assert_eq!(report.report.applied, 1);
 }
@@ -41,7 +42,7 @@ fn store_apply_remote_value_over_limit_is_a_typed_error() {
     let db = Database::open(fx.config).unwrap();
 
     let err = db
-        .apply_remote_changes(vec![ColumnChange {
+        .apply_remote_changes(vec![super::signed(ColumnChange {
             table_name: "items".to_string(),
             row_pks: r#"{"id":"r1"}"#.to_string(),
             column_name: "body".to_string(),
@@ -49,7 +50,8 @@ fn store_apply_remote_value_over_limit_is_a_typed_error() {
             value: json!("x".repeat(200_000)),
             device_id: String::new(),
             sig: None,
-        }])
+            delivered_at: None,
+        })])
         .unwrap_err();
 
     assert!(
@@ -70,7 +72,7 @@ fn store_scan_after_apply_returns_the_applied_change() {
     // is then invoked without the ping-pong origin filter, so it must
     // return the applied row regardless of author.
     let foreign_hlc = "9999999999999999/deadbeefdeadbeefdeadbeefdeadbe";
-    db.apply_remote_changes(vec![ColumnChange {
+    db.apply_remote_changes(vec![super::signed(ColumnChange {
         table_name: "items".to_string(),
         row_pks: r#"{"id":"r1"}"#.to_string(),
         column_name: "body".to_string(),
@@ -78,7 +80,8 @@ fn store_scan_after_apply_returns_the_applied_change() {
         value: json!("v"),
         device_id: String::new(),
         sig: None,
-    }])
+        delivered_at: None,
+    })])
     .unwrap();
 
     let changes = db
@@ -128,14 +131,17 @@ fn store_scan_forwards_the_column_eq_filter() {
     // Two rows in different buckets. Applied with a foreign HLC so the scan
     // sees both without an origin filter.
     let hlc = "9999999999999999/deadbeefdeadbeefdeadbeefdeadbe";
-    let remote = |pk: &str, column: &str, value: &str| ColumnChange {
-        table_name: "items".to_string(),
-        row_pks: format!(r#"{{"id":"{pk}"}}"#),
-        column_name: column.to_string(),
-        hlc_timestamp: hlc.to_string(),
-        value: json!(value),
-        device_id: String::new(),
-        sig: None,
+    let remote = |pk: &str, column: &str, value: &str| {
+        super::signed(ColumnChange {
+            table_name: "items".to_string(),
+            row_pks: format!(r#"{{"id":"{pk}"}}"#),
+            column_name: column.to_string(),
+            hlc_timestamp: hlc.to_string(),
+            value: json!(value),
+            device_id: String::new(),
+            sig: None,
+            delivered_at: None,
+        })
     };
     db.apply_remote_changes(vec![
         remote("r1", "bucket", "b1"),

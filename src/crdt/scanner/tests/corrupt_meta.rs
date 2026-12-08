@@ -1,7 +1,6 @@
 //! A corrupt per-column HLC map fails the scan instead of reading as empty,
-//! which would ship every column under the row HLC. The signature column may
-//! hold a policy-owned encoding, so a value that is not a JSON object only
-//! ships no sig.
+//! which would ship every column under the row HLC. A signature column that
+//! is not a JSON object holds no signature, so the scan refuses it.
 
 use super::*;
 use crate::db::error::DatabaseError;
@@ -38,8 +37,11 @@ fn a_corrupt_column_hlc_map_fails_the_scan() {
 }
 
 #[test]
-fn a_signature_column_that_is_not_a_json_object_ships_no_sig() {
-    let changes = scan_after_setting(COLUMN_SIGS_COLUMN, "policy-owned bytes").unwrap();
-    assert!(!changes.is_empty());
-    assert!(changes.iter().all(|c| c.sig.is_none()), "{changes:?}");
+fn a_signature_column_that_is_not_a_json_object_fails_the_scan() {
+    // It holds no signature the scan could ship, and nothing ships unsigned.
+    let err = scan_after_setting(COLUMN_SIGS_COLUMN, "policy-owned bytes").unwrap_err();
+    assert!(
+        matches!(err, DatabaseError::UnsignedColumn { .. }),
+        "got {err:?}"
+    );
 }

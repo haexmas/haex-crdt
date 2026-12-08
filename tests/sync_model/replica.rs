@@ -1,13 +1,14 @@
 //! One replica of the model: a SQLCipher store on its own file, reopened in
 //! place on a restart, with the operations a sync transport needs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
-    ColumnChange, Database, DatabaseConfig, MigrationName, NoopSignatureProvider, ScanFilters,
-    SqlCipherKey, StaticDeviceId, StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    column_sig_preimage, ColumnChange, Database, DatabaseConfig, MigrationName, ScanFilters,
+    SignatureProvider, SqlCipherKey, StaticDeviceId, StaticMigrationSource, TestSigner, Verdict,
+    DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -35,7 +36,7 @@ impl Replica {
             key: SqlCipherKey::new("sync-model-key"),
             create_if_missing: true,
             bootstrap: Arc::new(StaticDeviceId(device)),
-            signature_provider: Arc::new(NoopSignatureProvider),
+            signature_provider: Arc::new(TestSigner::new("vault")),
             migration_source: Arc::new(StaticMigrationSource(migrations)),
             trigger_version: DEFAULT_TRIGGER_VERSION,
             max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,
@@ -119,6 +120,22 @@ impl Replica {
             outcome.report.refused, 0,
             "a hold limit refused part of {changes:#?}"
         );
+    }
+
+    /// Every change this replica offers whose signature does not verify for
+    /// the vault, or whose HLC is not in `written`: neither may exist
+    /// (spec 003, SC-003, SC-006).
+    pub fn unsigned_or_invented(&self, written: &HashSet<String>) -> Vec<ColumnChange> {
+        let signer = TestSigner::new("vault");
+        self.changes(None, false)
+            .into_iter()
+            .filter(|change| {
+                let verifies = change.sig.as_ref().is_some_and(|sig| {
+                    signer.verify_column(&column_sig_preimage(change), sig) == Verdict::Valid
+                });
+                !verifies || !written.contains(&change.hlc_timestamp)
+            })
+            .collect()
     }
 
     /// The transaction groups the store still holds back.

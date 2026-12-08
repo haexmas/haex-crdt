@@ -10,9 +10,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use haex_crdt::{
-    compare_hlc_strings, ColumnChange, Database, DatabaseConfig, MigrationName,
-    NoopSignatureProvider, ScanFilters, SqlCipherKey, StaticDeviceId, StaticMigrationSource,
-    DEFAULT_TRIGGER_VERSION,
+    compare_hlc_strings, ColumnChange, Database, DatabaseConfig, MigrationName, ScanFilters,
+    SqlCipherKey, StaticDeviceId, StaticMigrationSource, TestSigner, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -38,7 +37,7 @@ fn replica() -> Replica {
         key: SqlCipherKey::new("convergence-test-key"),
         create_if_missing: true,
         bootstrap: Arc::new(StaticDeviceId(device)),
-        signature_provider: Arc::new(NoopSignatureProvider),
+        signature_provider: Arc::new(TestSigner::new("vault")),
         migration_source: Arc::new(StaticMigrationSource(migrations)),
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,
@@ -109,8 +108,8 @@ fn shared_pair(seed: &str) -> (Replica, Replica) {
 }
 
 /// Exchanges both replicas' own changes twice: a replica that keeps a row
-/// against the other's delete stamps it anew, and that write ships in the
-/// second round.
+/// against the other's delete queues it for resend, and that delivery ships
+/// in the second round.
 fn exchange(a: &Replica, b: &Replica) {
     for _ in 0..2 {
         let from_a = a.local_changes();

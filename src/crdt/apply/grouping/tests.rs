@@ -11,6 +11,7 @@ fn change(table: &str, pk: &str, col: &str, hlc: &str) -> ColumnChange {
         value: JsonValue::Null,
         device_id: String::new(),
         sig: None,
+        delivered_at: None,
     }
 }
 

@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{change, create_crdt_table, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, ConstraintKind, SignatureApplyPolicy, SkipReason};
 use crate::crdt::hold::HeldReason;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -26,7 +26,7 @@ fn a_partial_row_that_cannot_be_inserted_holds_its_group() {
             change("items", "other", "title", HLC1, json!("t")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -52,7 +52,7 @@ fn a_value_that_does_not_decode_skips_only_its_column() {
             change("items", "r1", "title", HLC1, json!("t")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -66,7 +66,8 @@ fn a_value_that_does_not_decode_skips_only_its_column() {
 fn an_update_that_violates_a_unique_constraint_is_held() {
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "email TEXT UNIQUE");
-    let mut policy = SignatureApplyPolicy::new(&NoopSignatureProvider);
+    let signer = TestSigner::new("local");
+    let mut policy = SignatureApplyPolicy::new(&signer);
     apply_remote_changes(
         &mut conn,
         vec![

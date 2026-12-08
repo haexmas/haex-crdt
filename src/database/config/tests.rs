@@ -1,7 +1,7 @@
 use super::*;
 use crate::device_id::StaticDeviceId;
 use crate::migration::StaticMigrationSource;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
@@ -13,7 +13,7 @@ fn dummy_config() -> DatabaseConfig {
         key: SqlCipherKey::new("test"),
         create_if_missing: true,
         bootstrap: Arc::new(StaticDeviceId(Uuid::new_v4())),
-        signature_provider: Arc::new(NoopSignatureProvider),
+        signature_provider: Arc::new(TestSigner::new("vault")),
         migration_source: Arc::new(StaticMigrationSource(BTreeMap::new())),
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: crate::MAX_CRDT_TRANSACTION_BYTES,

@@ -10,6 +10,7 @@ fn change(table: &str, pks: &str, col: &str, hlc: &str, value: JsonValue) -> Col
         value,
         device_id: String::new(),
         sig: None,
+        delivered_at: None,
     }
 }
 

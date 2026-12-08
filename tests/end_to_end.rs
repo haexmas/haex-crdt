@@ -38,8 +38,8 @@ use haex_crdt::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use haex_crdt::rusqlite::params;
 use haex_crdt::{
     hlc_is_from_node, Database, DatabaseBootstrap, DatabaseConfig, InstallCrdtOptions,
-    MigrationName, NoopSignatureProvider, ScanFilters, SqlCipherKey, StaticDeviceId,
-    StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    MigrationName, ScanFilters, SqlCipherKey, StaticDeviceId, StaticMigrationSource, TestSigner,
+    DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -78,7 +78,7 @@ fn config(
         key: SqlCipherKey::new("acceptance-test-key"),
         create_if_missing: true,
         bootstrap,
-        signature_provider: Arc::new(NoopSignatureProvider),
+        signature_provider: Arc::new(TestSigner::new("vault")),
         migration_source: source,
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,

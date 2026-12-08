@@ -16,8 +16,11 @@ use std::collections::HashSet;
 use uuid::Uuid;
 
 mod corrupt_meta;
+mod delivery;
 mod filters;
 mod pagination;
+mod row_key;
+mod unsigned;
 mod wide_time;
 
 // -----------------------------------------------------------------------
@@ -52,6 +55,8 @@ fn setup_bookkeeping(conn: &Connection) {
          );"
     ))
     .expect("bookkeeping");
+    conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
 }
 
 fn register_udfs(conn: &Connection, hlc: HlcService) {
@@ -64,6 +69,12 @@ fn register_udfs(conn: &Connection, hlc: HlcService) {
     )
     .expect("gen_uuid");
     register_current_hlc_udf(conn, hlc, ctx.clone()).expect("current_hlc");
+    crate::register_sign_column_udf(
+        conn,
+        std::sync::Arc::new(crate::TestSigner::new("local")),
+        ctx.clone(),
+    )
+    .expect("haex_sign_column");
     install_tx_hlc_hooks(conn, ctx).expect("hooks");
 }
 
@@ -328,6 +339,32 @@ fn scan_ships_every_column_under_the_row_hlc_when_the_row_has_no_column_hlcs() {
         )
         .unwrap();
 
+    // Signed under the row HLC, as the upgrade pass signs such a row.
+    let (name, late) = (serde_json::json!("a"), serde_json::json!("2026-01-01"));
+    let sigs = crate::crdt::sign::json::sign_columns_json(
+        &crate::TestSigner::new("local"),
+        "items",
+        r#"{"id":"i1"}"#,
+        &[
+            crate::crdt::sign::json::ColumnToSign {
+                column: "name",
+                hlc: &row_hlc,
+                value: &name,
+            },
+            crate::crdt::sign::json::ColumnToSign {
+                column: "late",
+                hlc: &row_hlc,
+                value: &late,
+            },
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        &format!("UPDATE items SET {COLUMN_SIGS_COLUMN} = ?1"),
+        [serde_json::Value::Object(sigs).to_string()],
+    )
+    .unwrap();
+
     let changes = scanned_columns(&conn, &dev);
 
     let mut cols: Vec<&str> = changes.iter().map(|c| c.column_name.as_str()).collect();
@@ -404,26 +441,6 @@ fn scan_with_cursor_only_emits_columns_newer_than_it() {
 // -----------------------------------------------------------------------
 // Sig pass-through
 // -----------------------------------------------------------------------
-
-#[test]
-fn sig_is_none_when_column_sigs_are_absent() {
-    let (conn, hlc, dev) = make_fixture();
-    create_crdt_table(&conn, "items", "name TEXT");
-    insert_row_via_transformer(
-        &conn,
-        &hlc,
-        "INSERT INTO items (id, name) VALUES ('i1', 'a')",
-    );
-    let changes = scan_table_for_local_changes(
-        &conn,
-        "items",
-        None,
-        &dev.to_string(),
-        ScanFilters::default(),
-    )
-    .unwrap();
-    assert!(changes.iter().all(|c| c.sig.is_none()));
-}
 
 #[test]
 fn sig_passes_through_as_raw_json_when_present() {

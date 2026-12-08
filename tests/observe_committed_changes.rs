@@ -8,8 +8,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use haex_crdt::{
-    Database, DatabaseConfig, MigrationName, NoopSignatureProvider, SqlCipherKey, StaticDeviceId,
-    StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    Database, DatabaseConfig, MigrationName, SqlCipherKey, StaticDeviceId, StaticMigrationSource,
+    TestSigner, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -37,7 +37,7 @@ fn open_observed() -> (TempDir, Database, Seen) {
         key: SqlCipherKey::new("observe-test-key"),
         create_if_missing: true,
         bootstrap: Arc::new(StaticDeviceId(Uuid::new_v4())),
-        signature_provider: Arc::new(NoopSignatureProvider),
+        signature_provider: Arc::new(TestSigner::new("vault")),
         migration_source: Arc::new(StaticMigrationSource(migrations)),
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,
