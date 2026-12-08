@@ -16,3 +16,5 @@ graphify-out/
 
 # Repository-local git worktrees
 .worktrees/
+__pycache__/
+*.pyc
