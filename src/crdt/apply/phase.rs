@@ -19,6 +19,7 @@ use rusqlite::Transaction;
 use serde_json::Value as JsonValue;
 use uhlc::Timestamp;
 
+use crate::crdt::apply::attempt::RowHold;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::engine::plan_row_group;
 use crate::crdt::apply::policy::ApplyPolicy;
@@ -68,6 +69,7 @@ pub(super) fn run_phase<'g>(
     shadow: &DeleteShadowMap,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
+    holds: &mut Vec<RowHold>,
 ) -> Result<()> {
     let mut refused: Vec<Refused<'g>> = Vec::new();
     for ((table_name, row_pks_json), group) in groups {
@@ -76,14 +78,17 @@ pub(super) fn run_phase<'g>(
         else {
             continue;
         };
-        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc)?);
+        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?);
+        if !holds.is_empty() {
+            return Ok(());
+        }
     }
 
     while !refused.is_empty() {
         let before = refused.len();
         let mut still = Vec::with_capacity(before);
         for Refused { plan, .. } in refused {
-            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc)?);
+            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?);
         }
         refused = still;
         if refused.len() == before {
@@ -92,7 +97,7 @@ pub(super) fn run_phase<'g>(
     }
 
     for Refused { plan, error, kind } in refused {
-        report_refused(tx, policy, &plan, error, kind, outcome)?;
+        report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
     }
     Ok(())
 }
@@ -106,6 +111,7 @@ fn attempt<'g>(
     plan: PlannedWrite<'g>,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
+    holds: &mut Vec<RowHold>,
 ) -> Result<Option<Refused<'g>>> {
     let written = if plan.exists {
         write_update(
@@ -153,12 +159,12 @@ fn attempt<'g>(
     if matches!(kind, ConstraintKind::Unique | ConstraintKind::PrimaryKey) {
         return Ok(Some(Refused { plan, error, kind }));
     }
-    report_refused(tx, policy, &plan, error, kind, outcome)?;
+    report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
     Ok(None)
 }
 
-/// Hands a refused write to `on_constraint` and records the skip, or aborts
-/// the batch as the policy decides.
+/// Hands a refused write to `on_constraint` and records the skip, asks the
+/// caller to hold the row, or aborts the batch, as the policy decides.
 fn report_refused(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
@@ -166,6 +172,7 @@ fn report_refused(
     error: rusqlite::Error,
     kind: ConstraintKind,
     outcome: &mut ApplyOutcome,
+    holds: &mut Vec<RowHold>,
 ) -> Result<()> {
     let violation = ConstraintViolation {
         write: if plan.exists {
@@ -177,9 +184,16 @@ fn report_refused(
     };
     let columns = written_columns(&plan.staged);
     match policy.on_constraint(tx, row_write(plan, &columns), violation, &error)? {
-        // Until the restart of spec 002 lands, a hold drops the row as a
-        // skip does.
-        ConstraintDecision::SkipRow | ConstraintDecision::Hold => {
+        ConstraintDecision::Hold => {
+            holds.push(RowHold {
+                table_name: plan.table_name.to_string(),
+                row_pks: plan.row_pks_json.to_string(),
+                kind,
+                write: violation.write,
+            });
+            Ok(())
+        }
+        ConstraintDecision::SkipRow => {
             outcome.report.skipped_constraint += plan.staged.len();
             for s in &plan.staged {
                 outcome.skipped.push(SkippedChange {

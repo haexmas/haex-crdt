@@ -50,6 +50,7 @@
 
 pub mod config;
 pub mod guard;
+mod held;
 mod install;
 mod read;
 pub mod schema;
@@ -60,6 +61,7 @@ pub use config::{
     DatabaseConfig, InstallCrdtOptions, SqlCipherKey, DEFAULT_TRIGGER_VERSION, MAX_VALUE_BYTES,
 };
 pub use guard::{GuardedWriteOptions, QueryRows, SqlAuthorizer, SqlGuard, SqlProgress};
+pub use held::RetryResult;
 pub use read::ReadOnlyConnection;
 pub use write::{serialized_parameter_bytes, CrdtTransaction};
 
@@ -103,6 +105,8 @@ struct DatabaseInner {
     max_value_bytes: usize,
     hold_limits: HoldLimits,
     hold_policy: Arc<dyn HoldPolicy>,
+    /// Result of the last automatic retry of held changes.
+    last_retry: Mutex<Option<held::RetryResult>>,
     /// Advisory file lock guarding the DB from cross-process concurrent
     /// mounts. Held for the lifetime of every clone of this `Database`;
     /// dropping the last clone releases the OS-level lock via `Drop`.
@@ -113,6 +117,7 @@ struct DatabaseInner {
 
 // Trait re-import to keep the `Arc<dyn ...>` field readable above without a
 // full path.
+use crate::crdt::hold::retry as hold_retry;
 use crate::crdt::hold::{HoldLimits, HoldOptions, HoldPolicy};
 use crate::migration::MigrationSource;
 
@@ -173,6 +178,16 @@ impl Database {
 
         stamp::stamp_unstamped_rows(&mut conn, &hlc)?;
 
+        // Migrations may have created what held changes wait for.
+        let last_retry = {
+            let mut policy = SignatureApplyPolicy::new(config.signature_provider.as_ref());
+            let options = HoldOptions {
+                limits: config.hold_limits,
+                policy: config.hold_policy.as_ref(),
+            };
+            hold_retry::after_schema_change(&mut conn, &hlc, &mut policy, options)
+        };
+
         Ok(Database {
             inner: Arc::new(DatabaseInner {
                 conn: Mutex::new(conn),
@@ -185,6 +200,7 @@ impl Database {
                 max_value_bytes: config.max_value_bytes,
                 hold_limits: config.hold_limits,
                 hold_policy: config.hold_policy,
+                last_retry: Mutex::new(last_retry),
                 lock,
             }),
         })
@@ -230,9 +246,10 @@ impl Database {
     /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
-            let report = run_migrations(conn, self.inner.migration_source.as_ref())?;
+            let mut report = run_migrations(conn, self.inner.migration_source.as_ref())?;
             ensure_triggers_for_all_tables(conn)?;
             stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
+            report.retry = self.retry_after_schema_change(conn);
             Ok(report)
         })
     }
@@ -290,11 +307,13 @@ impl Database {
         let provider = Arc::clone(&self.inner.signature_provider);
         self.with_locked_conn(|conn| {
             let mut policy = SignatureApplyPolicy::new(provider.as_ref());
-            let options = HoldOptions {
-                limits: self.inner.hold_limits,
-                policy: self.inner.hold_policy.as_ref(),
-            };
-            apply_remote_changes_with(conn, changes, &self.inner.hlc, &mut policy, options)
+            apply_remote_changes_with(
+                conn,
+                changes,
+                &self.inner.hlc,
+                &mut policy,
+                self.hold_options(),
+            )
         })
     }
 

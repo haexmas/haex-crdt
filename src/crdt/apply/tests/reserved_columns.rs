@@ -333,13 +333,12 @@ fn remote_no_sync_column_is_skipped_while_the_rest_of_the_batch_applies() {
 }
 
 #[test]
-fn unknown_column_still_counts_as_unknown() {
+fn an_absent_no_sync_column_is_skipped_not_held() {
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "body TEXT");
 
-    // Ordering guard: the reserved/`_no_sync` checks run after the
-    // unknown-column check, so schema drift keeps reporting as drift even
-    // when the absent column happens to carry a reserved-looking name.
+    // A `_no_sync` column is never written from a peer, so its absence is
+    // no reason to wait for a migration.
     let report = apply_remote_changes(
         &mut conn,
         vec![change("items", "r1", "gone_no_sync", HLC2, json!("x"))],
@@ -348,8 +347,8 @@ fn unknown_column_still_counts_as_unknown() {
     )
     .unwrap();
 
-    assert_eq!(report.report.skipped_unknown_column, 1);
-    assert_eq!(report.report.skipped_no_sync_column, 0);
+    assert_eq!(report.report.skipped_no_sync_column, 1);
+    assert_eq!(report.report.held, 0);
 }
 
 #[test]

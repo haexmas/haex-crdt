@@ -54,6 +54,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::table_names::{
     TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
+    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS,
 };
 
 /// Decides every access SQLite reports while it prepares the caller's
@@ -141,7 +142,9 @@ impl Database {
 
     /// [`Database::write_guarded`] in schema mode and/or local mode, see
     /// [`GuardedWriteOptions`]. In schema mode the foreign key setting is
-    /// switched and restored while the connection lock is held.
+    /// switched and restored while the connection lock is held, and a
+    /// successful write is followed by a retry of the held remote changes,
+    /// whose result [`Database::last_retry`] returns.
     pub fn write_guarded_with<R>(
         &self,
         guard: &SqlGuard,
@@ -150,7 +153,11 @@ impl Database {
     ) -> Result<R> {
         self.with_locked_conn(|conn| {
             if options.schema_mode {
-                with_fk_disabled(conn, |conn| self.run_write(conn, Some(guard), options, f))
+                let result =
+                    with_fk_disabled(conn, |conn| self.run_write(conn, Some(guard), options, f))?;
+                // The schema may now have what held changes wait for.
+                self.retry_after_schema_change(conn);
+                Ok(result)
             } else {
                 self.run_write(conn, Some(guard), options, f)
             }
@@ -210,6 +217,9 @@ fn is_crate_table(name: &str) -> bool {
         TABLE_CRDT_DIRTY_TABLES,
         TABLE_CRDT_MIGRATIONS,
         TABLE_APP_MIGRATIONS,
+        TABLE_HELD_GROUPS,
+        TABLE_HELD_ROWS,
+        TABLE_ORIGIN_PROGRESS,
     ]
     .iter()
     .any(|table| name.eq_ignore_ascii_case(table))

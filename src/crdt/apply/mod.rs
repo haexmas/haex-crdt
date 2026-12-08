@@ -18,6 +18,7 @@
 //! Sub-modules are internal-only helpers except where re-exported below; the
 //! public surface stays flat.
 
+mod attempt;
 mod delete_propagation;
 mod engine;
 mod grouping;
@@ -49,6 +50,8 @@ pub use signature_policy::SignatureApplyPolicy;
 
 pub(crate) use delete_propagation::canonical_row_key;
 pub use delete_propagation::{delete_shadows_insert, should_propagate_delete};
+pub(crate) use engine::run_batch;
+pub(crate) use grouping::group_by_hlc_key;
 
 #[cfg(test)]
 mod tests;

@@ -168,10 +168,9 @@ pub(super) fn skip_whole_group(
     reason: SkipReason,
 ) {
     let counter = match reason {
-        SkipReason::MissingTable => &mut outcome.report.skipped_unknown_table,
         SkipReason::MissingCrdtMetadata => &mut outcome.report.skipped_missing_crdt_metadata,
         SkipReason::InvalidRowIdentity => &mut outcome.report.skipped_invalid_row_identity,
-        _ => unreachable!("only the three structural reasons skip a whole row group"),
+        _ => unreachable!("only the two structural reasons skip a whole row group"),
     };
     *counter += group.len();
     for (input_index, _) in group {
@@ -188,12 +187,8 @@ pub(super) fn skip_whole_group(
 /// in `_no_sync`) are not swallowed by the suffix check.
 pub(super) fn classify_eligibility(
     column_name: &str,
-    existing_columns: &HashSet<&str>,
     expected_pks: &HashSet<&str>,
 ) -> std::result::Result<(), SkipReason> {
-    if !existing_columns.contains(column_name) {
-        return Err(SkipReason::UnknownColumn);
-    }
     if column_name == HLC_TIMESTAMP_COLUMN
         || column_name == COLUMN_HLCS_COLUMN
         || column_name == COLUMN_SIGS_COLUMN

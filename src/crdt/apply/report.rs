@@ -2,8 +2,7 @@
 //! call — no cumulative state.
 //!
 //! The engine's write loop is skip-heavy by design: LWW losers, deletes that
-//! shadow inserts, unknown tables or columns from schema-version skew — each
-//! has its own counter so consumers can log the shape of a sync round and
+//! shadow inserts, reserved or `_no_sync` columns — each has its own counter so consumers can log the shape of a sync round and
 //! tell "5 rows moved" apart from "5 rows dropped for schema drift".
 //!
 //! [`ApplyOutcome`] wraps [`ApplyReport`] with per-change detail: every
@@ -27,23 +26,15 @@ pub struct ApplyReport {
     /// Inserts shadowed by a delete-log entry at the same or newer HLC —
     /// applying would resurrect a deleted row, so we skip.
     pub skipped_shadowed_by_delete: usize,
-    /// Column referred to a table not present in the local schema (typical
-    /// during a rolling upgrade where a newer peer writes into a table this
-    /// consumer hasn't installed yet).
-    pub skipped_unknown_table: usize,
     /// Column referred to a local table that does not carry the CRDT
     /// metadata columns, so it is not synced here.
     pub skipped_missing_crdt_metadata: usize,
     /// Column belonged to a row whose `row_pks` names no single local row;
     /// see [`SkipReason::InvalidRowIdentity`].
     pub skipped_invalid_row_identity: usize,
-    /// Column not present in the local table's schema (rolling upgrade where
-    /// a newer peer's schema has extra columns). Checked before the two
-    /// counters below, so a `_no_sync` or reserved name that is absent
-    /// locally is counted here rather than there.
-    pub skipped_unknown_column: usize,
     /// Column carried a `_no_sync` name, which the local scanner would never
-    /// ship (a misconfigured peer, or one predating the column-level rule).
+    /// ship (a misconfigured peer, or one predating the column-level rule),
+    /// whether or not the column exists locally.
     /// The crate's own metadata columns carry that suffix too but are
     /// counted under [`Self::skipped_reserved_column`], which is checked
     /// first.
@@ -111,8 +102,6 @@ pub struct SkippedChange {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SkipReason {
-    /// The table does not exist locally.
-    MissingTable,
     /// The table exists but does not carry both CRDT metadata columns.
     MissingCrdtMetadata,
     /// The row's PK map failed to parse, did not name exactly the table's
@@ -120,8 +109,6 @@ pub enum SkipReason {
     /// carried a PK value that cannot be bound (a malformed
     /// `{"$blob_hex":…}` tag).
     InvalidRowIdentity,
-    /// The column is not present in the local table's schema.
-    UnknownColumn,
     /// The column is one the crate owns the value of (metadata column or a
     /// PK) and a peer may never set directly.
     ReservedColumn,

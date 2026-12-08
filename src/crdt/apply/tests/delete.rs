@@ -10,6 +10,7 @@ use serde_json::json;
 use super::{change, create_crdt_table, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hold::HeldReason;
 use crate::signature::NoopSignatureProvider;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
@@ -212,8 +213,8 @@ fn null_delete_hlc_is_skipped_without_aborting_apply() {
     )
     .unwrap();
 
-    // The unknown column leaves the pre-existing delete-log row untouched,
-    // while collect_inbound_delete_log_ids still exercises propagation.
+    // The unknown delete-log column holds the entry until a crate upgrade
+    // brings the column; nothing is deleted meanwhile.
     let report = apply_remote_changes(
         &mut conn,
         vec![delete_log_change(
@@ -226,7 +227,14 @@ fn null_delete_hlc_is_skipped_without_aborting_apply() {
         &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
     )
     .unwrap();
-    assert_eq!(report.report.skipped_unknown_column, 1);
+    assert_eq!(report.report.held, 1);
+    assert_eq!(
+        report.groups.held[0].reason,
+        HeldReason::MissingColumn {
+            table: DELETED_ROWS_TABLE.into(),
+            column: "unknown_column".into()
+        }
+    );
 
     let items: i64 = conn
         .query_row("SELECT COUNT(*) FROM items WHERE id = 'r1'", [], |r| {
