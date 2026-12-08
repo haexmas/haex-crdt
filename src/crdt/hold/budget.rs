@@ -77,6 +77,17 @@ impl Budget {
         Ok(())
     }
 
+    /// Gives back the bytes `held` took, when the call no longer holds it.
+    pub fn release(&mut self, held: &Held) {
+        if held.candidate.stored.is_some() {
+            return;
+        }
+        let bytes = group_bytes(&held.candidate.changes);
+        if let Some(used) = self.used.get_mut(&held.candidate.scope) {
+            *used = used.saturating_sub(bytes);
+        }
+    }
+
     fn used_in(&mut self, conn: &Connection, scope: &Option<String>) -> Result<usize> {
         if let Some(used) = self.used.get(scope) {
             return Ok(*used);

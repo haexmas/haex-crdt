@@ -7,10 +7,20 @@
 //! row can be built by several groups), holds the later groups of their
 //! scopes, and runs again without them. Each round removes at least one
 //! group, so the loop ends; when nothing fails it is one round.
+//!
+//! A group the first pass would hold gets a second pass instead: once the
+//! rest of the call's groups have landed, the held ones run again, by
+//! themselves, in the same attempt. Their row can fail only because of a
+//! write the rest of the call makes later in its phases: an update to a row
+//! the call deletes runs before the deletes fan out, so it can collide with
+//! a `UNIQUE` value a row still holds that the call deletes too, even one
+//! its own group deletes. By themselves, those deletes fan out first. What
+//! the second pass refuses is held, for good in this call.
 
 use std::collections::HashSet;
 
 use rusqlite::Transaction;
+use uuid::Uuid;
 
 use crate::crdt::apply::delete_propagation::{
     canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
@@ -61,12 +71,15 @@ pub(crate) fn write_ready(
     held: &mut Vec<Held>,
     budget: &mut Budget,
 ) -> Result<(ApplyOutcome, Option<String>)> {
+    // The groups the first pass would hold, for one more run once the rest
+    // has landed; see the module docs.
+    let mut second: Vec<Candidate> = Vec::new();
     loop {
         tx.prepare_cached(BEGIN_ATTEMPT)?.execute([])?;
         let mut outcome = ApplyOutcome::default();
         let mut max_accepted_hlc = None;
         let mut holds = Vec::new();
-        let written = run_phases(
+        let mut written = run_phases(
             tx,
             hlc_service,
             policy,
@@ -75,15 +88,45 @@ pub(crate) fn write_ready(
             &mut max_accepted_hlc,
             &mut holds,
         );
+        let second_pass = written.is_ok() && holds.is_empty() && !second.is_empty();
+        if second_pass {
+            written = run_phases(
+                tx,
+                hlc_service,
+                policy,
+                &second,
+                &mut outcome,
+                &mut max_accepted_hlc,
+                &mut holds,
+            );
+        }
         if written.is_ok() && holds.is_empty() {
             tx.prepare_cached(END_ATTEMPT)?.execute([])?;
+            ready.append(&mut second);
             return Ok((outcome, max_accepted_hlc));
         }
         tx.execute_batch(UNDO_ATTEMPT)?;
         tx.execute_batch(END_ATTEMPT)?;
         written?;
-        hold_rows(tx, &holds, ready, held, budget)?;
+        if second_pass {
+            hold_rows(tx, &holds, &mut second, held, budget)?;
+        } else {
+            let before: HashSet<(Uuid, String)> = held.iter().map(group_key).collect();
+            hold_rows(tx, &holds, ready, held, budget)?;
+            let (new, old): (Vec<Held>, Vec<Held>) = std::mem::take(held)
+                .into_iter()
+                .partition(|h| !before.contains(&group_key(h)));
+            *held = old;
+            for hold in new {
+                budget.release(&hold);
+                second.push(hold.candidate);
+            }
+        }
     }
+}
+
+fn group_key(held: &Held) -> (Uuid, String) {
+    (held.candidate.origin, held.candidate.hlc.clone())
 }
 
 /// Moves every ready group that writes a held row into `held`, or refuses
