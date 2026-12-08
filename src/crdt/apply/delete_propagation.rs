@@ -234,8 +234,8 @@ pub fn propagate_deleted_rows_to_target_tables(
             let resend_columns = columns_to_resend(&columns, &shipped, &delete_hlc);
             if !resend_columns.is_empty() {
                 // One delivery HLC for the rows this apply keeps, newer than
-                // each delete they were kept against, so a replay of that
-                // delete finds its entries newer (see `queue_after_delete`).
+                // each delete they were kept against, so a replay does not
+                // queue them again (see `queue_kept_against`).
                 let stale = delivery
                     .as_deref()
                     .is_none_or(|hlc| !hlc_is_newer(hlc, &delete_hlc));

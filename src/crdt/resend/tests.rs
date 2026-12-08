@@ -149,6 +149,7 @@ fn a_replayed_or_older_delete_keeps_the_delivery_hlc() {
         hlc(10, "a")
     );
 }
+
 #[test]
 fn a_newer_delete_moves_the_column_to_the_new_delivery_hlc() {
     let conn = queue_db();
