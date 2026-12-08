@@ -15,7 +15,8 @@
 //!             1. delete-log groups
 //!             2. groups updating a row this batch deletes
 //!             (then: propagate inbound delete-log entries into the
-//!              target tables, seeing phase 2's row HLCs)
+//!              target tables, seeing phase 2's row HLCs; a row a delete
+//!              loses to is stamped anew so it ships whole, see `resurrect`)
 //!             3. every other group
 //!         per row group:
 //!             core structural checks + eligibility classification
@@ -151,7 +152,12 @@ pub fn apply_remote_changes(
             &mut max_accepted_hlc,
         )?;
 
-        propagate_deleted_rows_to_target_tables(&tx, &inbound_delete_ids, &mut outcome.report)?;
+        propagate_deleted_rows_to_target_tables(
+            &tx,
+            hlc_service,
+            &inbound_delete_ids,
+            &mut outcome.report,
+        )?;
 
         let shadow = load_delete_shadow_map(&tx)?;
         run_phase(

@@ -19,7 +19,7 @@ use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::compare_hlc_strings;
+use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
@@ -28,7 +28,9 @@ use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
-use super::resurrect::{newest_shipped_hlc, shipped_columns, shipped_hlcs};
+use super::resurrect::{
+    needs_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs,
+};
 use super::row::fetch_existing_hlcs;
 
 /// Decide whether to honour a delete-log entry, given the HLC of the entry
@@ -135,6 +137,7 @@ pub fn insert_suppressed_by_deletes(
 /// be retried on the next apply.
 pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
+    hlc_service: &HlcService,
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
@@ -207,7 +210,8 @@ pub fn propagate_deleted_rows_to_target_tables(
             .collect();
 
         // Resurrection check: keep the row if a column it ships was written
-        // after the delete. An absent row needs no DELETE.
+        // after the delete, and make the whole row ship again (see
+        // `resurrect`). An absent row needs no DELETE.
         let Some((row_hlc, column_hlcs)) =
             fetch_existing_hlcs(tx, &target_table, &where_clause, &values)?
         else {
@@ -215,8 +219,22 @@ pub fn propagate_deleted_rows_to_target_tables(
         };
         let columns = shipped_columns(&schema);
         let shipped = shipped_hlcs(&columns, &row_hlc, &column_hlcs);
-        if !should_propagate_delete(&delete_hlc, newest_shipped_hlc(&shipped, &row_hlc)) {
+        let newest = newest_shipped_hlc(&shipped, &row_hlc);
+        if !should_propagate_delete(&delete_hlc, newest) {
             report.skipped_delete_target_newer += 1;
+            if needs_restamp(&shipped, &delete_hlc) {
+                let newest_seen =
+                    hlc_max([delete_hlc.as_str()].into_iter().chain(newest)).unwrap_or(&delete_hlc);
+                restamp_row(
+                    tx,
+                    hlc_service,
+                    &target_table,
+                    &columns,
+                    &where_clause,
+                    &param_refs,
+                    newest_seen,
+                )?;
+            }
             continue;
         }
 

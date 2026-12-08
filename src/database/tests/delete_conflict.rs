@@ -1,6 +1,6 @@
 //! A delete on one store against a concurrent update of the same row on
-//! another. An update that changes no value ships nothing and loses to the
-//! delete everywhere.
+//! another. A newer update keeps the whole row on both stores; an update
+//! that changes no value ships nothing and loses to the delete everywhere.
 
 use super::super::*;
 use super::{source, Fixture};
@@ -10,6 +10,10 @@ const NULLABLE: (&str, &str) = (
     "0001_items",
     "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
 );
+const NOT_NULL: (&str, &str) = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL);",
+);
 
 type Row = (String, Option<String>, Option<String>);
 
@@ -17,8 +21,8 @@ fn open(schema: (&str, &str)) -> Database {
     Database::open(Fixture::with_source(source(&[schema])).config).unwrap()
 }
 
-/// What a relay forwards: this store's own changes.
-fn own_changes(db: &Database) -> Vec<ColumnChange> {
+/// What a relay forwards: this store's own changes since `after`.
+fn own_changes(db: &Database, after: Option<&str>) -> Vec<ColumnChange> {
     db.scan_dirty_tables()
         .unwrap()
         .iter()
@@ -27,7 +31,7 @@ fn own_changes(db: &Database) -> Vec<ColumnChange> {
                 origin_node: Some(db.device_id()),
                 ..ScanFilters::default()
             };
-            db.scan_table_for_local_changes(table, None, filters)
+            db.scan_table_for_local_changes(table, after, filters)
                 .unwrap()
         })
         .collect()
@@ -54,14 +58,50 @@ fn shared(schema: (&str, &str)) -> (Database, Database) {
         &a,
         "INSERT INTO items (id, title, body) VALUES ('a', 't', 'b')",
     );
-    b.apply_remote_changes(own_changes(&a)).unwrap();
+    b.apply_remote_changes(own_changes(&a, None)).unwrap();
     (a, b)
 }
 
 fn exchange(a: &Database, b: &Database) {
-    let (from_a, from_b) = (own_changes(a), own_changes(b));
+    let (from_a, from_b) = (own_changes(a, None), own_changes(b, None));
     a.apply_remote_changes(from_b).unwrap();
     b.apply_remote_changes(from_a).unwrap();
+    // The store that kept the row stamped it anew; that write ships next.
+    let (from_a, from_b) = (own_changes(a, None), own_changes(b, None));
+    a.apply_remote_changes(from_b).unwrap();
+    b.apply_remote_changes(from_a).unwrap();
+}
+
+fn full_row(title: &str) -> Vec<Row> {
+    vec![("a".into(), Some(title.into()), Some("b".into()))]
+}
+
+#[test]
+fn a_newer_edit_keeps_the_whole_row_on_the_deleting_store() {
+    let (a, b) = shared(NULLABLE);
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+
+    exchange(&a, &b);
+
+    assert_eq!(rows(&b), full_row("edited"));
+    assert_eq!(
+        rows(&a),
+        full_row("edited"),
+        "the deleting store lost `body`"
+    );
+}
+
+#[test]
+fn a_newer_edit_keeps_a_row_with_not_null_columns_on_the_deleting_store() {
+    let (a, b) = shared(NOT_NULL);
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+
+    exchange(&a, &b);
+
+    assert_eq!(rows(&b), full_row("edited"));
+    assert_eq!(rows(&a), full_row("edited"));
 }
 
 #[test]
@@ -74,4 +114,22 @@ fn an_update_changing_no_value_loses_to_an_older_delete_on_both_stores() {
 
     assert_eq!(rows(&a), Vec::<Row>::new());
     assert_eq!(rows(&b), Vec::<Row>::new());
+}
+
+#[test]
+fn a_replayed_delete_does_not_stamp_the_kept_row_again() {
+    let (a, b) = shared(NULLABLE);
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+    let delete = own_changes(&a, None);
+    exchange(&a, &b);
+    let settled = own_changes(&b, None);
+    let cursor = crate::hlc_max(settled.iter().map(|c| c.hlc_timestamp.as_str()))
+        .unwrap()
+        .to_string();
+
+    b.apply_remote_changes(delete).unwrap();
+
+    assert_eq!(own_changes(&b, Some(&cursor)), Vec::new());
+    assert_eq!(rows(&b), full_row("edited"));
 }
