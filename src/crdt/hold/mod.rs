@@ -214,9 +214,10 @@ pub enum RefusalReason {
     /// pull sends it again.
     Limit,
     /// A change of the group has no valid signature: a security event.
-    /// `change` is the index of the first such change in this batch, or
-    /// `None` when a previously held group was retried without a batch copy.
-    /// Progress does not advance from an unauthenticated delivery stamp.
+    /// `change` is the index of the first such change in the batch passed
+    /// to the apply call, or `None` when a previously held group was
+    /// retried without a batch copy. Progress does not advance from an
+    /// unauthenticated delivery stamp.
     Signature { change: Option<usize> },
 }
 

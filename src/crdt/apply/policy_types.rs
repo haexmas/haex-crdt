@@ -76,6 +76,11 @@ pub enum SignatureWrite {
     /// storage itself, e.g. in `after_row`. When all winning columns use
     /// `Keep`, an UPDATE leaves the signature column's bytes and SQLite
     /// storage type untouched.
+    ///
+    /// A scan ships a column only with an entry in the crate's signature
+    /// map (spec 003, FR-004): a column written with `Keep` and no entry
+    /// there fails the scan of its table with
+    /// [`crate::db::error::DatabaseError::UnsignedColumn`] until it is signed.
     Keep,
     /// `Some` replaces the column's entry; `None` removes it.
     Replace(Option<JsonValue>),

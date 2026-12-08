@@ -73,8 +73,12 @@ pub enum DatabaseError {
     ConnectionError { reason: String },
 
     /// A scan found a column with an HLC but no signature: written past the
-    /// CRDT triggers, or by a crate version that did not sign. Nothing
-    /// unsigned is shipped (spec 003, FR-004).
+    /// CRDT triggers, by an apply policy that kept its own signature
+    /// storage, or by a crate version that did not sign. Nothing unsigned
+    /// is shipped (spec 003, FR-004), so the scan of the table fails until
+    /// the column is written again through `Database::write`, which stamps
+    /// and signs it: a changed value, or an `INSERT … ON CONFLICT DO
+    /// UPDATE` that assigns it.
     #[error("column '{column}' of row {row_pks} in '{table}' has no signature")]
     UnsignedColumn {
         table: String,
