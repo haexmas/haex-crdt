@@ -228,20 +228,30 @@ pub(super) fn fetch_existing_hlcs(
         Ok((hlcs, row_hlc))
     }) {
         Ok((hlcs_str, row_hlc)) => {
-            // A corrupt map must not read as empty: every remote column would
-            // then win LWW and the write would drop the other columns' HLCs.
-            let hlcs = match hlcs_str.as_deref() {
-                None => serde_json::Map::new(),
-                Some(raw) => serde_json::from_str(raw).map_err(|source| {
-                    DatabaseError::SerializationError {
-                        context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
-                        source,
-                    }
-                })?,
-            };
+            let hlcs = parse_column_hlcs(hlcs_str.as_deref(), table_name)?;
             Ok(Some((row_hlc.unwrap_or_default(), hlcs)))
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(Error::Sqlite(e)),
+    }
+}
+
+/// Parses a row's `haex_column_hlcs_no_sync` map; `None` (a SQL `NULL`)
+/// reads as empty. A corrupt map is an error and must not read as empty:
+/// every remote column would then win LWW and the write would drop the
+/// other columns' HLCs.
+pub(super) fn parse_column_hlcs(
+    raw: Option<&str>,
+    table_name: &str,
+) -> Result<serde_json::Map<String, JsonValue>> {
+    match raw {
+        None => Ok(serde_json::Map::new()),
+        Some(raw) => serde_json::from_str(raw).map_err(|source| {
+            DatabaseError::SerializationError {
+                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                source,
+            }
+            .into()
+        }),
     }
 }

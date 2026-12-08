@@ -24,7 +24,8 @@ pub struct World {
     log: Vec<(usize, ColumnChange)>,
     push_cursor: Vec<Option<String>>,
     pull_cursor: Vec<usize>,
-    /// The HLC of every value a local write made, recorded after each write.
+    /// The HLC of every value a local write made, recorded after each write,
+    /// and of every `UNIQUE` clear a store wrote, recorded after it applied.
     pub written: HashSet<String>,
 }
 
@@ -90,6 +91,7 @@ impl World {
             let sent: HashSet<&str> = page.iter().map(ColumnChange::delivery_hlc).collect();
             pending.retain(|change| !sent.contains(change.delivery_hlc()));
             self.replicas[replica].apply(page);
+            self.written.extend(self.replicas[replica].clears());
         }
     }
 
@@ -99,6 +101,7 @@ impl World {
         }
         let changes = self.replicas[from].changes(None, false);
         self.replicas[to].apply(changes);
+        self.written.extend(self.replicas[to].clears());
     }
 
     /// Delivers everything to everyone over the relay, in rounds until a
@@ -108,6 +111,7 @@ impl World {
     pub fn settle_relay(&mut self) {
         for replica in &self.replicas {
             replica.retry_held();
+            self.written.extend(replica.clears());
         }
         for _ in 0..MAX_SETTLE_ROUNDS {
             let before = self.log.len();
@@ -135,6 +139,7 @@ impl World {
     pub fn settle_peers(&mut self) {
         for replica in &self.replicas {
             replica.retry_held();
+            self.written.extend(replica.clears());
         }
         let mut last = self.snapshot();
         for _ in 0..MAX_SETTLE_ROUNDS {

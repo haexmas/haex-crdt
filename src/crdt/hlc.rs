@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 use thiserror::Error;
-use uhlc::{system_time_clock, HLCBuilder, Timestamp, HLC, ID};
+use uhlc::{system_time_clock, HLCBuilder, Timestamp, HLC, ID, NTP64};
 use uuid::Uuid;
 
 const HLC_TIMESTAMP_TYPE: &str = "hlc_timestamp";
@@ -241,6 +241,48 @@ impl HlcService {
         Self::persist_timestamp(tx, &new_timestamp)?;
 
         Ok(new_timestamp)
+    }
+
+    /// Create a local timestamp just after `remote` and persist it.
+    ///
+    /// The clear of a `UNIQUE` collision is a write of this store that must
+    /// beat the claims it decides between and nothing later. A wall-clock
+    /// `new_timestamp` could put it ahead of a write a peer made after those
+    /// claims and has not sent yet, and that write would then lose LWW
+    /// against the clear. So the stamp starts immediately after `remote`,
+    /// unless this store already persisted a timestamp beyond it; then the
+    /// store's own HLC order is kept. The local HLC still observes `remote`,
+    /// so later local timestamps stay monotonic.
+    pub(crate) fn timestamp_after_and_persist(
+        &self,
+        tx: &Transaction<'_>,
+        remote: &str,
+    ) -> Result<Timestamp, HlcError> {
+        let remote_ts = Timestamp::from_str(remote).map_err(|e| {
+            HlcError::Parse(format!("Failed to parse remote HLC '{remote}': {e:?}"))
+        })?;
+        let persisted = Self::load_last_timestamp(tx)?;
+        let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
+        let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
+        hlc.update_with_timestamp(&remote_ts).map_err(|e| {
+            HlcError::RemoteTimestampOutOfTolerance {
+                hlc: remote.to_string(),
+                reason: format!("{e:?}"),
+            }
+        })?;
+
+        let timestamp = if persisted.as_ref().is_some_and(|last| last > &remote_ts) {
+            hlc.new_timestamp()
+        } else {
+            let next_time = remote_ts
+                .get_time()
+                .as_u64()
+                .checked_add(1)
+                .ok_or_else(|| HlcError::Parse("remote HLC successor overflowed".to_string()))?;
+            Timestamp::new(NTP64(next_time), *hlc.get_id())
+        };
+        Self::persist_timestamp(tx, &timestamp)?;
+        Ok(timestamp)
     }
 
     /// Generate a new timestamp without persisting it (read-side use).

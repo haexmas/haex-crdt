@@ -19,6 +19,7 @@ mod no_wedge;
 mod policy;
 mod reserved_columns;
 mod sig;
+mod unique_signer;
 
 use std::time::Duration;
 

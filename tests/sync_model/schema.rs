@@ -1,7 +1,7 @@
 //! The consumer schema the model syncs, and the state compared across
 //! stores.
 //!
-//! - `notes`: nullable columns.
+//! - `notes`: nullable columns and a `UNIQUE` `slug`.
 //! - `tags`: a NOT NULL `note_id` referencing a note with `ON DELETE
 //!   CASCADE`, so a deleted note takes its tags along locally while a peer
 //!   applies with foreign keys off.
@@ -15,7 +15,8 @@ use haex_crdt::rusqlite::Row;
 pub const MIGRATIONS: [(&str, &str); 3] = [
     (
         "0001_notes",
-        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, n INTEGER);",
+        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, n INTEGER, \
+         slug TEXT UNIQUE);",
     ),
     (
         "0002_tags",
@@ -32,7 +33,7 @@ pub const MIGRATIONS: [(&str, &str); 3] = [
 /// Every synced table with the query that reads all its rows in a fixed
 /// order.
 pub const TABLES: [(&str, &str); 3] = [
-    ("notes", "SELECT id, title, n FROM notes ORDER BY id"),
+    ("notes", "SELECT id, title, n, slug FROM notes ORDER BY id"),
     ("tags", "SELECT id, note_id, label FROM tags ORDER BY id"),
     (
         "attachments",
