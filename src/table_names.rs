@@ -23,3 +23,14 @@ pub const TABLE_CRDT_MIGRATIONS: &str = "haex_crdt_migrations_no_sync";
 /// Reconciled on every open against the consumer's [`crate::MigrationSource`]
 /// and never against the crate's compiled-in list.
 pub const TABLE_APP_MIGRATIONS: &str = "haex_app_migrations_no_sync";
+
+/// Remote transaction groups the store holds because they cannot apply yet,
+/// one row per group (spec 002).
+pub const TABLE_HELD_GROUPS: &str = "haex_crdt_held_groups_no_sync";
+
+/// The rows each held group writes, for finding a group by row (spec 002).
+pub const TABLE_HELD_ROWS: &str = "haex_crdt_held_rows_no_sync";
+
+/// Per-origin sync progress: the newest HLC received from each origin, and
+/// the floor a refused group sets (spec 002).
+pub const TABLE_ORIGIN_PROGRESS: &str = "haex_crdt_origin_progress_no_sync";
