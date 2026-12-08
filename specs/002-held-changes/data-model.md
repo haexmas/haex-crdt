@@ -16,13 +16,17 @@ One row per held transaction group.
 | `reason` | TEXT NOT NULL | one of the reasons below |
 | `detail` | TEXT NULL | table or column for schema reasons, constraint kind, or the policy's own reason text |
 | `refetch` | INTEGER NOT NULL DEFAULT 0 | 1 when marked for a fresh copy (FR-016) |
+| `received` | INTEGER NOT NULL DEFAULT 0 | 1 when a replacement arrived during the current pull |
 | `bytes` | INTEGER NOT NULL | serialized size of `changes` (R7) |
 | `changes` | BLOB NOT NULL | JSON array of `ColumnChange`, in batch order |
 | `held_at` | INTEGER NOT NULL | milliseconds since the Unix epoch when first held; for listing only |
 
 - `UNIQUE (origin, hlc)`: a group is held once (FR-006). A fresh copy of a
   group with `refetch = 1` replaces `changes`, `bytes`, `reason` and
-  `detail` and resets `refetch`.
+  `detail`; if held again, its refetch decision applies to the new copy.
+- `begin_pull` clears `received`; a group stored from an incoming batch sets
+  it. `finish_pull` removes a refetch-marked group passed by the origin only
+  when no replacement arrived; a replacement held for refetch remains stored.
 - Index `(scope, hlc)`: retry order per scope and the `AfterHeld` check.
 
 **Reasons**: `missing_table`, `missing_column`, `incomplete_row`

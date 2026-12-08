@@ -52,6 +52,7 @@ fn hold(
             changes,
         },
         false,
+        false,
     )
     .unwrap()
 }
@@ -112,6 +113,7 @@ fn a_fresh_copy_replaces_the_changes_and_clears_the_mark() {
                 changes,
             },
             refetch,
+            false,
         )
         .unwrap()
     };
@@ -185,6 +187,7 @@ fn groups_load_by_reason_and_in_scope_and_hlc_order() {
             },
             changes: &[change("items", "d", "x", "40/1")],
         },
+        false,
         false,
     )
     .unwrap();

@@ -112,7 +112,7 @@ impl Database {
                     reason: &group.reason,
                     changes: &group.changes,
                 };
-                store::put(conn, &held, group.refetch)?;
+                store::put(conn, &held, group.refetch, false)?;
             }
             Ok(groups.len())
         })

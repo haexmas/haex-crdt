@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use rusqlite::Connection;
 use uuid::Uuid;
 
+use crate::crdt::apply::canonical_row_key;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_origin;
 use crate::crdt::hlc_order;
@@ -43,6 +44,8 @@ pub(crate) struct Candidate {
     pub indices: Vec<usize>,
     /// The stored group, when it was held before this call.
     pub stored: Option<(i64, HeldReason)>,
+    /// Its refetch marker, retained when a retry has no replacement copy.
+    pub stored_refetch: bool,
     /// Whether the group arrived in this call's batch.
     pub in_batch: bool,
 }
@@ -60,6 +63,7 @@ pub(crate) struct Held {
     pub candidate: Candidate,
     pub reason: HeldReason,
     pub refetch: bool,
+    pub received: bool,
 }
 
 /// The scope of a group: the lowest scope name among its tables, so the
@@ -106,10 +110,13 @@ pub(crate) fn gather(
     let mut candidates = Vec::with_capacity(by_hlc.len());
     for (hlc, indices) in by_hlc {
         let origin = hlc_origin(hlc).unwrap_or_else(Uuid::nil);
-        let stored = match any_held {
-            true => store::find(conn, origin, hlc)?.map(|g| (g.id, g.reason)),
-            false => None,
+        let stored_group = if any_held {
+            store::find(conn, origin, hlc)?
+        } else {
+            None
         };
+        let stored_refetch = stored_group.as_ref().is_some_and(|group| group.refetch);
+        let stored = stored_group.map(|group| (group.id, group.reason));
         let changes: Vec<ColumnChange> = indices.iter().map(|&i| batch[i].clone()).collect();
         candidates.push(Candidate {
             origin,
@@ -118,6 +125,7 @@ pub(crate) fn gather(
             changes,
             indices,
             stored,
+            stored_refetch,
             in_batch: true,
         });
     }
@@ -138,6 +146,7 @@ pub(crate) fn gather(
                 changes: group.changes,
                 indices,
                 stored: Some((group.id, group.reason)),
+                stored_refetch: group.refetch,
                 in_batch: false,
             });
         }
@@ -159,13 +168,25 @@ fn held_to_retry(
             }
             let mut groups = store::by_rows(conn, &store::row_keys(batch))?;
             groups.extend(store::by_reasons(conn, &CONSTRAINT_REASONS)?);
-            // A group retried takes its whole scope along: released, it lets
-            // the groups queued behind it through in the same call.
-            let scopes: BTreeSet<String> = groups.iter().filter_map(|g| g.scope.clone()).collect();
-            groups.extend(store::in_scopes(conn, &scopes)?);
-            let mut seen = BTreeSet::new();
-            groups.retain(|g| seen.insert(g.id));
-            Ok(groups)
+            let mut seen: BTreeSet<i64> = groups.iter().map(|g| g.id).collect();
+            loop {
+                let scopes: BTreeSet<String> =
+                    groups.iter().filter_map(|g| g.scope.clone()).collect();
+                let mut rows = store::row_keys(batch);
+                for group in &groups {
+                    rows.extend(store::row_keys(&group.changes));
+                    rows.extend(group.changes.iter().filter_map(|change| {
+                        canonical_row_key(&change.table_name, &change.row_pks)
+                    }));
+                }
+                let mut expanded = store::in_scopes(conn, &scopes)?;
+                expanded.extend(store::by_rows(conn, &rows)?);
+                let before = groups.len();
+                groups.extend(expanded.into_iter().filter(|group| seen.insert(group.id)));
+                if groups.len() == before {
+                    return Ok(groups);
+                }
+            }
         }
     }
 }
@@ -202,15 +223,20 @@ pub(crate) fn classify(
             },
         };
         match verdict {
-            Some((reason, refetch)) => budget.hold(
-                conn,
-                Held {
-                    candidate,
-                    reason,
-                    refetch,
-                },
-                &mut held,
-            )?,
+            Some((reason, refetch)) => {
+                let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
+                let received = candidate.in_batch;
+                budget.hold(
+                    conn,
+                    Held {
+                        candidate,
+                        reason,
+                        refetch: refetch || keep_refetch,
+                        received,
+                    },
+                    &mut held,
+                )?;
+            }
             None => ready.push(candidate),
         }
     }

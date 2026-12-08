@@ -105,8 +105,9 @@ pub enum HeldReason {
 `ApplyReport` gains `held`, `released` and `discarded` counters (changes,
 not groups) and loses `skipped_unknown_table` and `skipped_unknown_column`;
 `SkipReason` loses `MissingTable` and `UnknownColumn` (R11). SC-004:
-`applied + held + every skipped_* + refused == changes passed in`, where
-`refused` counts the changes of refused groups.
+`applied + held + discarded + every skipped_* + refused == incoming changes + retried changes`, where
+`refused` counts the changes of refused groups. `released` is a subset of
+`applied` and is not counted separately.
 
 ## Retrying, listing, discarding
 
@@ -147,7 +148,8 @@ impl Database {
     pub fn begin_pull(&self) -> Result<ProgressVector>;
 
     /// Raise each origin to the peer's served value unless it has a floor;
-    /// remove the refetch marks of groups the origin passed (FR-021).
+    /// remove refetch-marked groups the origin passed without returning a
+    /// replacement copy (FR-021).
     pub fn finish_pull(&self, served: &ProgressVector) -> Result<()>;
 }
 
