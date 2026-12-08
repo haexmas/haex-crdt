@@ -302,6 +302,41 @@ pub(super) fn collect_inbound_delete_targets(
     Ok(targets)
 }
 
+/// The key of the stored row `row_pks` names in `table_name`, as the table
+/// compares keys: two spellings a collation or a type affinity makes equal,
+/// such as `"A"` and `"a"` under `COLLATE NOCASE`, name one row and get one
+/// identity. `None` when no row matches, the key names no row, or the
+/// lookup fails; a caller then keeps the order that needs no identity.
+pub(super) fn stored_row_identity(
+    tx: &Transaction<'_>,
+    table_name: &str,
+    row_pks: &str,
+) -> Option<(String, String)> {
+    if !is_safe_identifier(table_name) {
+        return None;
+    }
+    let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
+    let (where_clause, values) = build_pk_where_from_map(&row_pks)?;
+    let key = row_pks
+        .keys()
+        .map(|column| format!("quote(\"{column}\")"))
+        .collect::<Vec<_>>()
+        .join(" || ',' || ");
+    let sql_params = ValueConverter::convert_params(&values).ok()?;
+    let param_refs: Vec<&dyn rusqlite::ToSql> = sql_params
+        .iter()
+        .map(|v| v as &dyn rusqlite::ToSql)
+        .collect();
+    let stored = tx
+        .query_row(
+            &format!("SELECT {key} FROM \"{table_name}\" WHERE {where_clause}"),
+            param_refs.as_slice(),
+            |row| row.get::<_, String>(0),
+        )
+        .ok()?;
+    Some((table_name.to_string(), stored))
+}
+
 pub(crate) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
     let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
     Some((
