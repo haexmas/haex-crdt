@@ -16,6 +16,8 @@ use crate::crdt::apply::ConstraintKind;
 use crate::crdt::scanner::ColumnChange;
 use crate::error::Result;
 
+pub(crate) mod store;
+
 #[cfg(test)]
 mod tests;
 

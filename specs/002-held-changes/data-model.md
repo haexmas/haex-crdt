@@ -18,7 +18,7 @@ One row per held transaction group.
 | `refetch` | INTEGER NOT NULL DEFAULT 0 | 1 when marked for a fresh copy (FR-016) |
 | `bytes` | INTEGER NOT NULL | serialized size of `changes` (R7) |
 | `changes` | BLOB NOT NULL | JSON array of `ColumnChange`, in batch order |
-| `held_at` | TEXT NOT NULL | local HLC when first held; for listing only |
+| `held_at` | INTEGER NOT NULL | milliseconds since the Unix epoch when first held; for listing only |
 
 - `UNIQUE (origin, hlc)`: a group is held once (FR-006). A fresh copy of a
   group with `refetch = 1` replaces `changes`, `bytes`, `reason` and
