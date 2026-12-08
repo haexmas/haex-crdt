@@ -54,7 +54,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::table_names::{
     TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
-    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS,
+    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS, TABLE_RESEND,
 };
 
 /// Decides every access SQLite reports while it prepares the caller's
@@ -220,6 +220,7 @@ fn is_crate_table(name: &str) -> bool {
         TABLE_HELD_GROUPS,
         TABLE_HELD_ROWS,
         TABLE_ORIGIN_PROGRESS,
+        TABLE_RESEND,
     ]
     .iter()
     .any(|table| name.eq_ignore_ascii_case(table))

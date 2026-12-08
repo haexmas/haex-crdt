@@ -46,6 +46,15 @@
 //!   the batch later aborts — irreversible side effects would then have
 //!   fired for work that never landed.
 //!
+//! # Signatures
+//!
+//! [`ApplyPolicy::verdicts`] answers a [`Verdict`] per change before the
+//! transaction opens. The engine refuses every transaction group with an
+//! invalid change ([`crate::RefusalReason::Signature`]) and holds one with
+//! an unknown signer ([`crate::HeldReason::UnknownSigner`]); `prepare_row`
+//! only ever sees groups whose every change verified. A policy that does
+//! not implement `verdicts` refuses everything.
+//!
 //! # What the policy cannot do
 //!
 //! A policy only ever accepts or skips what the core has already identified
@@ -60,7 +69,7 @@ use rusqlite::Transaction;
 
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintViolation};
 use crate::error::Result;
-use crate::signature::RemoteChanges;
+use crate::signature::{RemoteChanges, Verdict};
 
 use super::policy_types::{ConstraintDecision, RowDecision, RowInput, RowWrite};
 
@@ -76,6 +85,18 @@ pub trait ApplyPolicy {
     /// exists, so a DB-dependent check (anything that needs to read
     /// persisted state) belongs in [`Self::prepare_row`] instead.
     fn preflight(&mut self, changes: &RemoteChanges) -> Result<()>;
+
+    /// One [`Verdict`] per change, in order: for the batch, asked before any
+    /// transaction is opened, and for each held group a retry tries again,
+    /// inside the transaction (the provider may have learned or revoked a
+    /// signer since). A change without a signature must be
+    /// [`Verdict::Invalid`]. A list of another length fails the call.
+    ///
+    /// Default: [`Verdict::Invalid`] for every change, so a policy that does
+    /// not verify refuses everything instead of accepting everything.
+    fn verdicts(&mut self, changes: &RemoteChanges) -> Result<Vec<Verdict>> {
+        Ok(vec![Verdict::Invalid; changes.len()])
+    }
 
     /// Runs once per call, right after the transaction opens and trigger
     /// state is disabled, before the per-row loop starts. The place for

@@ -15,22 +15,32 @@
 //! later one. It only touches rows whose row HLC is NULL, so
 //! a second open finds nothing and issues no HLC.
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, Transaction, TransactionBehavior};
+use serde_json::Value as JsonValue;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::partition_columns;
+use crate::crdt::scanner::row_key::row_key_json;
+use crate::crdt::sign::commit::sign_stored_columns;
+use crate::crdt::sign::pending::PendingColumn;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
+use crate::db::core::convert_value_ref_to_json;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
 use crate::error::Result;
+use crate::signature::SignatureProvider;
 
 use super::install::{build_column_hlcs_json, mark_dirty};
 
 /// Stamp every row of every CRDT table whose row HLC is NULL, in one
-/// IMMEDIATE transaction. Returns the number of rows stamped. The HLC must
-/// already be initialized.
-pub(super) fn stamp_unstamped_rows(conn: &mut Connection, hlc: &HlcService) -> Result<usize> {
+/// IMMEDIATE transaction, and sign every column it stamps. Returns the
+/// number of rows stamped. The HLC must already be initialized.
+pub(super) fn stamp_unstamped_rows(
+    conn: &mut Connection,
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+) -> Result<usize> {
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(DatabaseError::from)?;
@@ -38,6 +48,8 @@ pub(super) fn stamp_unstamped_rows(conn: &mut Connection, hlc: &HlcService) -> R
     // `(table, tracked columns)` for every table holding at least one
     // unstamped row. Collected first so a clean database issues no HLC.
     let mut pending: Vec<(String, Vec<String>)> = Vec::new();
+    // The columns to sign once stamped.
+    let mut to_sign: Vec<PendingColumn> = Vec::new();
     for table_name in discover_crdt_tables(&tx)? {
         // `discover_crdt_tables` identifies CRDT tables by their metadata
         // columns; tables that remain local never have those columns. The
@@ -61,8 +73,16 @@ pub(super) fn stamp_unstamped_rows(conn: &mut Connection, hlc: &HlcService) -> R
             )
             .map_err(DatabaseError::from)?;
         if unstamped {
-            let (_, data_columns) = partition_columns(&schema);
-            let tracked = data_columns.iter().map(|c| c.name.clone()).collect();
+            let (pk_columns, data_columns) = partition_columns(&schema);
+            let tracked: Vec<String> = data_columns.iter().map(|c| c.name.clone()).collect();
+            let pks: Vec<&str> = pk_columns.iter().map(|c| c.name.as_str()).collect();
+            for row_key in unstamped_row_keys(&tx, &table_name, &pks)? {
+                to_sign.extend(tracked.iter().map(|column| PendingColumn {
+                    table: table_name.clone(),
+                    row_key: row_key.clone(),
+                    column: column.clone(),
+                }));
+            }
             pending.push((table_name, tracked));
         }
     }
@@ -102,6 +122,31 @@ pub(super) fn stamp_unstamped_rows(conn: &mut Connection, hlc: &HlcService) -> R
             mark_dirty(&tx, &table_name)?;
         }
     }
+    sign_stored_columns(&tx, provider, to_sign)?;
     tx.commit().map_err(DatabaseError::from)?;
     Ok(stamped)
+}
+
+/// The canonical row keys of the rows of `table` whose row HLC is NULL.
+fn unstamped_row_keys(tx: &Transaction<'_>, table: &str, pks: &[&str]) -> Result<Vec<String>> {
+    let select = format!(
+        "SELECT {} FROM \"{table}\" WHERE {HLC_TIMESTAMP_COLUMN} IS NULL",
+        pks.iter()
+            .map(|pk| format!("\"{pk}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut stmt = tx.prepare(&select).map_err(DatabaseError::from)?;
+    let mut rows = stmt.query([]).map_err(DatabaseError::from)?;
+    let mut keys = Vec::new();
+    while let Some(row) = rows.next().map_err(DatabaseError::from)? {
+        let mut values: Vec<JsonValue> = Vec::with_capacity(pks.len());
+        for i in 0..pks.len() {
+            values.push(convert_value_ref_to_json(
+                row.get_ref(i).map_err(DatabaseError::from)?,
+            )?);
+        }
+        keys.push(row_key_json(pks.iter().copied().zip(values.iter()))?);
+    }
+    Ok(keys)
 }

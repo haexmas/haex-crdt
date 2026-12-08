@@ -66,6 +66,8 @@ fn renamed_copy(group: &[ColumnChange], column: &str) -> Vec<ColumnChange> {
         .map(|mut c| {
             if c.column_name == "note" {
                 c.column_name = column.to_string();
+                // The fresh copy is a new change, signed by its sender.
+                c = super::signed(c);
             }
             c
         })

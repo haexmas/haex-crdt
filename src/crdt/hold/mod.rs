@@ -133,6 +133,9 @@ pub enum HeldReason {
     Policy(String),
     /// The consumer's [`HoldPolicy`] asked for a fresh copy.
     Refetch,
+    /// A change of the group is signed by a signer the provider does not
+    /// know yet. [`crate::Database::retry_held`] verifies it again.
+    UnknownSigner,
 }
 
 impl HeldReason {
@@ -149,6 +152,7 @@ impl HeldReason {
             Self::AfterHeld => ("after_held", None),
             Self::Policy(reason) => ("policy", Some(reason.clone())),
             Self::Refetch => ("refetch", None),
+            Self::UnknownSigner => ("unknown_signer", None),
         }
     }
 
@@ -165,6 +169,7 @@ impl HeldReason {
             "after_held" => Self::AfterHeld,
             "policy" => Self::Policy(detail()?),
             "refetch" => Self::Refetch,
+            "unknown_signer" => Self::UnknownSigner,
             other => Self::Constraint {
                 table: detail()?,
                 kind: constraint_kind(other)?,
@@ -201,12 +206,26 @@ pub struct GroupRef {
     pub reason: HeldReason,
 }
 
-/// A group refused because its scope is full: neither applied nor held.
+/// Why a group was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RefusalReason {
+    /// The group's hold scope is full. Progress stays below it, so a later
+    /// pull sends it again.
+    Limit,
+    /// A change of the group has no valid signature: a security event.
+    /// `change` is the index of the first such change in the batch.
+    /// Progress passes the group.
+    Signature { change: usize },
+}
+
+/// A group neither applied nor held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refused {
     pub origin: Uuid,
     pub hlc: String,
     pub scope: Option<String>,
+    pub reason: RefusalReason,
 }
 
 /// What happened to transaction groups in one apply call or retry.
@@ -219,7 +238,7 @@ pub struct GroupOutcome {
     pub released: Vec<GroupRef>,
     /// Held before and discarded because every row they write was deleted.
     pub discarded: Vec<GroupRef>,
-    /// Refused because their scope is full.
+    /// Refused: their scope is full, or a change has no valid signature.
     pub refused: Vec<Refused>,
 }
 

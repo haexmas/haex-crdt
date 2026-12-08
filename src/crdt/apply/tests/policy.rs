@@ -32,6 +32,8 @@ use crate::table_names::TABLE_CRDT_CONFIGS;
 
 mod insert_constraint;
 mod regressions;
+mod verdicts;
+mod verdicts_default;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -57,6 +59,13 @@ fn accept_all(row: &RowInput<'_>) -> Result<RowDecision> {
 
 struct AcceptAllPolicy;
 impl ApplyPolicy for AcceptAllPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -71,6 +80,13 @@ impl ApplyPolicy for AcceptAllPolicy {
 
 struct WrongCountPolicy;
 impl ApplyPolicy for WrongCountPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -116,6 +132,13 @@ fn wrong_column_decision_count_is_rejected_with_an_error() {
 
 struct SkipRowPolicy;
 impl ApplyPolicy for SkipRowPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -161,6 +184,13 @@ struct SkipNamedColumnPolicy {
     column_to_skip: &'static str,
 }
 impl ApplyPolicy for SkipNamedColumnPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -224,6 +254,13 @@ fn column_level_policy_skip_drops_only_that_column() {
 
 struct FailAfterRowPolicy;
 impl ApplyPolicy for FailAfterRowPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -266,6 +303,13 @@ fn after_row_failure_aborts_the_whole_batch() {
 
 struct SideEffectThenFailBeforeCommitPolicy;
 impl ApplyPolicy for SideEffectThenFailBeforeCommitPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -331,6 +375,13 @@ fn before_commit_failure_rolls_back_everything_including_policy_side_effects() {
 
 struct FailBeginPolicy;
 impl ApplyPolicy for FailBeginPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }

@@ -42,6 +42,11 @@ pub(super) fn make_fixture() -> (Connection, HlcService, Uuid) {
     let conn = Connection::open_in_memory().unwrap();
     setup_bookkeeping(&conn);
     register_udfs(&conn, hlc.clone());
+    // As on a real store, the delete log carries its own triggers, which
+    // stamp and sign every entry the delete trigger logs.
+    let tx = conn.unchecked_transaction().unwrap();
+    crate::crdt::trigger::setup_triggers_for_table(&tx, DELETED_ROWS_TABLE, false).unwrap();
+    tx.commit().unwrap();
     (conn, hlc, dev)
 }
 
@@ -76,6 +81,8 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0004_origin_progress.sql"
     ))
     .expect("origin progress");
+    conn.execute_batch(include_str!("../../../db/migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
 }
 
 pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {
@@ -88,6 +95,12 @@ pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {
     )
     .expect("gen_uuid");
     register_current_hlc_udf(conn, hlc, ctx.clone()).expect("current_hlc");
+    crate::register_sign_column_udf(
+        conn,
+        std::sync::Arc::new(crate::TestSigner::new("local")),
+        ctx.clone(),
+    )
+    .expect("haex_sign_column");
     install_tx_hlc_hooks(conn, ctx).expect("hooks");
 }
 
@@ -111,7 +124,7 @@ pub(super) fn change(
     hlc: &str,
     value: serde_json::Value,
 ) -> ColumnChange {
-    ColumnChange {
+    resign(ColumnChange {
         table_name: table.to_string(),
         row_pks: format!(r#"{{"id":"{pk_id}"}}"#),
         column_name: col.to_string(),
@@ -119,7 +132,21 @@ pub(super) fn change(
         value,
         device_id: String::new(),
         sig: None,
-    }
+        delivered_at: None,
+    })
+}
+
+/// `change` signed by the fixtures' signer (`TestSigner::new("local")`), as
+/// a peer of the store signs what it ships. A test that edits a change
+/// signs it again with this.
+pub(super) fn resign(mut change: ColumnChange) -> ColumnChange {
+    use crate::signature::SignatureProvider;
+    let preimage = crate::crdt::apply::column_sig_preimage(&change);
+    let sig = crate::TestSigner::new("local")
+        .sign_column(&preimage)
+        .unwrap();
+    change.sig = Some(serde_json::json!(crate::db::core::value::encode_hex(&sig)));
+    change
 }
 
 /// An HLC `offset` beyond the live wall clock, carrying `hlc`'s node id.

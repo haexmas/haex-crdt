@@ -27,23 +27,9 @@ pub enum Error {
     Hlc(String),
 
     // ---- signature contract (plan §4.2) --------------------------------------
-    /// `apply_remote_changes` preflight verification found a change whose
-    /// signature does not verify. Preflight completes before the apply
-    /// transaction is opened, so no write was ever attempted — nothing to
-    /// roll back, and nothing of this batch is in local state.
-    /// `first_failed_change` names the offending column change, by its
-    /// index in the batch as submitted, so the caller can diagnose the
-    /// source.
-    #[error("signature verification failed at change #{first_failed_change}")]
-    SignatureVerificationFailed { first_failed_change: usize },
-
-    /// A `NoopSignatureProvider` was asked to verify a non-empty signature.
-    /// The no-op provider accepts only empty signatures; a non-empty payload
-    /// implies the peer signed with a real provider and the local vault must
-    /// upgrade to a real provider before applying.
-    #[error("unexpected non-empty signature under NoopSignatureProvider")]
-    UnexpectedSignatureUnderNoop,
-
+    // A change whose signature does not verify no longer fails the batch:
+    // its group is refused (`RefusalReason::Signature`) or held
+    // (`HeldReason::UnknownSigner`), spec 003.
     // ---- remote clock drift contract (plan §4.2) -----------------------------
     /// A change in an `apply_remote_changes` batch carried an HLC timestamp
     /// more than [`crate::MAX_REMOTE_HLC_DRIFT`] beyond local now. A

@@ -1,0 +1,121 @@
+//! The resend queue's store: one entry per column, read in delivery-HLC
+//! order, removed per row and pruned by cutoff (spec 003, R9, FR-021).
+
+use rusqlite::Connection;
+
+use super::*;
+use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
+
+fn queue_db() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
+        .unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE {TABLE_CRDT_DIRTY_TABLES} (
+             table_name TEXT PRIMARY KEY NOT NULL,
+             last_modified TEXT
+         );"
+    ))
+    .unwrap();
+    conn
+}
+
+fn hlc(time: u64, node: &str) -> String {
+    format!("{time}/{node}")
+}
+
+fn columns(entries: &[Entry]) -> Vec<(&str, &str)> {
+    entries
+        .iter()
+        .map(|e| (e.row_key.as_str(), e.column.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_column_queued_again_keeps_its_first_delivery_hlc() {
+    let conn = queue_db();
+    let row = r#"{"id":"r1"}"#;
+    assert!(queue(&conn, "notes", row, "body", &hlc(10, "a")).unwrap());
+    assert!(!queue(&conn, "notes", row, "body", &hlc(20, "a")).unwrap());
+
+    let due = due(&conn, "notes", None).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].delivered_at, hlc(10, "a"));
+}
+
+#[test]
+fn queueing_marks_the_table_dirty() {
+    let conn = queue_db();
+    queue(&conn, "notes", r#"{"id":"r1"}"#, "body", &hlc(10, "a")).unwrap();
+
+    let dirty: Vec<String> = conn
+        .prepare(&format!("SELECT table_name FROM {TABLE_CRDT_DIRTY_TABLES}"))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(dirty, vec!["notes".to_string()]);
+}
+
+#[test]
+fn due_entries_come_in_delivery_order_after_the_cursor() {
+    let conn = queue_db();
+    queue(&conn, "notes", r#"{"id":"r1"}"#, "body", &hlc(30, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"r2"}"#, "body", &hlc(9, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"r3"}"#, "body", &hlc(10, "b")).unwrap();
+    queue(&conn, "notes", r#"{"id":"r4"}"#, "body", &hlc(10, "a")).unwrap();
+    queue(&conn, "other", r#"{"id":"r5"}"#, "body", &hlc(40, "a")).unwrap();
+
+    let all = due(&conn, "notes", None).unwrap();
+    assert_eq!(
+        columns(&all),
+        vec![
+            (r#"{"id":"r2"}"#, "body"),
+            (r#"{"id":"r4"}"#, "body"),
+            (r#"{"id":"r3"}"#, "body"),
+            (r#"{"id":"r1"}"#, "body"),
+        ]
+    );
+
+    // The cursor is exclusive and compares time, then node.
+    let after = due(&conn, "notes", Some(&hlc(10, "a"))).unwrap();
+    assert_eq!(
+        columns(&after),
+        vec![(r#"{"id":"r3"}"#, "body"), (r#"{"id":"r1"}"#, "body")]
+    );
+}
+
+#[test]
+fn removing_a_row_drops_only_its_entries() {
+    let conn = queue_db();
+    queue(&conn, "notes", r#"{"id":"r1"}"#, "a", &hlc(10, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"r1"}"#, "b", &hlc(10, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"r2"}"#, "a", &hlc(10, "a")).unwrap();
+    queue(&conn, "other", r#"{"id":"r1"}"#, "a", &hlc(10, "a")).unwrap();
+
+    assert_eq!(remove_row(&conn, "notes", r#"{"id":"r1"}"#).unwrap(), 2);
+
+    assert_eq!(
+        columns(&due(&conn, "notes", None).unwrap()),
+        vec![(r#"{"id":"r2"}"#, "a")]
+    );
+    assert_eq!(due(&conn, "other", None).unwrap().len(), 1);
+}
+
+#[test]
+fn prune_drops_entries_below_the_cutoff_or_all_of_them() {
+    let conn = queue_db();
+    queue(&conn, "notes", r#"{"id":"old"}"#, "a", &hlc(99, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"edge"}"#, "a", &hlc(100, "a")).unwrap();
+    queue(&conn, "notes", r#"{"id":"new"}"#, "a", &hlc(1000, "a")).unwrap();
+
+    assert_eq!(prune(&conn, Some(100)).unwrap(), 1);
+    assert_eq!(
+        columns(&due(&conn, "notes", None).unwrap()),
+        vec![(r#"{"id":"edge"}"#, "a"), (r#"{"id":"new"}"#, "a")]
+    );
+
+    assert_eq!(prune(&conn, None).unwrap(), 2);
+    assert!(due(&conn, "notes", None).unwrap().is_empty());
+}

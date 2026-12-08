@@ -8,7 +8,7 @@ use serde_json::json;
 use super::{change, create_crdt_table, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, ConstraintKind, SignatureApplyPolicy};
 use crate::crdt::hold::HeldReason;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -33,7 +33,7 @@ fn store_with_a_and_b() -> (Connection, crate::crdt::hlc::HlcService) {
             change("people", "b", "name", HLC1, json!("y")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     (conn, hlc)
@@ -51,7 +51,7 @@ fn a_value_a_later_row_releases_is_taken_by_an_update() {
             change("people", "b", "name", HLC3, json!("w")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -77,7 +77,7 @@ fn a_value_a_later_row_releases_is_taken_by_an_insert() {
             change("people", "a", "name", HLC3, json!("z")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -97,7 +97,7 @@ fn a_conflict_nothing_in_the_batch_resolves_holds_both_groups() {
             change("people", "b", "name", HLC3, json!("x")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 

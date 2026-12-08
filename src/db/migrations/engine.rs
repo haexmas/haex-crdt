@@ -75,6 +75,21 @@ pub fn run_migrations(
     conn: &mut Connection,
     consumer_source: &dyn MigrationSource,
 ) -> Result<MigrationReport> {
+    run_migrations_with(conn, consumer_source, &|_| Ok(()))
+}
+
+/// What runs inside each migration's transaction just before it commits:
+/// [`crate::Database::apply_migrations`] signs the columns the migration
+/// stamped.
+pub(crate) type BeforeCommit<'a> = dyn Fn(&Connection) -> Result<()> + 'a;
+
+/// [`run_migrations`] with `before_commit` run before every migration
+/// commits.
+pub(crate) fn run_migrations_with(
+    conn: &mut Connection,
+    consumer_source: &dyn MigrationSource,
+    before_commit: &BeforeCommit<'_>,
+) -> Result<MigrationReport> {
     let legacy_bootstrap_present = prepare_legacy_schema(conn)?;
     ensure_journal_tables(conn)?;
     if legacy_bootstrap_present {
@@ -88,6 +103,7 @@ pub fn run_migrations(
         &crate_migration_names(),
         &|name| load_crate_migration(name),
         /* transform_ddl = */ false,
+        before_commit,
     )?;
 
     let consumer_applied = reconcile_and_apply(
@@ -97,6 +113,7 @@ pub fn run_migrations(
         &consumer_source.list_migrations()?,
         &|name| consumer_source.load_migration(name),
         /* transform_ddl = */ true,
+        before_commit,
     )?;
 
     Ok(MigrationReport {
@@ -149,6 +166,7 @@ fn reconcile_and_apply(
     source_list: &[MigrationName],
     load: &Loader<'_>,
     transform_ddl: bool,
+    before_commit: &BeforeCommit<'_>,
 ) -> Result<usize> {
     let journaled = read_journal(conn, journal_table)?;
 
@@ -174,7 +192,14 @@ fn reconcile_and_apply(
     let mut applied = 0usize;
     for name in source_list {
         let content = load(name)?;
-        if apply_single_migration(conn, journal_table, name, &content, transform_ddl)? {
+        if apply_single_migration(
+            conn,
+            journal_table,
+            name,
+            &content,
+            transform_ddl,
+            before_commit,
+        )? {
             applied += 1;
         }
     }
@@ -200,9 +225,17 @@ fn apply_single_migration(
     name: &MigrationName,
     content: &str,
     transform_ddl: bool,
+    before_commit: &BeforeCommit<'_>,
 ) -> Result<bool> {
     with_fk_disabled(conn, |conn| {
-        apply_single_migration_tx(conn, journal_table, name, content, transform_ddl)
+        apply_single_migration_tx(
+            conn,
+            journal_table,
+            name,
+            content,
+            transform_ddl,
+            before_commit,
+        )
     })
 }
 
@@ -212,6 +245,7 @@ fn apply_single_migration_tx(
     name: &MigrationName,
     content: &str,
     transform_ddl: bool,
+    before_commit: &BeforeCommit<'_>,
 ) -> Result<bool> {
     let digest = sha256_hex(content.as_bytes());
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -245,6 +279,7 @@ fn apply_single_migration_tx(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],
     )?;
+    before_commit(&tx)?;
     tx.commit()?;
     Ok(true)
 }

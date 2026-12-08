@@ -10,6 +10,8 @@ pub mod hold;
 pub mod insert_transformer;
 pub(crate) mod metadata;
 pub mod progress;
+pub(crate) mod resend;
 pub mod scanner;
+pub(crate) mod sign;
 pub mod transformer;
 pub mod trigger;

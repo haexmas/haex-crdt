@@ -20,7 +20,7 @@ use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_is_newer;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
 const HLC3: &str = "0000000000000003/abcdef0000000000000000000000";
@@ -84,7 +84,7 @@ fn insert_keeps_the_computed_row_hlc_over_a_remote_one() {
         &mut conn,
         changes,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -116,7 +116,7 @@ fn insert_keeps_the_computed_column_hlc_map_over_a_remote_one() {
         &mut conn,
         changes,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -155,7 +155,7 @@ fn insert_rejects_a_remote_signature_map() {
         &mut conn,
         changes,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -180,7 +180,7 @@ fn insert_ignores_a_remote_primary_key_column() {
         &mut conn,
         changes,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -211,7 +211,7 @@ fn update_ignores_remote_metadata_columns() {
         &mut conn,
         vec![change("items", "r1", "body", HLC2, json!("v2"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -233,7 +233,7 @@ fn update_ignores_remote_metadata_columns() {
             ),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -254,7 +254,7 @@ fn update_ignores_a_remote_primary_key_column() {
         &mut conn,
         vec![change("items", "r1", "body", HLC2, json!("v2"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -264,7 +264,7 @@ fn update_ignores_a_remote_primary_key_column() {
         &mut conn,
         vec![change("items", "r1", "id", HLC3, json!("hijacked"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -308,7 +308,7 @@ fn remote_no_sync_column_is_skipped_while_the_rest_of_the_batch_applies() {
             change("items", "r1", "body", HLC2, json!("hello")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -343,7 +343,7 @@ fn an_absent_no_sync_column_is_skipped_not_held() {
         &mut conn,
         vec![change("items", "r1", "gone_no_sync", HLC2, json!("x"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -384,7 +384,7 @@ fn a_dropped_change_does_not_drag_the_local_clock_forward() {
             ),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .expect("a change apply dropped must not fail the batch");
 
@@ -429,7 +429,7 @@ fn reserved_metadata_outranks_the_no_sync_suffix() {
                 change("items", &row, reserved, HLC_ATTACKER, json!("mine")),
             ],
             &hlc,
-            &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+            &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
         )
         .unwrap();
 

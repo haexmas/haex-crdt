@@ -43,7 +43,7 @@ fn local_edit_after_reopen_is_newer_than_an_applied_remote_hlc() {
     let fx = Fixture::with_source(source(&[ITEMS]));
     let db = Database::open(fx.config.clone()).unwrap();
     let remote = remote_hlc(60);
-    db.apply_remote_changes(vec![ColumnChange {
+    db.apply_remote_changes(vec![super::signed(ColumnChange {
         table_name: "items".to_string(),
         row_pks: r#"{"id":"r1"}"#.to_string(),
         column_name: "title".to_string(),
@@ -51,7 +51,8 @@ fn local_edit_after_reopen_is_newer_than_an_applied_remote_hlc() {
         value: json!("remote"),
         device_id: String::new(),
         sig: None,
-    }])
+        delivered_at: None,
+    })])
     .unwrap();
     drop(db);
 

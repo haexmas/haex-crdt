@@ -72,6 +72,16 @@ pub enum DatabaseError {
     #[error("Connection error: {reason}")]
     ConnectionError { reason: String },
 
+    /// A scan found a column with an HLC but no signature: written past the
+    /// CRDT triggers, or by a crate version that did not sign. Nothing
+    /// unsigned is shipped (spec 003, FR-004).
+    #[error("column '{column}' of row {row_pks} in '{table}' has no signature")]
+    UnsignedColumn {
+        table: String,
+        row_pks: String,
+        column: String,
+    },
+
     /// JSON serialization failed.
     #[error("Serialization error ({context}): {source}")]
     SerializationError {

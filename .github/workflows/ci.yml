@@ -67,9 +67,9 @@ jobs:
       matrix:
         include:
           - features: "default"
-            flags: ""
+            flags: "--features test-support"
           - features: "raw-connection"
-            flags: "--features raw-connection"
+            flags: "--features raw-connection,test-support"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,8 +104,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: test-${{ matrix.features }}
-      - name: cargo test (lib, integration targets incl. plan §8 acceptance, doctests)
-        run: cargo test ${{ matrix.flags }}
+      # Integration tests need the test signer (`test-support`).
+      - name: cargo test (lib and integration targets incl. plan §8 acceptance)
+        run: cargo test --lib --tests ${{ matrix.flags }} --features test-support
+      # Doc tests run without `test-support`: an application build must not
+      # see the no-op provider (spec 003, FR-023).
+      - name: cargo test (doctests, without test-support)
+        run: cargo test --doc ${{ matrix.flags }}
 
   doc:
     name: Docs (${{ matrix.features }})

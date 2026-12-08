@@ -53,10 +53,15 @@ pub use sqlparser;
 /// Re-export for the HLC timestamps in the public API.
 pub use uhlc;
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use crdt::sign::disable_signing_for_cost_measurement;
 pub use device_id::{DatabaseBootstrap, StaticDeviceId};
 pub use error::{Error, MigrationJournal, Result};
 pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};
-pub use signature::{AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider};
+pub use signature::{AuthorId, RemoteChanges, SignatureProvider, Verdict};
+#[cfg(any(test, feature = "test-support"))]
+pub use signature::{NoopSignatureProvider, TestSigner};
 
 pub use crdt::apply::{
     apply_remote_changes, apply_remote_changes_with, column_sig_preimage,
@@ -75,13 +80,14 @@ pub use crdt::hlc::{
 };
 pub use crdt::hold::{
     GroupOutcome, GroupRef, GroupView, HeldGroup, HeldReason, Hold, HoldLimits, HoldOptions,
-    HoldPolicy, ImportedGroup, NoHoldPolicy, Refused, DEFAULT_HOLD_LIMIT_BYTES,
+    HoldPolicy, ImportedGroup, NoHoldPolicy, RefusalReason, Refused, DEFAULT_HOLD_LIMIT_BYTES,
 };
 pub use crdt::progress::ProgressVector;
 pub use crdt::scanner::{
     paginate_changes, scan_dirty_tables, scan_table_for_local_changes, ColumnChange, Paginable,
     ScanFilters, PULL_PAGE_BUDGET,
 };
+pub use crdt::sign::udf::register_sign_column_udf;
 pub use crdt::trigger::{
     drop_triggers_for_table, ensure_crdt_columns, ensure_crdt_columns_and_triggers,
     get_table_schema, is_safe_identifier, setup_triggers_for_table, ColumnInfo, CrdtSetupError,
@@ -104,7 +110,7 @@ pub use db::lock::{DatabaseLock, DatabaseLockError};
 pub use db::migrations::{run_migrations, MigrationReport, CRATE_MIGRATIONS};
 pub use table_names::{
     TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
-    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS,
+    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS, TABLE_RESEND,
 };
 
 pub use database::{

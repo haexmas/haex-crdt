@@ -1,6 +1,6 @@
 use super::*;
 use crate::crdt::apply::signature_policy::SignatureApplyPolicy;
-use crate::signature::{AuthorId, NoopSignatureProvider};
+use crate::signature::{AuthorId, NoopSignatureProvider, Verdict};
 use serde_json::{json, Value as JsonValue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -14,6 +14,7 @@ fn change_with_sig(idx: usize, sig: Option<JsonValue>) -> ColumnChange {
         value: json!("v"),
         device_id: String::new(),
         sig,
+        delivered_at: None,
     }
 }
 
@@ -22,8 +23,8 @@ impl SignatureProvider for AllowingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
     }
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()
@@ -37,7 +38,7 @@ impl SignatureProvider for RejectingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Verdict {
         let idx: usize = sig
             .as_object()
             .and_then(|m| m.get("idx"))
@@ -45,9 +46,9 @@ impl SignatureProvider for RejectingProvider {
             .map(|n| n as usize)
             .unwrap_or(usize::MAX);
         if idx == self.fail_at {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         } else {
-            Ok(())
+            Verdict::Valid
         }
     }
     fn author_id(&self) -> AuthorId {
@@ -56,67 +57,40 @@ impl SignatureProvider for RejectingProvider {
 }
 
 #[test]
-fn empty_batch_passes() {
-    verify_all_signatures(&[], &AllowingProvider).unwrap();
+fn an_empty_batch_has_no_verdicts() {
+    assert!(verify_all_signatures(&[], &AllowingProvider).is_empty());
 }
 
 #[test]
-fn all_unsigned_passes_regardless_of_provider() {
-    // sig == None never calls the provider — verify by using a provider
-    // that would reject anything.
-    let batch = vec![change_with_sig(0, None), change_with_sig(1, None)];
-    verify_all_signatures(&batch, &RejectingProvider { fail_at: 0 }).unwrap();
-}
-
-#[test]
-fn noop_provider_accepts_null_sigs() {
+fn a_change_without_a_signature_is_invalid_without_asking_the_provider() {
+    // A provider that accepts everything still never sees these.
     let batch = vec![
-        change_with_sig(0, Some(JsonValue::Null)),
+        change_with_sig(0, None),
         change_with_sig(1, Some(JsonValue::Null)),
     ];
-    verify_all_signatures(&batch, &NoopSignatureProvider).unwrap();
+    assert_eq!(
+        verify_all_signatures(&batch, &AllowingProvider),
+        vec![Verdict::Invalid, Verdict::Invalid]
+    );
 }
 
 #[test]
-fn noop_provider_rejects_non_null_sig_at_first_offender() {
+fn every_change_gets_its_own_verdict_at_its_batch_position() {
     let batch = vec![
-        change_with_sig(0, Some(JsonValue::Null)),
-        change_with_sig(1, Some(json!("not-empty"))),
-        change_with_sig(2, Some(JsonValue::Null)),
+        change_with_sig(0, None),
+        change_with_sig(1, Some(json!({"idx": 1}))),
+        change_with_sig(2, None),
+        change_with_sig(3, Some(json!({"idx": 3}))),
     ];
-    let err = verify_all_signatures(&batch, &NoopSignatureProvider).unwrap_err();
-    match err {
-        Error::SignatureVerificationFailed {
-            first_failed_change,
-        } => {
-            assert_eq!(first_failed_change, 1, "must report the first offender");
-        }
-        other => panic!("wrong variant: {other:?}"),
-    }
-}
-
-#[test]
-fn preflight_reports_first_failure_index_not_signed_only_index() {
-    // Batch has an unsigned change interleaved with signed ones. The
-    // returned index must refer to the FULL batch position, not the
-    // subset-of-signed position — otherwise callers can't locate the
-    // change in their own record.
-    let batch = vec![
-        change_with_sig(0, None),                    // batch pos 0
-        change_with_sig(1, Some(json!({"idx": 1}))), // batch pos 1 (signed pos 0)
-        change_with_sig(2, None),                    // batch pos 2
-        change_with_sig(3, Some(json!({"idx": 3}))), // batch pos 3 (signed pos 1, fail here)
-    ];
-    let provider = RejectingProvider { fail_at: 3 };
-    let err = verify_all_signatures(&batch, &provider).unwrap_err();
-    match err {
-        Error::SignatureVerificationFailed {
-            first_failed_change,
-        } => {
-            assert_eq!(first_failed_change, 3);
-        }
-        other => panic!("wrong variant: {other:?}"),
-    }
+    assert_eq!(
+        verify_all_signatures(&batch, &RejectingProvider { fail_at: 3 }),
+        vec![
+            Verdict::Invalid,
+            Verdict::Valid,
+            Verdict::Invalid,
+            Verdict::Invalid
+        ]
+    );
 }
 
 /// An HLC `offset` beyond the live wall clock. Derived from the clock so
@@ -136,8 +110,8 @@ impl SignatureProvider for RecordingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
     }
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()

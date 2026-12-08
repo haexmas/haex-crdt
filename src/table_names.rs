@@ -34,3 +34,8 @@ pub const TABLE_HELD_ROWS: &str = "haex_crdt_held_rows_no_sync";
 /// Per-origin sync progress: the newest HLC received from each origin, and
 /// the floor a refused group sets (spec 002).
 pub const TABLE_ORIGIN_PROGRESS: &str = "haex_crdt_origin_progress_no_sync";
+
+/// Columns this store sends again under a new delivery HLC, with their
+/// signed value and HLC unchanged: a row a delete left standing, and every
+/// value after the signature upgrade (spec 003).
+pub const TABLE_RESEND: &str = "haex_crdt_resend_no_sync";

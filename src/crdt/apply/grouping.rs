@@ -2,7 +2,8 @@
 //!
 //! The scanner and any sync transport are free to hand the apply engine a
 //! flat `Vec<ColumnChange>` in whatever order fell out of their queues. The
-//! transaction groups, one per HLC in ascending order, come from
+//! transaction groups, one per delivery HLC
+//! ([`crate::ColumnChange::delivery_hlc`]) in ascending order, come from
 //! `crate::crdt::hold::classify::gather`. Here the write loop's view:
 //! **by (table, row_pks)** — all column changes touching one row are
 //! written in one INSERT/UPDATE per row, and rows themselves are ordered by

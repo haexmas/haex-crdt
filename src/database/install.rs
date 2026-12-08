@@ -25,7 +25,6 @@ use crate::crdt::trigger::{
 };
 use crate::database::config::InstallCrdtOptions;
 use crate::db::core::convert_value_ref_to_json;
-use crate::db::core::value::encode_hex;
 use crate::db::error::DatabaseError;
 use crate::db::migrations::migrate_legacy_metadata_columns;
 use crate::error::{Error, Result};
@@ -34,8 +33,9 @@ use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 use super::schema::is_no_sync;
 
-use crate::crdt::apply::column_sig_preimage_from_parts;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::scanner::row_key::row_key_json;
+use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 
 /// Install CRDT metadata + triggers on `table_name`, backfilling any
 /// pre-existing rows so they immediately participate in LWW. See the module
@@ -187,7 +187,12 @@ fn backfill_existing_rows(
         for index in pk_columns.len()..selected_columns.len() {
             data_values.push(convert_value_ref_to_json(row.get_ref(index)?)?);
         }
-        let row_pks = serialize_row_pks(&pk_columns, &pk_json_values)?;
+        let row_pks = row_key_json(
+            pk_columns
+                .iter()
+                .map(String::as_str)
+                .zip(pk_json_values.iter()),
+        )?;
         legacy_rows.push((row_pks, pk_sql_values, data_values));
     }
     drop(rows);
@@ -259,37 +264,8 @@ pub(super) fn build_column_hlcs_json(data_columns: &[String], hlc_str: &str) -> 
     serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Serialize primary-key values in schema-declaration order, matching the
-/// canonical row identity emitted by the outbound scanner.
-fn serialize_row_pks(pk_columns: &[String], values: &[JsonValue]) -> Result<String> {
-    let mut json = String::from("{");
-    for (index, (column, value)) in pk_columns.iter().zip(values).enumerate() {
-        if index > 0 {
-            json.push(',');
-        }
-        json.push_str(&serde_json::to_string(column).map_err(|source| {
-            DatabaseError::SerializationError {
-                context: format!("primary-key column '{column}'"),
-                source,
-            }
-        })?);
-        json.push(':');
-        json.push_str(&serde_json::to_string(value).map_err(|source| {
-            DatabaseError::SerializationError {
-                context: format!("primary-key value for '{column}'"),
-                source,
-            }
-        })?);
-    }
-    json.push('}');
-    Ok(json)
-}
-
-/// The sig JSON for backfilled rows stores the provider's raw `sign_column`
-/// bytes as a hex string — a minimal opaque shape the crate owns for its own
-/// generated preimages. Consumers whose wire format differs are expected to
-/// install CRDT before writing legacy data; the backfill path is for the
-/// "just added a peer" case where no prior sig existed to relay.
+/// The signature map JSON for one backfilled row: every data column signed
+/// under the backfill HLC ([`sign_columns_json`]).
 fn build_column_sigs_json(
     table_name: &str,
     row_pks: &str,
@@ -298,20 +274,16 @@ fn build_column_sigs_json(
     hlc_str: &str,
     provider: &dyn SignatureProvider,
 ) -> Result<String> {
-    if data_columns.is_empty() {
-        return Ok("{}".to_string());
-    }
-    // Under NoopSignatureProvider, sign_column returns an empty vec; drop the
-    // entry rather than emit an empty payload masquerading as a signature.
-    let mut map = serde_json::Map::new();
-    for (col, value) in data_columns.iter().zip(data_values) {
-        let _preimage = column_sig_preimage_from_parts(table_name, row_pks, col, hlc_str, value);
-        let bytes = provider.sign_column(&_preimage)?;
-        if bytes.is_empty() {
-            continue;
-        }
-        map.insert(col.clone(), JsonValue::String(encode_hex(&bytes)));
-    }
+    let columns: Vec<ColumnToSign<'_>> = data_columns
+        .iter()
+        .zip(data_values)
+        .map(|(column, value)| ColumnToSign {
+            column,
+            hlc: hlc_str,
+            value,
+        })
+        .collect();
+    let map = sign_columns_json(provider, table_name, row_pks, &columns)?;
     Ok(serde_json::to_string(&map).unwrap_or_else(|_| "{}".to_string()))
 }
 

@@ -73,6 +73,9 @@ pub struct ApplyReport {
     /// Changes of groups refused because their hold scope is full: neither
     /// applied nor held, sent again by a later pull.
     pub refused: usize,
+    /// Changes of groups refused because a change of the group has no valid
+    /// signature. Progress passes them; nothing sends them again.
+    pub refused_signature: usize,
 }
 
 /// [`ApplyReport`] plus the indexed detail a consumer needs to correlate a
