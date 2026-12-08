@@ -33,6 +33,21 @@ const RUNS: usize = 15;
 /// other has switched off.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+struct SigningSwitchGuard;
+
+impl SigningSwitchGuard {
+    fn disabled() -> Self {
+        disable_signing_for_cost_measurement(true);
+        Self
+    }
+}
+
+impl Drop for SigningSwitchGuard {
+    fn drop(&mut self) {
+        disable_signing_for_cost_measurement(false);
+    }
+}
+
 fn config(path: PathBuf, provider: Arc<dyn SignatureProvider>) -> DatabaseConfig {
     let columns: String = (0..COLUMNS).map(|c| format!(", c{c} TEXT")).collect();
     let mut migrations = BTreeMap::new();
@@ -122,9 +137,10 @@ fn signing_overhead() {
     let mut signed = Vec::with_capacity(RUNS);
     let mut unsigned = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {
-        disable_signing_for_cost_measurement(true);
-        unsigned.push(one_run(Arc::new(ConstantBytes)));
-        disable_signing_for_cost_measurement(false);
+        {
+            let _switch = SigningSwitchGuard::disabled();
+            unsigned.push(one_run(Arc::new(ConstantBytes)));
+        }
         signed.push(one_run(Arc::new(ConstantBytes)));
     }
     let (signed_min, unsigned_min) = (

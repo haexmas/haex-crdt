@@ -159,6 +159,7 @@ impl CrdtTransaction<'_> {
         if let Some(change) = &prepared.schema {
             schema::begin(&self.tx, change)?;
         }
+        let signing_before = self.signing.snapshot_signing();
         let result = match self.guard {
             None => {
                 let result = exec(&self.tx, &prepared.sql);
@@ -182,6 +183,9 @@ impl CrdtTransaction<'_> {
             if prepared.drops_table && result.is_ok() {
                 self.signing.remove_pending_for_missing_tables(&self.tx)?;
             }
+            if result.is_err() {
+                self.signing.restore_signing(signing_before);
+            }
             return result;
         };
         let result = result.and_then(|value| {
@@ -200,10 +204,12 @@ impl CrdtTransaction<'_> {
                     self.signature_provider,
                 )?;
             }
+            schema::release(&self.tx)?;
             Ok(value)
         });
         if result.is_err() {
             schema::rollback(&self.tx);
+            self.signing.restore_signing(signing_before);
             self.note_rollback();
         }
         result

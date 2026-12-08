@@ -71,6 +71,17 @@ fn the_callers_sql_cannot_call_the_signing_function() {
         .unwrap_err();
     assert!(refused(err), "read");
 
+    let err = db
+        .write_guarded(&allow_all(), |tx| {
+            tx.execute(
+                "CREATE VIEW z_dirty_probe AS SELECT haex_sign_column('items', 'body', '1/aa', 'forged', 'id', 's') AS sig",
+                &[],
+            )?;
+            Ok(())
+        })
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("reserved CRDT trigger prefix"));
+
     // The triggers of a guarded write still sign.
     run(&db, &["INSERT INTO items (id, body) VALUES ('a', 'b')"]).unwrap();
     assert!(!db

@@ -136,6 +136,102 @@ fn a_table_renamed_to_a_name_that_was_in_use_is_signed_again() {
 }
 
 #[test]
+fn apply_migrations_resigns_a_table_renamed_to_an_existing_name() {
+    const ARCHIVE: (&str, &str) = (
+        "0002_archive",
+        "CREATE TABLE archive (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    const REPLACE: (&str, &str) = (
+        "0003_replace",
+        "DROP TABLE archive;\n--> statement-breakpoint\nALTER TABLE items RENAME TO archive;",
+    );
+    let growing = GrowingSource::with(&[ITEMS, ARCHIVE]);
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(
+        &db,
+        "INSERT INTO items (id, title, body) VALUES ('i', 'item', 'b')",
+    );
+    write(
+        &db,
+        "INSERT INTO archive (id, title, body) VALUES ('a', 'archive', 'b')",
+    );
+
+    growing.add(REPLACE.0, REPLACE.1);
+    db.apply_migrations().unwrap();
+
+    assert_all_verify(&db, "archive");
+    assert_eq!(shipped(&db, "archive").len(), 4);
+}
+
+#[test]
+fn swapping_two_populated_table_names_resigns_both_on_open() {
+    const ARCHIVE: (&str, &str) = (
+        "0002_archive",
+        "CREATE TABLE archive (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    const SWAP: (&str, &str) = (
+        "0003_swap",
+        "ALTER TABLE items RENAME TO swap_items;\n--> statement-breakpoint\n\
+         ALTER TABLE archive RENAME TO items;\n--> statement-breakpoint\n\
+         ALTER TABLE swap_items RENAME TO archive;",
+    );
+    let fx = Fixture::with_source(source(&[ITEMS, ARCHIVE]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(
+        &db,
+        "INSERT INTO items (id, title, body) VALUES ('i', 'item', 'b')",
+    );
+    write(
+        &db,
+        "INSERT INTO archive (id, title, body) VALUES ('a', 'archive', 'b')",
+    );
+    drop(db);
+
+    let mut fx = fx;
+    fx.config.migration_source = source(&[ITEMS, ARCHIVE, SWAP]);
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    assert_all_verify(&db, "items");
+    assert_all_verify(&db, "archive");
+    assert_eq!(shipped(&db, "items").len(), 4);
+    assert_eq!(shipped(&db, "archive").len(), 4);
+}
+
+#[test]
+fn apply_migrations_resigns_both_tables_after_a_name_swap() {
+    const ARCHIVE: (&str, &str) = (
+        "0002_archive",
+        "CREATE TABLE archive (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    const SWAP: (&str, &str) = (
+        "0003_swap",
+        "ALTER TABLE items RENAME TO swap_items;\n--> statement-breakpoint\n\
+         ALTER TABLE archive RENAME TO items;\n--> statement-breakpoint\n\
+         ALTER TABLE swap_items RENAME TO archive;",
+    );
+    let growing = GrowingSource::with(&[ITEMS, ARCHIVE]);
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(
+        &db,
+        "INSERT INTO items (id, title, body) VALUES ('i', 'item', 'b')",
+    );
+    write(
+        &db,
+        "INSERT INTO archive (id, title, body) VALUES ('a', 'archive', 'b')",
+    );
+
+    growing.add(SWAP.0, SWAP.1);
+    db.apply_migrations().unwrap();
+
+    assert_all_verify(&db, "items");
+    assert_all_verify(&db, "archive");
+    assert_eq!(shipped(&db, "items").len(), 4);
+    assert_eq!(shipped(&db, "archive").len(), 4);
+}
+
+#[test]
 fn a_new_table_under_the_old_name_gets_triggers_of_its_own() {
     const REUSE: (&str, &str) = (
         "0002_reuse",

@@ -69,7 +69,7 @@ impl PendingRow {
 }
 
 /// The signing mode of the current transaction and its pending columns.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct SigningState {
     deferred: bool,
     rows: Vec<PendingRow>,

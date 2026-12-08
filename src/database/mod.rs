@@ -281,6 +281,14 @@ impl Database {
                 run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
                     let current_schema = schema::synced_table_columns(tx)?;
                     let previous = previous_schema.borrow().clone();
+                    let mut renamed_tables = std::collections::HashSet::new();
+                    for table in current_schema.keys() {
+                        if crate::crdt::trigger::has_misplaced_triggers(tx, table)
+                            .map_err(DatabaseError::from)?
+                        {
+                            renamed_tables.insert(table.as_str());
+                        }
+                    }
                     for (table, columns) in &current_schema {
                         match previous.get(table) {
                             Some(old_columns) => {
@@ -291,6 +299,14 @@ impl Database {
                                     .collect();
                                 if !added.is_empty() {
                                     schema::baseline_added_columns(tx, table, &added)?;
+                                }
+                                if renamed_tables.contains(table.as_str()) {
+                                    sign_upgrade::resign_table_identity(
+                                        tx,
+                                        table,
+                                        &self.inner.hlc,
+                                        provider,
+                                    )?;
                                 }
                             }
                             None => {

@@ -106,6 +106,16 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
             sql: sql.to_string(),
         });
     }
+    let view = match &statement {
+        Statement::CreateView(create) => object_name_last(&create.name),
+        _ => None,
+    };
+    if view.is_some_and(|name| is_crdt_trigger(&name)) {
+        return Err(DatabaseError::UnsupportedStatement {
+            reason: "view names cannot use the reserved CRDT trigger prefix".to_string(),
+            sql: sql.to_string(),
+        });
+    }
     if let Some(column) = explicitly_written_columns(&statement)
         .into_iter()
         .find(|c| is_crdt_meta_column(c))

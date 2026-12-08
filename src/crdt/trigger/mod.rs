@@ -232,20 +232,31 @@ pub(crate) fn drop_misplaced_triggers(
     tx: &Transaction,
     table_name: &str,
 ) -> rusqlite::Result<bool> {
+    let misplaced = misplaced_triggers(tx, table_name)?;
+    for trigger in &misplaced {
+        tx.execute_batch(&drop_trigger_sql(trigger))?;
+    }
+    Ok(!misplaced.is_empty())
+}
+
+/// Whether `table_name` carries any CRDT trigger created for another table.
+pub(crate) fn has_misplaced_triggers(
+    conn: &Connection,
+    table_name: &str,
+) -> rusqlite::Result<bool> {
+    Ok(!misplaced_triggers(conn, table_name)?.is_empty())
+}
+
+fn misplaced_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<Vec<String>> {
     let own = [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
         .map(|template| template.replace("{TABLE_NAME}", table_name));
-    let misplaced: Vec<String> = tx
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
+    conn.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
         .query_map([table_name], |row| row.get::<_, String>(0))?
         .filter(|name| {
             name.as_ref()
                 .map_or(true, |name| is_crdt_trigger(name) && !own.contains(name))
         })
-        .collect::<rusqlite::Result<_>>()?;
-    for trigger in &misplaced {
-        tx.execute_batch(&drop_trigger_sql(trigger))?;
-    }
-    Ok(!misplaced.is_empty())
+        .collect()
 }
 
 /// Adds the three CRDT metadata columns to `table_name` if any are missing.

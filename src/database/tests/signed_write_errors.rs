@@ -113,6 +113,45 @@ fn an_empty_signature_fails_the_write() {
     assert_untouched(&db);
 }
 
+#[test]
+fn a_caught_rename_signing_error_rolls_back_the_rename_and_its_triggers() {
+    let provider = Flaky::new(false);
+    let (_fx, db) = open_with(Arc::clone(&provider));
+    db.write(|tx| {
+        tx.execute("INSERT INTO items (id, title) VALUES ('a', 't')", params![])?;
+        Ok(())
+    })
+    .unwrap();
+    provider.fail.store(true, Ordering::SeqCst);
+
+    db.write(|tx| {
+        let err = tx
+            .execute("ALTER TABLE items RENAME TO things", params![])
+            .unwrap_err();
+        assert!(err.to_string().contains("key locked"), "{err}");
+        // A caller may handle the statement error and continue the write.
+        Ok(())
+    })
+    .unwrap();
+
+    let tables = db
+        .read(|conn| {
+            conn.query_map(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('items', 'things') ORDER BY name",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(crate::error::Error::from)
+        })
+        .unwrap();
+    assert_eq!(tables, vec!["items"]);
+    let changes = db
+        .scan_table_for_local_changes("items", None, crate::ScanFilters::default())
+        .unwrap();
+    assert!(!changes.is_empty());
+    assert!(changes.iter().all(super::resend_support::verifies));
+}
+
 #[cfg(feature = "raw-connection")]
 #[test]
 fn a_provider_error_fails_an_autocommit_statement_on_the_raw_connection() {

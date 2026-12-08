@@ -47,16 +47,24 @@ fn a_store_from_0_6_gains_the_resend_queue() {
     // applied nor journaled.
     conn.execute_batch(&format!(
         "DROP TABLE {TABLE_RESEND}; \
-         DELETE FROM {TABLE_CRDT_MIGRATIONS} WHERE migration_name = '0005_resend';"
+         DELETE FROM {TABLE_CRDT_MIGRATIONS} WHERE migration_name IN ('0005_resend', '0006_resend_kept_against');"
     ))
     .unwrap();
 
     let report = run_migrations(&mut conn, &empty_source()).unwrap();
     ensure_triggers_for_all_tables(&mut conn).unwrap();
 
-    assert_eq!(report.crate_applied, 1);
+    assert_eq!(report.crate_applied, 2);
     assert!(table_exists(&conn, TABLE_RESEND));
     assert_eq!(triggers_on(&conn, TABLE_RESEND), 0);
+    let kept_against: i64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM pragma_table_info('{TABLE_RESEND}') WHERE name = 'kept_against'"),
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept_against, 1);
 }
 
 #[test]
