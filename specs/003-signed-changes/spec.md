@@ -132,10 +132,10 @@ after the provider learns the signer and the store retries.
    reason.
 5. **Given** that held group, **When** the provider learns the signer and
    the store retries its held groups, **Then** the group applies.
-6. **Given** a refused group, **When** the call commits, **Then** the
-   origin's progress stays below it, as for any group that was neither
-   applied nor kept, so a later honest copy of the same changes can still
-   arrive.
+6. **Given** a group refused for its signature, **When** the call
+   commits, **Then** the origin's progress passes it, so the same invalid
+   group is not fetched again on every pull; an honest copy can still
+   arrive as a resend.
 
 ---
 
@@ -172,7 +172,7 @@ table contents are identical to before.
    is signed a second time.
 6. **Given** a store that is not upgraded yet and sends unsigned changes,
    **When** an upgraded store receives them, **Then** it refuses and reports
-   them; **When** the sender has upgraded, **Then** it ships its own values
+   them; **When** the sender has upgraded, **Then** it ships its values
    once more, signed, and the upgraded store applies them.
 
 ---
@@ -301,7 +301,12 @@ a test build can.
   change, MUST be held with that reason and retried by the store's existing
   retries; the consumer MUST be able to trigger a retry when its provider
   learns new signers.
-- **FR-010**: A refused group MUST keep its origin's progress below it.
+- **FR-010**: A group refused for its signature MUST NOT hold its origin's
+  progress back: it is invalid on every delivery, so a floor below it would
+  make every pull fetch it again forever. Its honest copy arrives by resend
+  (FR-015, FR-018) under a new delivery stamp. Groups refused for a full
+  hold scope keep the floor of 0.6. (Corrected during planning, research
+  R7.)
 - **FR-011**: The checks MUST run before the apply transaction opens, as
   today, so a refusal writes nothing.
 
@@ -313,8 +318,10 @@ a test build can.
 - **FR-013**: The upgrade MUST also sign the changes of held groups.
 - **FR-014**: The upgrade MUST be atomic or resume after an interruption,
   and MUST run once.
-- **FR-015**: After its upgrade, a store MUST ship its own values once
-  more, signed, so peers that refused them unsigned (FR-016) receive them.
+- **FR-015**: After its upgrade, a store MUST ship every value it holds
+  once more, signed, as a resend, so peers that refused them unsigned
+  (FR-016) receive them, including values of stores that never upgrade.
+  (Refined during planning from "its own values", research R8.)
 - **FR-016**: There is no transition window. An upgraded store MUST refuse
   every unsigned change, also from stores not yet upgraded. Their changes
   reach upgraded stores once they have upgraded themselves (FR-015): later,
