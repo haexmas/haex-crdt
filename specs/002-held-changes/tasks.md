@@ -91,8 +91,8 @@ groups of the scope wait; the consumer discards and lists.
 
 **Independent test**: T025.
 
-- [ ] T025 [P] [US3] `src/database/tests/held_policy.rs`: a policy holding every group of one table while a flag is set → those groups held as `Policy(reason)`, later groups of its scope held as `AfterHeld`, other tables apply (US3-1); clearing the flag and `retry_held()` applies the scope in HLC order and stops at the first still blocked (US3-2); `discard_held(scope, up_to)` removes exactly those (US3-3); `retry_held()` reports applied, discarded and still held (US3-4); the policy is asked during the automatic retry after a migration (R6); `held_groups()` lists scope, origin, HLC, reason, bytes, tables.
-- [ ] T026 [US3] Extend `src/crdt/hold/classify.rs` with R2 steps 2 and 3: `HoldPolicy::scope` per group (the first table's scope; a group spanning scopes takes the lowest scope name and reports it), `HoldPolicy::hold` with a read-only view, `AfterHeld` when the store holds groups of that scope; add `discard_held` to `src/crdt/hold/store.rs` and `src/database/held.rs`.
+- [X] T025 [P] [US3] `src/database/tests/held_policy.rs`: a policy holding every group of one table while a flag is set → those groups held as `Policy(reason)`, later groups of its scope held as `AfterHeld`, other tables apply (US3-1); clearing the flag and `retry_held()` applies the scope in HLC order and stops at the first still blocked (US3-2); `discard_held(scope, up_to)` removes exactly those (US3-3); `retry_held()` reports applied, discarded and still held (US3-4); the policy is asked during the automatic retry after a migration (R6); `held_groups()` lists scope, origin, HLC, reason, bytes, tables.
+- [X] T026 [US3] Extend `src/crdt/hold/classify.rs` with R2 steps 2 and 3: `HoldPolicy::scope` per group (the first table's scope; a group spanning scopes takes the lowest scope name and reports it), `HoldPolicy::hold` with a read-only view, `AfterHeld` when the store holds groups of that scope; add `discard_held` to `src/crdt/hold/store.rs` and `src/database/held.rs`.
 
 ---
 

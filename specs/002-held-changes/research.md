@@ -21,11 +21,15 @@ fact that could disagree with the HLC; rejected.
 **Decision**: The engine gains a classification pass over transaction
 groups before any write. It holds a group when
 
-1. a table it writes does not exist (`MissingTable`), or lacks a column it
+1. the consumer's hold policy holds it (R6); asked first, so it can answer
+   `Refetch` for a group a missing column would hold;
+2. a table it writes does not exist (`MissingTable`), or lacks a column it
    writes (`MissingColumn`); a delete-log entry is checked against its
-   target table;
-2. the consumer's hold policy holds it (R6);
-3. its scope already has held groups (`AfterHeld`);
+   target table and its own columns;
+3. its scope has a held group with a lower HLC, held before this call and
+   not retried by it, or held earlier in this call (`AfterHeld`). A call
+   that retries a held group retries its whole scope, so a released group
+   lets the groups behind it through in HLC order;
 4. it would exceed its scope's limit: then it is refused, not held (R7).
 
 The remaining groups are applied as today, inside one savepoint. When a

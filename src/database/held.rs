@@ -63,6 +63,13 @@ impl Database {
         self.with_locked_conn(|conn| store::list(conn))
     }
 
+    /// Discards the held groups of `scope` (`None`: the unscoped ones) whose
+    /// HLC is at most `up_to`, for instance when the consumer removes what
+    /// the scope belongs to. Returns how many were discarded.
+    pub fn discard_held(&self, scope: Option<&str>, up_to: &str) -> Result<usize> {
+        self.in_transaction(|conn| store::discard(conn, scope, up_to))
+    }
+
     /// The newest HLC received from each origin.
     pub fn progress(&self) -> Result<ProgressVector> {
         self.with_locked_conn(|conn| progress::read(conn))

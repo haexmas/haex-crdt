@@ -59,13 +59,14 @@ pub(crate) struct Held {
     pub refetch: bool,
 }
 
-/// The scope of a group: its lowest table's scope, so the answer does not
-/// depend on the order of its changes.
+/// The scope of a group: the lowest scope name among its tables, so the
+/// answer does not depend on the order of its changes.
 fn scope_of(changes: &[(usize, ColumnChange)], options: &HoldOptions<'_>) -> Option<String> {
     let tables: BTreeSet<&str> = changes.iter().map(|(_, c)| c.table_name.as_str()).collect();
     tables
         .into_iter()
-        .find_map(|table| options.policy.scope(table))
+        .filter_map(|table| options.policy.scope(table))
+        .min()
 }
 
 /// The batch's groups, and the held groups `retry` names, merged: a batch
@@ -139,6 +140,10 @@ fn held_to_retry(
             }
             let mut groups = store::by_rows(conn, &store::row_keys(batch))?;
             groups.extend(store::by_reasons(conn, &CONSTRAINT_REASONS)?);
+            // A group retried takes its whole scope along: released, it lets
+            // the groups queued behind it through in the same call.
+            let scopes: BTreeSet<String> = groups.iter().filter_map(|g| g.scope.clone()).collect();
+            groups.extend(store::in_scopes(conn, &scopes)?);
             let mut seen = BTreeSet::new();
             groups.retain(|g| seen.insert(g.id));
             Ok(groups)
@@ -148,21 +153,26 @@ fn held_to_retry(
 
 /// Splits `candidates` into the ones to write and the ones to hold now: for
 /// the consumer's own reason, a missing table or column, or an earlier held
-/// group of the same scope.
+/// group of the same scope, held before or in this call. The policy comes
+/// first, so it can answer `Refetch` for a group a missing column holds.
 pub(crate) fn classify(
     conn: &Connection,
     candidates: Vec<Candidate>,
     options: &HoldOptions<'_>,
 ) -> Result<(Vec<Candidate>, Vec<Held>)> {
     let mut schemas = SchemaCache::default();
+    let mut queues = ScopeQueues::new(&candidates);
     let mut ready = Vec::new();
     let mut held: Vec<Held> = Vec::new();
     for candidate in candidates {
         let verdict = match policy_hold(conn, &candidate, options)? {
             Some(hold) => Some(hold),
-            None => missing_schema(conn, &candidate.changes, &mut schemas)?
-                .map(|reason| (reason, false))
-                .or_else(|| after_held(&candidate, &held).map(|r| (r, false))),
+            None => match missing_schema(conn, &candidate.changes, &mut schemas)? {
+                Some(reason) => Some((reason, false)),
+                None => (queues.behind_stored(conn, &candidate)?
+                    || after_held(&candidate, &held).is_some())
+                .then_some((HeldReason::AfterHeld, false)),
+            },
         };
         match verdict {
             Some((reason, refetch)) => held.push(Held {
@@ -206,6 +216,42 @@ pub(crate) fn after_held(candidate: &Candidate, held: &[Held]) -> Option<HeldRea
                 && hlc_order::compare(&h.candidate.hlc, &candidate.hlc) == Ordering::Less
         })
         .then_some(HeldReason::AfterHeld)
+}
+
+/// The earliest held group of each scope that this call does not retry: a
+/// candidate of the scope with a later HLC waits behind it.
+struct ScopeQueues {
+    retried: BTreeSet<i64>,
+    earliest: HashMap<String, Option<String>>,
+}
+
+impl ScopeQueues {
+    fn new(candidates: &[Candidate]) -> Self {
+        Self {
+            retried: candidates
+                .iter()
+                .filter_map(|c| c.stored.as_ref().map(|s| s.0))
+                .collect(),
+            earliest: HashMap::new(),
+        }
+    }
+
+    fn behind_stored(&mut self, conn: &Connection, candidate: &Candidate) -> Result<bool> {
+        let Some(scope) = candidate.scope.as_deref() else {
+            return Ok(false);
+        };
+        if !self.earliest.contains_key(scope) {
+            let earliest = store::hlcs_in_scope(conn, scope)?
+                .into_iter()
+                .filter(|(id, _)| !self.retried.contains(id))
+                .map(|(_, hlc)| hlc)
+                .min_by(|a, b| hlc_order::compare(a, b));
+            self.earliest.insert(scope.to_string(), earliest);
+        }
+        Ok(self.earliest[scope]
+            .as_deref()
+            .is_some_and(|earliest| hlc_order::compare(earliest, &candidate.hlc) == Ordering::Less))
+    }
 }
 
 #[derive(Default)]
