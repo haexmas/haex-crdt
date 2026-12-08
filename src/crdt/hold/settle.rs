@@ -62,6 +62,7 @@ pub(crate) fn settle(
         candidate,
         reason,
         refetch,
+        received,
     } in held
     {
         let changes = &candidate.changes;
@@ -75,6 +76,7 @@ pub(crate) fn settle(
                 changes,
             },
             *refetch,
+            *received,
         )?;
         outcome.report.held += changes.len();
         outcome.groups.held.push(GroupRef {

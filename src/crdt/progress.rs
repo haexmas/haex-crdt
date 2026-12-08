@@ -19,7 +19,7 @@ use uuid::Uuid;
 use crate::crdt::hlc_order::{self, just_below};
 use crate::crdt::hold::store;
 use crate::error::Result;
-use crate::table_names::TABLE_ORIGIN_PROGRESS;
+use crate::table_names::{TABLE_HELD_GROUPS, TABLE_ORIGIN_PROGRESS};
 
 /// Progress per origin: origin → newest HLC received from it. A missing
 /// origin means nothing was received from it.
@@ -117,23 +117,45 @@ pub(crate) fn read(conn: &Connection) -> Result<ProgressVector> {
 /// lowered to just below every held group marked for a fresh copy. Clears
 /// every floor, because a pull from here sends the refused groups again.
 pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
+    let floors = {
+        let mut statement = conn.prepare(&format!(
+            "SELECT origin, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE floor IS NOT NULL"
+        ))?;
+        statement
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    let mut lower_bounds: BTreeMap<Uuid, String> = floors
+        .into_iter()
+        .filter_map(|(origin, hlc)| Some((Uuid::parse_str(&origin).ok()?, hlc)))
+        .collect();
+    for group in store::all(conn)?.into_iter().filter(|g| g.refetch) {
+        lower_bounds
+            .entry(group.origin)
+            .and_modify(|bound| {
+                if hlc_order::compare(&group.hlc, bound) == Ordering::Less {
+                    *bound = group.hlc.clone();
+                }
+            })
+            .or_insert(group.hlc);
+    }
+    let mut vector = read(conn)?;
+    for (origin, bound) in lower_bounds {
+        let Some(stored) = vector.get(&origin) else {
+            continue;
+        };
+        if hlc_order::compare(stored, &bound) != Ordering::Less {
+            match just_below(&bound) {
+                Some(below) => vector.insert(origin, below),
+                None => vector.remove(&origin),
+            };
+        }
+    }
     conn.execute(
         &format!("UPDATE {TABLE_ORIGIN_PROGRESS} SET floor = NULL"),
         [],
     )?;
-    let mut vector = read(conn)?;
-    for group in store::all(conn)?.into_iter().filter(|g| g.refetch) {
-        let Some(stored) = vector.get(&group.origin) else {
-            continue;
-        };
-        if hlc_order::compare(stored, &group.hlc) == Ordering::Less {
-            continue;
-        }
-        match just_below(&group.hlc) {
-            Some(below) => vector.insert(group.origin, below),
-            None => vector.remove(&group.origin),
-        };
-    }
+    conn.execute(&format!("UPDATE {TABLE_HELD_GROUPS} SET received = 0"), [])?;
     Ok(vector)
 }
 
@@ -148,7 +170,14 @@ pub(crate) fn finish_pull(conn: &Connection, served: &ProgressVector) -> Result<
         };
         let floored = row(conn, group.origin)?.is_some_and(|r| r.floor.is_some());
         if !floored && hlc_order::compare(reached, &group.hlc) != Ordering::Less {
-            store::delete(conn, group.id)?;
+            if group.received {
+                conn.execute(
+                    &format!("UPDATE {TABLE_HELD_GROUPS} SET received = 0 WHERE id = ?1"),
+                    [group.id],
+                )?;
+            } else {
+                store::delete(conn, group.id)?;
+            }
         }
     }
     Ok(())

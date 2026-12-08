@@ -234,8 +234,9 @@ group and lands the value.
    asks for the progress to request, **Then** that origin's value is just
    below the group, and its stored progress is unchanged.
 2. **Given** a pull that brought the origin past the marked group, **When**
-   it commits, **Then** the marked group is gone, whether the fresh copy was
-   applied, held again or no longer contained the change.
+   it commits, **Then** the old marked copy is gone if the peer did not
+   return it; a returned copy is applied or remains held with its new payload
+   and current hold reason.
 3. **Given** a pull that did not reach the marked group, **When** it
    commits, **Then** the mark stays.
 
@@ -305,9 +306,11 @@ group and lands the value.
 
 **Discarding**
 
-- **FR-012**: The crate MUST discard a held group only when every row it
-  writes was deleted locally or by a delete newer than the group, and MUST
-  report every discard.
+- **FR-012**: The crate MUST discard a held group when every row it writes
+  was deleted locally or by a delete newer than the group, and MUST report
+  every discard. It MAY also remove a group marked for refetch when the peer
+  serves through its HLC without returning a replacement copy. A fresh copy
+  received during that pull MUST remain stored if it is held again.
 - **FR-013**: The consumer MUST be able to discard held groups by scope up
   to an HLC, and to list held groups with scope, origin, HLC, reason, size
   and the tables they touch.
@@ -382,9 +385,9 @@ group and lands the value.
   pass.
 - **SC-003**: A consumer that never holds anything (every batch applies)
   pays at most 5% more time per apply call than with 0.5.
-- **SC-004**: Every change that does not land is accounted for: the
-  counters of applied, held, released, discarded, refused and finally
-  skipped changes add up to the changes passed in, in every test.
+- **SC-004**: Every apply call accounts for changes consistently:
+  `applied + held + discarded + refused + every skipped_* == incoming changes + retried changes`.
+  `released` is a subset of applied and is not added separately.
 
 ## Assumptions
 

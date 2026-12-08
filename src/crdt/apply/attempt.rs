@@ -19,11 +19,12 @@ use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
 use crate::crdt::columns::DELETED_ROWS_TABLE;
+use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{after_held, Candidate, Held};
-use crate::crdt::hold::store::row_keys;
 use crate::crdt::hold::HeldReason;
-use crate::error::Result;
+use crate::db::error::DatabaseError;
+use crate::error::{Error, Result};
 
 const BEGIN_ATTEMPT: &str = "SAVEPOINT haex_apply_attempt";
 const END_ATTEMPT: &str = "RELEASE SAVEPOINT haex_apply_attempt";
@@ -52,6 +53,7 @@ impl RowHold {
 /// round.
 pub(crate) fn write_ready(
     tx: &Transaction<'_>,
+    hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     ready: &mut Vec<Candidate>,
     held: &mut Vec<Held>,
@@ -64,6 +66,7 @@ pub(crate) fn write_ready(
         let mut holds = Vec::new();
         let written = run_phases(
             tx,
+            hlc_service,
             policy,
             ready,
             &mut outcome,
@@ -91,37 +94,64 @@ fn hold_rows(
     held: &mut Vec<Held>,
     budget: &mut Budget,
 ) -> Result<()> {
+    let mut made_progress = false;
     for hold in holds {
-        let Some(key) = canonical_row_key(&hold.table_name, &hold.row_pks) else {
-            continue;
-        };
+        let key = canonical_row_key(&hold.table_name, &hold.row_pks).ok_or_else(|| {
+            Error::from(DatabaseError::ValidationError {
+                reason: format!(
+                    "held apply attempt has invalid row identity for {} row {}",
+                    hold.table_name, hold.row_pks
+                ),
+            })
+        })?;
         let reason = hold.reason();
-        let (writes_row, rest): (Vec<Candidate>, Vec<Candidate>) = std::mem::take(ready)
-            .into_iter()
-            .partition(|candidate| row_keys(&candidate.changes).contains(&key));
+        let (writes_row, rest): (Vec<Candidate>, Vec<Candidate>) =
+            std::mem::take(ready).into_iter().partition(|candidate| {
+                candidate.changes.iter().any(|change| {
+                    canonical_row_key(&change.table_name, &change.row_pks).as_ref() == Some(&key)
+                })
+            });
         *ready = rest;
+        made_progress |= !writes_row.is_empty();
         for candidate in writes_row {
+            let refetch = candidate.stored_refetch && !candidate.in_batch;
+            let received = candidate.in_batch;
             let hold = Held {
                 candidate,
                 reason: reason.clone(),
-                refetch: false,
+                refetch,
+                received,
             };
             budget.hold(tx, hold, held)?;
         }
     }
-    budget.enforce(ready, held);
+    if !made_progress {
+        return Err(Error::from(DatabaseError::ValidationError {
+            reason: "held apply attempt made no progress".to_string(),
+        }));
+    }
     let mut kept = Vec::with_capacity(ready.len());
     for candidate in std::mem::take(ready) {
         match after_held(&candidate, held) {
-            Some(reason) => held.push(Held {
-                candidate,
-                reason,
-                refetch: false,
-            }),
+            Some(reason) => {
+                let refetch = candidate.stored_refetch && !candidate.in_batch;
+                let received = candidate.in_batch;
+                budget.hold(
+                    tx,
+                    Held {
+                        candidate,
+                        reason,
+                        refetch,
+                        received,
+                    },
+                    held,
+                )?;
+            }
             None => kept.push(candidate),
         }
     }
     *ready = kept;
+    budget.enforce(ready, held);
     Ok(())
 }
 
@@ -129,6 +159,7 @@ fn hold_rows(
 /// in their HLC order; see the engine's module docs.
 fn run_phases(
     tx: &Transaction<'_>,
+    hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     ready: &[Candidate],
     outcome: &mut ApplyOutcome,
@@ -191,7 +222,13 @@ fn run_phases(
         return Ok(());
     }
 
-    propagate_deleted_rows_to_target_tables(tx, &inbound_delete_ids, &mut outcome.report)?;
+    propagate_deleted_rows_to_target_tables(
+        tx,
+        hlc_service,
+        policy,
+        &inbound_delete_ids,
+        &mut outcome.report,
+    )?;
 
     let shadow = load_delete_shadow_map(tx)?;
     run_phase(

@@ -134,10 +134,17 @@ pub(crate) fn run_batch(
         let candidates = gather(&tx, &changes, retry, &options)?;
         let mut budget = Budget::new(options.limits);
         let (mut ready, mut held) = classify(&tx, candidates, &options, &mut budget)?;
-        let (written, max) = write_ready(&tx, policy, &mut ready, &mut held, &mut budget)?;
+        let (written, max) =
+            write_ready(&tx, hlc_service, policy, &mut ready, &mut held, &mut budget)?;
         outcome = written;
         max_accepted_hlc = max;
         settle(&tx, &ready, &held, &budget, &mut outcome)?;
+        // Retried groups receive internal indices after the caller's batch.
+        // Keep their aggregate counters, but do not expose synthetic indices
+        // through the policy hook or the public outcome.
+        outcome
+            .skipped
+            .retain(|skipped| skipped.input_index < changes.len());
 
         policy.before_commit(&tx, &changes, &outcome)?;
         if let Some(hlc) = &max_accepted_hlc {

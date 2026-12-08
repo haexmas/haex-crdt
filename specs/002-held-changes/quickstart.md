@@ -24,5 +24,5 @@ python3 .code-checks/check.py
 | Hold policy holds a table while a flag is set | the scope's later groups wait as `AfterHeld`; clearing the flag and `retry_held()` applies them in HLC order | US3 |
 | Group marked `Refetch`, column renamed locally | `begin_pull()` asks the origin from just below the group; the fresh copy replaces and releases it | US5 |
 | Random history, random order and batch cuts, random migration points | both stores identical in 1,000 runs | SC-001 |
-| Accounting | counters add up to the changes passed in, in every test | SC-004 |
+| Accounting | `applied + held + discarded + refused + every skipped_*` equals incoming plus retried changes; `released` is a subset of applied | SC-004 |
 | Cost when nothing is held | at most 5% slower than 0.5 per apply call (`benches/` or a timed test against the 0.5 baseline) | SC-003 |

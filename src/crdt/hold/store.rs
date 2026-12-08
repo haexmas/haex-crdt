@@ -29,6 +29,7 @@ pub(crate) struct StoredGroup {
     pub scope: Option<String>,
     pub reason: HeldReason,
     pub refetch: bool,
+    pub received: bool,
     pub bytes: usize,
     pub changes: Vec<ColumnChange>,
 }
@@ -42,7 +43,7 @@ pub(crate) struct NewHeld<'a> {
     pub changes: &'a [ColumnChange],
 }
 
-const COLUMNS: &str = "id, origin, hlc, scope, reason, detail, refetch, bytes, changes";
+const COLUMNS: &str = "id, origin, hlc, scope, reason, detail, refetch, received, bytes, changes";
 
 fn read_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<(StoredRaw, Vec<u8>)> {
     Ok((
@@ -54,9 +55,10 @@ fn read_group(row: &rusqlite::Row<'_>) -> rusqlite::Result<(StoredRaw, Vec<u8>)>
             reason: row.get(4)?,
             detail: row.get(5)?,
             refetch: row.get::<_, i64>(6)? != 0,
-            bytes: row.get::<_, i64>(7)?,
+            received: row.get::<_, i64>(7)? != 0,
+            bytes: row.get::<_, i64>(8)?,
         },
-        row.get(8)?,
+        row.get(9)?,
     ))
 }
 
@@ -68,6 +70,7 @@ struct StoredRaw {
     reason: String,
     detail: Option<String>,
     refetch: bool,
+    received: bool,
     bytes: i64,
 }
 
@@ -90,6 +93,7 @@ fn decode((raw, changes): (StoredRaw, Vec<u8>)) -> Result<StoredGroup> {
         scope: raw.scope,
         reason,
         refetch: raw.refetch,
+        received: raw.received,
         bytes: usize::try_from(raw.bytes).unwrap_or(0),
         changes,
     })
@@ -214,7 +218,12 @@ fn now_ms() -> i64 {
 /// Holds `group`. A group held already under the same `(origin, hlc)` gets
 /// the new changes, scope and reason, and loses its refetch mark (a fresh
 /// copy replaces it); `refetch` marks it again.
-pub(crate) fn put(conn: &Connection, group: &NewHeld<'_>, refetch: bool) -> Result<i64> {
+pub(crate) fn put(
+    conn: &Connection,
+    group: &NewHeld<'_>,
+    refetch: bool,
+    received: bool,
+) -> Result<i64> {
     let (reason, detail) = group.reason.to_columns();
     let changes =
         serde_json::to_vec(group.changes).map_err(|source| DatabaseError::SerializationError {
@@ -225,11 +234,12 @@ pub(crate) fn put(conn: &Connection, group: &NewHeld<'_>, refetch: bool) -> Resu
     let id: i64 = conn.query_row(
         &format!(
             "INSERT INTO {TABLE_HELD_GROUPS} \
-                 (origin, hlc, scope, reason, detail, refetch, bytes, changes, held_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+                 (origin, hlc, scope, reason, detail, refetch, received, bytes, changes, held_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
              ON CONFLICT (origin, hlc) DO UPDATE SET \
                  scope = excluded.scope, reason = excluded.reason, \
                  detail = excluded.detail, refetch = excluded.refetch, \
+                 received = MAX({TABLE_HELD_GROUPS}.received, excluded.received), \
                  bytes = excluded.bytes, changes = excluded.changes \
              RETURNING id"
         ),
@@ -240,6 +250,7 @@ pub(crate) fn put(conn: &Connection, group: &NewHeld<'_>, refetch: bool) -> Resu
             reason,
             detail,
             i64::from(refetch),
+            i64::from(received),
             bytes,
             changes,
             now_ms(),
@@ -311,6 +322,7 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<HeldGroup>> {
             reason: group.reason,
             bytes: group.bytes,
             refetch: group.refetch,
+            received: group.received,
         })
         .collect())
 }

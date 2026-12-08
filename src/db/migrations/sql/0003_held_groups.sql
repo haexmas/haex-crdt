@@ -6,6 +6,7 @@ CREATE TABLE haex_crdt_held_groups_no_sync (
     reason TEXT NOT NULL,
     detail TEXT,
     refetch INTEGER NOT NULL DEFAULT 0,
+    received INTEGER NOT NULL DEFAULT 0,
     bytes INTEGER NOT NULL,
     changes BLOB NOT NULL,
     held_at INTEGER NOT NULL,
