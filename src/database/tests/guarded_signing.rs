@@ -125,3 +125,62 @@ fn a_view_cannot_take_the_name_of_a_crdt_trigger() {
         "{err:?}"
     );
 }
+
+/// The fixtures' vault, unable to sign while `failing` is set.
+struct Flaky {
+    signer: crate::signature::TestSigner,
+    failing: std::sync::atomic::AtomicBool,
+}
+
+impl crate::signature::SignatureProvider for Flaky {
+    fn sign_column(&self, preimage: &[u8]) -> crate::Result<Vec<u8>> {
+        if self.failing.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::db::error::DatabaseError::ValidationError {
+                reason: "test: the provider fails".to_string(),
+            }
+            .into());
+        }
+        self.signer.sign_column(preimage)
+    }
+
+    fn verify_column(&self, preimage: &[u8], sig: &serde_json::Value) -> crate::Verdict {
+        self.signer.verify_column(preimage, sig)
+    }
+
+    fn author_id(&self) -> crate::AuthorId {
+        self.signer.author_id()
+    }
+}
+
+#[test]
+fn a_rename_whose_values_cannot_be_signed_again_is_taken_back() {
+    let flaky = Arc::new(Flaky {
+        signer: crate::signature::TestSigner::new("vault"),
+        failing: false.into(),
+    });
+    let mut fx = Fixture::with_source(source(&[("0001_items", ITEMS)]));
+    fx.config.signature_provider = flaky.clone();
+    let db = Database::open(fx.config.clone()).unwrap();
+    run(&db, &["INSERT INTO items (id, body) VALUES ('a', 'b')"]).unwrap();
+
+    flaky
+        .failing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // The caller goes on after the failed rename and commits.
+    db.write_guarded_with(&allow_all(), SCHEMA, |tx| {
+        assert!(tx
+            .execute("ALTER TABLE items RENAME TO things", params![])
+            .is_err());
+        Ok(())
+    })
+    .unwrap();
+    flaky
+        .failing
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let shipped = db
+        .scan_table_for_local_changes("items", None, ScanFilters::default())
+        .unwrap();
+    assert!(!shipped.is_empty());
+    assert!(shipped.iter().all(super::resend_support::verifies));
+}

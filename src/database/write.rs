@@ -184,21 +184,29 @@ impl CrdtTransaction<'_> {
             }
             return result;
         };
-        let result = result.and_then(|value| {
-            schema::complete(&self.tx, change)?;
-            if let SchemaChange::Altered {
+        let renamed = match change {
+            SchemaChange::Altered {
                 table,
                 renamed_to: Some(new_table),
                 ..
-            } = change
-            {
-                self.signing.rename_pending_table(table, new_table);
+            } => Some((table, new_table)),
+            _ => None,
+        };
+        let result = result.and_then(|value| {
+            schema::complete(&self.tx, change)?;
+            // Inside the savepoint: a provider that fails takes the rename
+            // back with the signatures made so far.
+            if let Some((_, new_table)) = renamed {
                 super::sign_upgrade::resign_table_identity(
                     &self.tx,
                     new_table,
                     self.hlc,
                     self.signature_provider,
                 )?;
+            }
+            schema::release(&self.tx)?;
+            if let Some((table, new_table)) = renamed {
+                self.signing.rename_pending_table(table, new_table);
             }
             Ok(value)
         });
