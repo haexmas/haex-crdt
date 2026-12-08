@@ -242,3 +242,19 @@ fn a_newer_delete_spelt_differently_removes_the_row_an_update_writes() {
 
     assert_eq!(r.count("SELECT COUNT(*) FROM items"), 0);
 }
+
+/// As above without a delete spelt `A`: the update of `A` is no update of a
+/// row the batch deletes and lands in the last phase. The delete spelt
+/// `a`, of a row this store lacks, fans out after it and removes it.
+#[test]
+fn a_newer_delete_spelt_differently_removes_the_row_a_later_write_creates() {
+    let (_s, r, u) = nocase_stores(false);
+    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
+    let update = u.groups(&["items"]).pop().unwrap();
+    let lower = delete_spelt_lower();
+
+    let batch: Vec<crate::ColumnChange> = update.into_iter().chain(lower).collect();
+    r.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(r.count("SELECT COUNT(*) FROM items"), 0);
+}

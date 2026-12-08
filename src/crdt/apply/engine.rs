@@ -22,13 +22,18 @@
 //!         (`attempt.rs`):
 //!             1. delete-log groups
 //!             (then: propagate the inbound delete-log entries whose row
-//!              the batch does not update, freeing their UNIQUE values)
+//!              exists and is not one the batch updates, freeing their
+//!              UNIQUE values)
 //!             2. groups updating a row this batch deletes
 //!             (then: propagate the other inbound delete-log entries into
 //!              the target tables, seeing phase 2's row HLCs; the columns
 //!              of a row a delete loses to are queued for resend, see
 //!              `resurrect`)
 //!             3. every other group
+//!             (then: propagate the entries for a row this store lacks
+//!              that no write of the batch spells as they do; a write
+//!              spelling the key differently, equal under the table's
+//!              collation, may have created it)
 //!         per row group:
 //!             core structural checks + eligibility classification
 //!             policy.prepare_row(tx, row) -> RowDecision
