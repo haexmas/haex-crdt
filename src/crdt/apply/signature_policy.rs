@@ -20,9 +20,12 @@
 //!   that column ([`crate::crdt::apply::SkipReason::Policy`]);
 //! - a row whose INSERT or UPDATE violates a constraint skips that row
 //!   ([`crate::crdt::apply::SkipReason::Constraint`]). A NOT NULL INSERT
-//!   failure happens when a peer edits a row this device deleted and ships
-//!   only the changed columns; a UNIQUE UPDATE failure when two devices
-//!   claim the same value concurrently. The core already retries a UNIQUE
+//!   failure happens when a row arrives without all its NOT NULL columns:
+//!   their last writes came from different transactions and the batches
+//!   split them (as [`crate::paginate_changes`] does by transaction), or a
+//!   peer edited a row this device deleted and ships only the changed
+//!   columns until the rest follows. A UNIQUE UPDATE failure happens when
+//!   two devices claim the same value concurrently. The core already retries a UNIQUE
 //!   conflict that a later row of the same batch resolves. A skipped change
 //!   leaves no trace in local state, so a consumer that keeps it can apply
 //!   it again once the conflicting row has changed.
