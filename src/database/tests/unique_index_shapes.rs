@@ -9,6 +9,7 @@ use super::super::*;
 use super::unique_conflict::{apply, exchange, nothing_held, own_changes, write, Schema};
 use super::{source, Fixture};
 use crate::crdt::apply::ConstraintKind;
+use crate::crdt::hlc::compare_hlc_strings;
 use crate::HeldReason;
 
 const TWO_INDEXES: Schema = (
@@ -241,6 +242,46 @@ fn a_new_composite_primary_key_row_contributes_its_key_to_a_unique_claim() {
     assert_eq!(rows.iter().filter(|row| row[3] == text("claim")).count(), 1);
     assert_eq!(rows.iter().filter(|row| row[3] == Value::Null).count(), 1);
     nothing_held(&[&a, &b]);
+}
+
+#[test]
+fn equal_unique_claim_hlcs_hold_both_rows_without_clearing_either() {
+    let (a, b) = shared(&[TWO_INDEXES], "slug, code");
+    write(&a, "UPDATE items SET slug = 'claim' WHERE id = 'x'");
+    write(&b, "UPDATE items SET slug = 'claim' WHERE id = 'y'");
+    let mut a_claim = own_changes(&a)
+        .into_iter()
+        .find(|change| change.column_name == "slug")
+        .unwrap();
+    let mut b_claim = own_changes(&b)
+        .into_iter()
+        .find(|change| change.column_name == "slug")
+        .unwrap();
+    let equal_hlc = if compare_hlc_strings(&a_claim.hlc_timestamp, &b_claim.hlc_timestamp).is_gt() {
+        a_claim.hlc_timestamp.clone()
+    } else {
+        b_claim.hlc_timestamp.clone()
+    };
+    a_claim.hlc_timestamp = equal_hlc.clone();
+    b_claim.hlc_timestamp = equal_hlc;
+    let a_claim = super::signed(a_claim);
+    let b_claim = super::signed(b_claim);
+
+    let on_a = apply(&a, vec![b_claim]);
+    let on_b = apply(&b, vec![a_claim]);
+
+    assert_eq!(on_a.report.unique_cleared, 0);
+    assert_eq!(on_b.report.unique_cleared, 0);
+    assert_eq!(on_a.report.held, 1);
+    assert_eq!(on_b.report.held, 1);
+    assert_eq!(
+        cells(&a, "slug"),
+        vec![vec![text("x"), text("claim")], vec![text("y"), text("y")]]
+    );
+    assert_eq!(
+        cells(&b, "slug"),
+        vec![vec![text("x"), text("x")], vec![text("y"), text("claim")]]
+    );
 }
 
 #[test]
