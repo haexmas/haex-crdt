@@ -63,6 +63,18 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::RemoteChanges;
 
+/// A column whose HLC changes while preserving a row against a delete.
+/// Policies use this context to update any signature metadata in the same
+/// transaction as the restamp.
+pub struct RestampColumn<'a> {
+    pub table_name: &'a str,
+    pub row_pks: &'a str,
+    pub column_name: &'a str,
+    pub hlc_timestamp: &'a str,
+    pub value: &'a serde_json::Value,
+    pub existing_signature: Option<&'a serde_json::Value>,
+}
+
 use super::policy_types::{ConstraintDecision, RowDecision, RowInput, RowWrite};
 
 /// The transaction-aware extension point for `apply_remote_changes`. See the
@@ -168,18 +180,14 @@ pub trait ApplyPolicy {
     fn restamp_signature(
         &mut self,
         tx: &Transaction<'_>,
-        table_name: &str,
-        row_pks: &str,
-        column_name: &str,
-        hlc_timestamp: &str,
-        value: &serde_json::Value,
-        existing_signature: Option<&serde_json::Value>,
+        column: RestampColumn<'_>,
     ) -> Result<Option<serde_json::Value>> {
-        let _ = (tx, table_name, row_pks, column_name, hlc_timestamp, value);
-        if existing_signature.is_some() {
+        let _ = (tx, column.row_pks, column.hlc_timestamp, column.value);
+        if column.existing_signature.is_some() {
             return Err(DatabaseError::ValidationError {
                 reason: format!(
-                    "apply policy cannot re-sign {table_name}.{column_name} during resurrection"
+                    "apply policy cannot re-sign {}.{} during resurrection",
+                    column.table_name, column.column_name
                 ),
             }
             .into());
