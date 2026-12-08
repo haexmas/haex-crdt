@@ -14,7 +14,7 @@
 use crate::crdt::sign::commit::sign_pending;
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
-use sqlparser::ast::{Statement, TableFactor, TableObject};
+use sqlparser::ast::{ObjectType, Statement, TableFactor, TableObject};
 
 use super::guard::{
     run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
@@ -53,10 +53,12 @@ pub struct CrdtTransaction<'a> {
     aborted: Option<String>,
 }
 
-/// The SQL to run for one statement and the schema change it makes.
+/// The SQL to run for one statement, the schema change it makes and
+/// whether it drops a table.
 struct PreparedStatement {
     sql: String,
     schema: Option<SchemaChange>,
+    drops_table: bool,
 }
 
 impl CrdtTransaction<'_> {
@@ -174,7 +176,10 @@ impl CrdtTransaction<'_> {
             }
         };
         let Some(change) = &prepared.schema else {
-            if result.is_ok() {
+            // Only a dropped table leaves pending columns without a row to
+            // sign; looking for one after every statement would make a bulk
+            // write quadratic.
+            if prepared.drops_table && result.is_ok() {
                 self.signing.remove_pending_for_missing_tables(&self.tx)?;
             }
             return result;
@@ -200,8 +205,6 @@ impl CrdtTransaction<'_> {
         if result.is_err() {
             schema::rollback(&self.tx);
             self.note_rollback();
-        } else {
-            self.signing.remove_pending_for_missing_tables(&self.tx)?;
         }
         result
     }
@@ -215,8 +218,16 @@ impl CrdtTransaction<'_> {
             return Ok(PreparedStatement {
                 sql: sql.to_string(),
                 schema: None,
+                drops_table: false,
             });
         }
+        let drops_table = matches!(
+            statement,
+            Statement::Drop {
+                object_type: ObjectType::Table,
+                ..
+            }
+        );
         reject_primary_key_update(&self.tx, &statement)?;
         self.charge(params)?;
         schema::check_alter(&statement)?;
@@ -224,11 +235,16 @@ impl CrdtTransaction<'_> {
             return Ok(PreparedStatement {
                 sql: strip_main_schema_prefix(&statement.to_string()),
                 schema: None,
+                drops_table,
             });
         }
         let (_hlc, sql, changed) = transform_write(&self.tx, self.hlc, &mut statement)?;
         let schema = changed.and_then(|table| SchemaChange::of(&statement, table));
-        Ok(PreparedStatement { sql, schema })
+        Ok(PreparedStatement {
+            sql,
+            schema,
+            drops_table,
+        })
     }
 
     /// Turns the result of the caller's statement into the crate's result:
