@@ -140,6 +140,55 @@ fn violations_of_distinct_foreign_keys_to_the_same_parent_do_not_offset() {
 }
 
 #[test]
+fn foreign_keys_to_distinct_parent_columns_do_not_offset() {
+    let items = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT UNIQUE);",
+    );
+    let links = (
+        "0002_links",
+        "CREATE TABLE links (id TEXT PRIMARY KEY NOT NULL, ref TEXT REFERENCES items(id));",
+    );
+    let fx = Fixture::with_source(source(&[items, links]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    db.with_locked_conn(|conn| {
+        conn.execute("PRAGMA foreign_keys = OFF", [])?;
+        conn.execute(
+            "INSERT INTO links (id, ref) VALUES ('l1', 'gone1'), ('l2', 'gone2')",
+            [],
+        )?;
+        conn.execute("PRAGMA foreign_keys = ON", [])?;
+        Ok(())
+    })
+    .unwrap();
+    drop(db);
+
+    let err = reopen_with(
+        &fx,
+        &[
+            items,
+            links,
+            (
+                "0003_rebuild_links",
+                "CREATE TABLE __new_links (id TEXT PRIMARY KEY NOT NULL, ref TEXT REFERENCES items(title));
+--> statement-breakpoint
+INSERT INTO __new_links (id, ref) SELECT id, ref FROM links WHERE id = 'l1';
+--> statement-breakpoint
+INSERT INTO __new_links (id, ref) VALUES ('l3', 'missing');
+--> statement-breakpoint
+DROP TABLE links;
+--> statement-breakpoint
+ALTER TABLE __new_links RENAME TO links;",
+            ),
+        ],
+    )
+    .err()
+    .expect("a new violation on a different parent column must fail");
+
+    assert_fk_failure(err, "links");
+}
+
+#[test]
 fn a_rebuild_that_adds_a_foreign_key_to_a_table_with_an_orphan_passes() {
     let fx = store_with_an_orphan();
 

@@ -348,13 +348,14 @@ fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
 }
 
 /// Rows without a parent, counted per child table, parent table and the
-/// child columns of the foreign key, as `PRAGMA foreign_key_check` reports
-/// them.
+/// ordered child-to-parent column mapping of the foreign key, as
+/// `PRAGMA foreign_key_check` reports them.
 ///
-/// The columns, not the foreign key id, tell two foreign keys of one table
-/// apart: SQLite numbers the foreign keys by their place in the table's
-/// definition, so a rebuild that adds one renumbers the others.
-pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, String), usize>;
+/// The column mapping, not the foreign key id, identifies a constraint across
+/// schema rebuilds: SQLite numbers foreign keys by their place in the table's
+/// definition, so adding one renumbers the others.
+pub(crate) type ForeignKeyViolations =
+    BTreeMap<(String, String, Vec<(Option<String>, Option<String>)>), usize>;
 
 /// Counts the rows without a parent in the whole database. Taken before a
 /// write that changes the schema, it is the baseline of
@@ -362,23 +363,41 @@ pub(crate) type ForeignKeyViolations = BTreeMap<(String, String, String), usize>
 pub(crate) fn foreign_key_violations(
     conn: &Connection,
 ) -> Result<ForeignKeyViolations, DatabaseError> {
-    let mut statement = conn.prepare(
-        "SELECT c.\"table\", c.parent, \
-                (SELECT group_concat(k.\"from\", ',') FROM \
-                    (SELECT \"from\" FROM pragma_foreign_key_list(c.\"table\") \
-                     WHERE id = c.fkid ORDER BY seq) AS k) \
-         FROM pragma_foreign_key_check AS c",
-    )?;
+    let mut statement =
+        conn.prepare("SELECT \"table\", parent, fkid FROM pragma_foreign_key_check")?;
     let mut rows = statement.query([])?;
-    let mut violations = ForeignKeyViolations::new();
+    let mut raw_violations = BTreeMap::new();
     while let Some(row) = rows.next()? {
-        *violations
+        *raw_violations
             .entry((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                row.get::<_, i64>(2)?,
             ))
-            .or_default() += 1;
+            .or_insert(0usize) += 1;
+    }
+    drop(rows);
+    drop(statement);
+
+    let mut foreign_key_columns = BTreeMap::new();
+    let mut violations = ForeignKeyViolations::new();
+    for ((table, parent, foreign_key_id), count) in raw_violations {
+        let cache_key = (table.clone(), foreign_key_id);
+        if !foreign_key_columns.contains_key(&cache_key) {
+            let mut columns = conn.prepare(
+                "SELECT \"from\", \"to\" \
+                 FROM pragma_foreign_key_list(?1) \
+                 WHERE id = ?2 ORDER BY seq",
+            )?;
+            let mapping = columns
+                .query_map(rusqlite::params![table, foreign_key_id], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<Result<Vec<(Option<String>, Option<String>)>, _>>()?;
+            foreign_key_columns.insert(cache_key.clone(), mapping);
+        }
+        let mapping = foreign_key_columns[&cache_key].clone();
+        *violations.entry((table, parent, mapping)).or_default() += count;
     }
     Ok(violations)
 }
@@ -401,7 +420,7 @@ pub(crate) fn foreign_key_check(
     let tables: BTreeSet<String> = foreign_key_violations(tx)?
         .into_iter()
         .filter(|(key, count)| *count > before.get(key).copied().unwrap_or(0))
-        .map(|((table, _parent, _columns), _)| table)
+        .map(|((table, _parent, _mapping), _)| table)
         .collect();
     if tables.is_empty() {
         return Ok(());
