@@ -46,6 +46,50 @@ pub type RemoteChanges = Vec<ColumnChange>;
 /// Signs and verifies per-column CRDT payloads. Provides a batch-level
 /// policy hook that runs before the apply transaction is opened.
 ///
+/// Every store needs a provider that really signs: there is no switch that
+/// turns signing off in an application build. The no-op provider exists
+/// only with the `test-support` feature, for a consumer's dev-dependencies:
+///
+#[cfg_attr(
+    not(feature = "test-support"),
+    doc = "```compile_fail
+let provider = haex_crdt::NoopSignatureProvider;
+```"
+)]
+#[cfg_attr(
+    feature = "test-support",
+    doc = "```
+let provider = haex_crdt::NoopSignatureProvider;
+```"
+)]
+///
+/// # What is signed
+///
+/// One signature per column change, over its signed data
+/// ([`crate::column_sig_preimage_from_parts`]): the table, the row's
+/// canonical key ([`ColumnChange::row_pks`]), the column, the change's own
+/// HLC and its value, each length-prefixed. The delivery stamp
+/// ([`ColumnChange::delivered_at`]) is not signed: it decides only when a
+/// change is delivered, never which value wins.
+///
+/// # Local signatures
+///
+/// The crate stores what [`SignatureProvider::sign_column`] or
+/// [`SignatureProvider::sign_columns`] returned as a lowercase hex string,
+/// in the row's signature map under the column's name. The scanner ships
+/// that string unchanged as [`ColumnChange::sig`], and a resend forwards it
+/// unchanged, so `verify_column` on the receiving side gets the same JSON
+/// string the signing store wrote. A provider whose signatures are not
+/// bytes can still encode them as bytes; the crate never reads them.
+///
+/// # Verdicts
+///
+/// [`SignatureProvider::verify_column`] answers one of three
+/// [`Verdict`]s: `Valid` applies the change, `UnknownSigner` holds its
+/// group until the provider knows the signer, and `Invalid` refuses its
+/// group. A change without a signature, or with a JSON `null`, is invalid
+/// without asking the provider.
+///
 /// # Trust contract (plan §4.2)
 ///
 /// - `apply_remote_changes` has a two-stage apply path. First a
@@ -133,10 +177,11 @@ pub trait SignatureProvider: Send + Sync {
     }
 }
 
-/// No-op provider, for tests only (feature `test-support`). Signs with empty payloads; accepts absent or JSON-`null`
-/// signatures and rejects everything else. See the trust contract on
-/// [`SignatureProvider`] — this provider requires an already-authenticated
-/// transport.
+/// No-op provider, for tests only (feature `test-support`). It returns an
+/// empty signature, which the crate refuses, so a write through it fails;
+/// it answers `Valid` for a JSON-`null` signature and `Invalid` for every
+/// other. Use it to test what happens around verification, and
+/// [`TestSigner`] for anything that writes.
 #[cfg(any(test, feature = "test-support"))]
 pub struct NoopSignatureProvider;
 

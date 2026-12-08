@@ -571,17 +571,26 @@ overtakes the newer write.
 
 **Independent test**: T053.
 
-- [ ] T053 [P] [US5] A `compile_fail` doc test on `SignatureProvider`
+- [X] T053 [P] [US5] A `compile_fail` doc test on `SignatureProvider`
   (`src/signature.rs`) that names `NoopSignatureProvider`.
   - CI runs `cargo test --doc` without `test-support`, so it must fail to
     compile there (US5-1, FR-023).
   - A `test-support` build names it in `src/signature/tests.rs` (US5-2).
-- [ ] T054 [US5] Document the provider contract on `SignatureProvider`:
+- [X] T054 [US5] Document the provider contract on `SignatureProvider`:
   - what is signed;
   - the three verdicts;
   - that a missing signature is invalid;
   - how local signatures are encoded;
   - that `sign_columns` is called once per transaction (FR-024).
+
+
+**Implementation notes (Phase 8)**:
+
+- The doc example is `compile_fail` without `test-support` and an ordinary
+  example with it (`cfg_attr` on the doc attribute), so `cargo test --doc`
+  passes on both feature sets and fails to compile only where it must.
+- `Error::UnexpectedSignatureUnderNoop` is removed: since verification
+  answers with a `Verdict`, nothing raised it.
 
 ---
 

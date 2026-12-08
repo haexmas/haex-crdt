@@ -30,13 +30,6 @@ pub enum Error {
     // A change whose signature does not verify no longer fails the batch:
     // its group is refused (`RefusalReason::Signature`) or held
     // (`HeldReason::UnknownSigner`), spec 003.
-    /// A `NoopSignatureProvider` was asked to verify a non-empty signature.
-    /// The no-op provider accepts only empty signatures; a non-empty payload
-    /// implies the peer signed with a real provider and the local vault must
-    /// upgrade to a real provider before applying.
-    #[error("unexpected non-empty signature under NoopSignatureProvider")]
-    UnexpectedSignatureUnderNoop,
-
     // ---- remote clock drift contract (plan §4.2) -----------------------------
     /// A change in an `apply_remote_changes` batch carried an HLC timestamp
     /// more than [`crate::MAX_REMOTE_HLC_DRIFT`] beyond local now. A

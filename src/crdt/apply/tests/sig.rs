@@ -79,7 +79,7 @@ impl SignatureProvider for HookProvider {
     fn on_before_apply(&self, _changes: &RemoteChanges) -> Result<()> {
         self.hook_fired.store(true, Ordering::Relaxed);
         if self.reject {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Err(Error::Hlc("vetoed by the hook".into()))
         } else {
             Ok(())
         }
@@ -105,7 +105,7 @@ fn on_before_apply_rejection_aborts_the_batch_before_any_write() {
         &mut SignatureApplyPolicy::new(&provider),
     )
     .unwrap_err();
-    assert!(matches!(err, Error::UnexpectedSignatureUnderNoop));
+    assert!(matches!(err, Error::Hlc(ref reason) if reason == "vetoed by the hook"));
     assert!(fired.load(Ordering::Relaxed), "hook must have fired");
     let count: i64 = conn
         .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
