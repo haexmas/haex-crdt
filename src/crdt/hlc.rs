@@ -250,9 +250,9 @@ impl HlcService {
     /// `new_timestamp` could put it ahead of a write a peer made after those
     /// claims and has not sent yet, and that write would then lose LWW
     /// against the clear. So the stamp starts immediately after `remote`,
-    /// unless this store already persisted a timestamp beyond it; then the
-    /// store's own HLC order is kept. The local HLC still observes `remote`,
-    /// so later local timestamps stay monotonic.
+    /// unconditionally. The local HLC still observes `remote`, so later
+    /// local timestamps stay monotonic; persistence keeps its high-water
+    /// mark, which may be later than this causal clear stamp.
     pub(crate) fn timestamp_after_and_persist(
         &self,
         tx: &Transaction<'_>,
@@ -261,7 +261,6 @@ impl HlcService {
         let remote_ts = Timestamp::from_str(remote).map_err(|e| {
             HlcError::Parse(format!("Failed to parse remote HLC '{remote}': {e:?}"))
         })?;
-        let persisted = Self::load_last_timestamp(tx)?;
         let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
         let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
         hlc.update_with_timestamp(&remote_ts).map_err(|e| {
@@ -271,17 +270,13 @@ impl HlcService {
             }
         })?;
 
-        let timestamp = if persisted.as_ref().is_some_and(|last| last > &remote_ts) {
-            hlc.new_timestamp()
-        } else {
-            let next_time = remote_ts
-                .get_time()
-                .as_u64()
-                .checked_add(1)
-                .ok_or_else(|| HlcError::Parse("remote HLC successor overflowed".to_string()))?;
-            Timestamp::new(NTP64(next_time), *hlc.get_id())
-        };
-        Self::persist_timestamp(tx, &timestamp)?;
+        let next_time = remote_ts
+            .get_time()
+            .as_u64()
+            .checked_add(1)
+            .ok_or_else(|| HlcError::Parse("remote HLC successor overflowed".to_string()))?;
+        let timestamp = Timestamp::new(NTP64(next_time), *hlc.get_id());
+        Self::persist_remote_timestamp(tx, &timestamp.to_string())?;
         Ok(timestamp)
     }
 

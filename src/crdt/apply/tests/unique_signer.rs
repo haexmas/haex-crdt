@@ -100,6 +100,37 @@ fn the_clear_is_stamped_after_the_claims_and_signed_by_this_store() {
     assert_eq!(signer.verify_column(&preimage, &sig), Verdict::Valid);
 }
 
+#[test]
+fn a_later_persisted_hlc_does_not_move_the_clear_past_unseen_claims() {
+    let (mut conn, hlc, _) = make_fixture();
+    let high_water = hlc_ahead_of_now(&hlc, Duration::from_secs(5 * 60));
+    hlc.advance_past_remote(&high_water).unwrap();
+    let tx = conn.transaction().unwrap();
+    HlcService::persist_remote_timestamp(&tx, &high_water).unwrap();
+    tx.commit().unwrap();
+
+    let signer = TestSigner::new("local");
+    let (outcome, newest_claim) = collide(&mut conn, &hlc, &mut SignatureApplyPolicy::new(&signer));
+
+    assert_eq!(outcome.report.unique_cleared, 1);
+    let (_, clear_stamp, _) = stored_b(&conn);
+    let (claim_time, _) = newest_claim.split_once('/').unwrap();
+    let (clear_time, _) = clear_stamp.split_once('/').unwrap();
+    assert_eq!(
+        clear_time.parse::<u64>().unwrap(),
+        claim_time.parse::<u64>().unwrap() + 1
+    );
+
+    let delivery: String = conn
+        .query_row(
+            "SELECT delivered_at FROM haex_crdt_resend_no_sync WHERE table_name = 'items' AND row_pks = '{\"id\":\"b\"}' AND column_name = 'email'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(hlc_is_newer(&delivery, &high_water));
+}
+
 /// [`SignatureApplyPolicy`] without its local signer.
 struct WithoutLocalSigner<'a>(SignatureApplyPolicy<'a>);
 

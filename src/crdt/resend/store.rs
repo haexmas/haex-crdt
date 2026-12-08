@@ -32,6 +32,39 @@ pub(crate) fn queue(
     queue_kept_against(conn, table, row_key, column, delivered_at, None)
 }
 
+/// Refreshes an existing resend entry after a local write whose causal HLC
+/// can be older than this store's persisted cursor. Its delivery marker must
+/// pass that cursor so incremental scans still ship the current cell.
+pub(crate) fn queue_local_write(
+    conn: &Connection,
+    table: &str,
+    row_key: &str,
+    column: &str,
+    delivered_at: &str,
+) -> Result<bool, DatabaseError> {
+    let scheduled = conn.execute(
+        &format!(
+            "INSERT INTO {TABLE_RESEND} \
+                 (table_name, row_pks, column_name, delivered_at, kept_against) \
+             VALUES (?1, ?2, ?3, ?4, NULL) \
+             ON CONFLICT (table_name, row_pks, column_name) DO UPDATE SET \
+                 delivered_at = excluded.delivered_at"
+        ),
+        params![table, row_key, column, delivered_at],
+    )?;
+    if scheduled > 0 {
+        conn.execute(
+            &format!(
+                "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
+                 VALUES (?1, datetime('now')) \
+                 ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified"
+            ),
+            [table],
+        )?;
+    }
+    Ok(scheduled > 0)
+}
+
 /// Queues a resend caused by keeping a row against a delete. The last delete
 /// HLC is recorded so a replay does not queue it again, while a later delete
 /// moves it to a new delivery stamp. That stamp is newer than the delete, so

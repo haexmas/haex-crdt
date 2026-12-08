@@ -76,7 +76,8 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 **Goal**: `NOT NULL`, partial and expression `UNIQUE` indexes behave as in spec 002.
 
-**Independent test**: `cargo test --features raw-connection unique_conflict held`.
+**Independent test**: run `cargo test --features raw-connection unique_conflict`
+and `cargo test --features raw-connection held` separately.
 
 - [X] T013 [P] [US3] Add tests in `src/database/tests/unique_index_shapes.rs` for a partial index (`CREATE UNIQUE INDEX … WHERE slug IS NOT NULL AND n > 0`) and an expression index (`CREATE UNIQUE INDEX … ON notes(lower(slug))`): a two-store collision leaves each store with its own claim, one held group whose reason is `Constraint(Unique)`, and `unique_cleared == 0` (US3-2, FR-005).
 - [X] T014 [US3] Confirm `a_collision_on_a_not_null_unique_column_stays_held` asserts `unique_cleared == 0` and the held reason; run every existing held-constraint test unchanged (SC-003).
@@ -87,7 +88,7 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 ## Phase 5: Polish and cross-cutting
 
-- [X] T015 Run the sync model with the slug column: `PROPTEST_CASES=1000 cargo test --release --test sync_model` (target dir outside `/tmp`); all four properties pass (SC-001). Keep any new regression seed in `tests/proptest-regressions/main.txt`.
+- [X] T015 Run the sync model with the slug column: `PROPTEST_CASES=1000 cargo test --release --features test-support --test sync_model` (target dir outside `/tmp`); all four properties pass (SC-001). Keep any new regression seed in `tests/proptest-regressions/main.txt`.
 - [X] T016 [P] FR-008 in `README.md`: a short section on `UNIQUE` collisions: the newer claim keeps the value, the store holding it clears the older claim to `NULL` as its own write, `NOT NULL`/partial/expression indexes stay held, an apply can leave a clear to push (`unique_cleared`).
 - [X] T017 [P] FR-008 in the docs of `ApplyPolicy::on_constraint` in `src/crdt/apply/policy.rs` and the module doc of `src/crdt/apply/signature_policy.rs`: which `UNIQUE` refusals still reach the hook after LWW resolution.
 - [X] T018 Run the quickstart checks: `cargo fmt --all --check`, clippy `--lib --tests` with `-D warnings` on both feature sets, `cargo test` on both, `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`, `python3 .code-checks/check.py` and `--commits origin/main..HEAD`; remove `.code-checks/__pycache__` afterwards; `wc -l` of `unique.rs`, `phase.rs`, `report.rs` below 500.

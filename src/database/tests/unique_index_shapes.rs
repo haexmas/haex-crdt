@@ -48,6 +48,10 @@ const EXPLICIT_NOCASE: [Schema; 2] = [
         "CREATE UNIQUE INDEX items_slug_nocase ON items (slug COLLATE NOCASE);",
     ),
 ];
+const COMPOSITE_PK: Schema = (
+    "0001_items",
+    "CREATE TABLE items (tenant TEXT NOT NULL, id TEXT NOT NULL, slug TEXT, PRIMARY KEY (tenant, id), UNIQUE (tenant, slug));",
+);
 
 fn open(migrations: &[Schema]) -> Database {
     Database::open(Fixture::with_source(source(migrations)).config).unwrap()
@@ -215,4 +219,43 @@ fn a_composite_collision_clears_an_unchanged_nullable_column() {
     assert_eq!(cells(&b, "a, b"), cells(&a, "a, b"));
     assert_eq!(cleared, (0, 1));
     nothing_held(&[&a, &b]);
+}
+
+#[test]
+fn a_new_composite_primary_key_row_contributes_its_key_to_a_unique_claim() {
+    let (a, b) = (open(&[COMPOSITE_PK]), open(&[COMPOSITE_PK]));
+    write(
+        &a,
+        "INSERT INTO items (tenant, id, slug) VALUES ('t', 'x', 'claim')",
+    );
+    write(
+        &b,
+        "INSERT INTO items (tenant, id, slug) VALUES ('t', 'y', 'claim')",
+    );
+
+    let cleared = exchange(&a, &b);
+
+    assert_eq!(cleared, (0, 1));
+    let rows = cells(&a, "tenant, id, slug");
+    assert_eq!(rows, cells(&b, "tenant, id, slug"));
+    assert_eq!(rows.iter().filter(|row| row[3] == text("claim")).count(), 1);
+    assert_eq!(rows.iter().filter(|row| row[3] == Value::Null).count(), 1);
+    nothing_held(&[&a, &b]);
+}
+
+#[test]
+fn a_trigger_that_ignores_the_clear_aborts_instead_of_reporting_it() {
+    let (a, b) = shared(&[TWO_INDEXES], "slug, code");
+    write(&a, "UPDATE items SET slug = 'claim' WHERE id = 'x'");
+    write(&b, "UPDATE items SET slug = 'claim' WHERE id = 'y'");
+    write(
+        &b,
+        "CREATE TRIGGER ignore_unique_clear BEFORE UPDATE OF slug ON items WHEN NEW.slug IS NULL BEGIN SELECT RAISE(IGNORE); END",
+    );
+
+    let err = b.apply_remote_changes(own_changes(&a)).unwrap_err();
+    assert!(
+        format!("{err:?}").contains("StatementChangedRows(0)"),
+        "{err:?}"
+    );
 }
