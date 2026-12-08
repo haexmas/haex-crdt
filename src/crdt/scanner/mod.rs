@@ -33,6 +33,7 @@ mod emit;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::emit::emit_row_changes;
+pub(crate) use crate::crdt::scanner::emit::shipped_hlc;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier, ColumnInfo};
 use crate::db::core::execute::MAX_CRDT_TRANSACTION_BYTES;
 use crate::db::error::DatabaseError;
@@ -189,8 +190,10 @@ pub struct ScanFilters<'a> {
 ///
 /// - `after_hlc` — exclusive lower bound on the per-column HLC. `None`
 ///   emits every column with a usable HLC (fresh scan / full snapshot).
-///   The row-level HLC is used as fallback when a column is missing
-///   from the column-HLC map; empty-string HLCs are treated as absent.
+///   A column ships under its own HLC; one missing from a non-empty
+///   column-HLC map ships nothing, and the row-level HLC stands in only
+///   for a row whose map is missing or empty (see `emit::shipped_hlc`).
+///   Empty-string HLCs are treated as absent.
 /// - `filters` — the three content-agnostic row/column restrictions; see
 ///   [`ScanFilters`] and its fields for the semantics of each.
 ///
