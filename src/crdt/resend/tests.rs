@@ -10,6 +10,10 @@ fn queue_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
         .unwrap();
+    conn.execute_batch(include_str!(
+        "../../db/migrations/sql/0006_resend_kept_against.sql"
+    ))
+    .unwrap();
     conn.execute_batch(&format!(
         "CREATE TABLE {TABLE_CRDT_DIRTY_TABLES} (
              table_name TEXT PRIMARY KEY NOT NULL,

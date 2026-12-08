@@ -98,6 +98,6 @@ fn only_the_groups_that_do_not_verify_are_refused_or_held() {
     assert_eq!(held[0].hlc, hlc[1]);
     assert_eq!(held[0].reason, HeldReason::UnknownSigner);
     // US2-6: refused signatures cannot authenticate a delivery frontier.
-    assert_eq!(db.progress().unwrap()[&origin], hlc[1]);
-    assert_eq!(db.begin_pull().unwrap()[&origin], hlc[1]);
+    assert!(!db.progress().unwrap().contains_key(&origin));
+    assert!(!db.begin_pull().unwrap().contains_key(&origin));
 }
