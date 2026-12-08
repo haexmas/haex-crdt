@@ -203,7 +203,7 @@ pub(crate) fn rollback(tx: &Transaction) {
 /// older than any real write, so a value another device wrote to the column
 /// wins over the default every existing row received, while the default
 /// still ships and fills the column on a device that never wrote it.
-const NEW_COLUMN_BASELINE_HLC: &str = "0/01";
+const NEW_COLUMN_BASELINE_HLC: &str = "0/1";
 
 /// Gives every existing row of `table` the baseline HLC for the columns an
 /// `ALTER TABLE ... ADD COLUMN` added, and signs the default under it (in a
