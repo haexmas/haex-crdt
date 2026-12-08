@@ -101,6 +101,11 @@ pub fn apply_remote_changes(
 /// for the sequence and the plan §4.2 trust contract, and `policy.rs` for
 /// the extension points and their usage contract. `options` sets what the
 /// store may hold of groups that cannot apply yet (spec 002).
+///
+/// Changes form transaction groups by their delivery HLC
+/// ([`crate::ColumnChange::delivery_hlc`]). A group with a change that does
+/// not verify is refused, or held while its signer is unknown; the rest of
+/// the batch applies (spec 003).
 pub fn apply_remote_changes_with(
     conn: &mut Connection,
     changes: RemoteChanges,

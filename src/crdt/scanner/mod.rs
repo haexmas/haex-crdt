@@ -77,6 +77,8 @@ pub struct ColumnChange {
     /// canonical encoding contract.
     pub row_pks: String,
     pub column_name: String,
+    /// HLC of the write that set this value. It decides which value wins
+    /// and is part of the signed data.
     pub hlc_timestamp: String,
     /// The column's value: NULL, number and TEXT map to the plain JSON
     /// counterpart; a BLOB is the tagged object `{"$blob_hex":"<lowercase
@@ -84,11 +86,12 @@ pub struct ColumnChange {
     /// BLOB.
     pub value: JsonValue,
     pub device_id: String,
-    /// Raw entry from the column-signature map keyed by `column_name` if
-    /// present. The crate does not decode this — consumers own the shape
-    /// via their [`crate::signature::SignatureProvider`] (haex-vault
-    /// stores per-space nested `{space: sig}`, plain deployments store the
-    /// sig directly).
+    /// The column's signature, as the writing store's
+    /// [`crate::signature::SignatureProvider`] made it: its bytes as a
+    /// lowercase hex string, forwarded unchanged by every resend. The crate
+    /// never decodes it; the receiving provider does. A scan ships every
+    /// change with one, and a received change without one is refused
+    /// (spec 003).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sig: Option<JsonValue>,
     /// HLC of the store that ships this change, when it differs from the
