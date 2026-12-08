@@ -17,6 +17,7 @@
 
 use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc_order;
+use crate::crdt::resend;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
 use crate::table_names::TABLE_CRDT_CONFIGS;
@@ -124,7 +125,9 @@ pub struct CleanupResult {
 // Cleanup entry point
 // -----------------------------------------------------------------------
 
-/// Prunes old delete-log entries per `policy`.
+/// Prunes old delete-log entries per `policy`, and the resend entries
+/// whose delivery HLC is older than the same cutoff (all of them under
+/// [`RetentionPolicy::All`]).
 ///
 /// Runs inside a single transaction. The optional `before_prune` hook
 /// runs BEFORE the DELETE inside the same transaction, receiving the max
@@ -181,6 +184,9 @@ where
                 tx.execute(&sql, [hlc_order::u64_time_key(cutoff)])?
             }
         };
+        // Resend entries age out with the delete log: a peer that is behind
+        // by more than the retention gets the delete log's gap anyway.
+        resend::prune(&tx, cutoff)?;
 
         tx.commit()?;
         Ok(CleanupResult {

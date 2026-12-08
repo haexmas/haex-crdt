@@ -55,6 +55,8 @@ fn setup_bookkeeping(conn: &Connection) {
          );"
     ))
     .expect("bookkeeping");
+    conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
 }
 
 fn register_udfs(conn: &Connection, hlc: HlcService) {

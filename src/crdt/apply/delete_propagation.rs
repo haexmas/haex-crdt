@@ -22,6 +22,8 @@ use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
 use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
+use crate::crdt::resend;
+use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
@@ -247,6 +249,14 @@ pub fn propagate_deleted_rows_to_target_tables(
 
         let delete_sql = format!("DELETE FROM \"{target_table}\" WHERE {where_clause}");
         tx.execute(&delete_sql, param_refs.as_slice())?;
+        // The triggers are off, so the row's resend entries go here.
+        let row_key = row_key_json(
+            schema
+                .iter()
+                .filter(|c| c.is_pk)
+                .filter_map(|c| Some((c.name.as_str(), row_pks.get(&c.name)?))),
+        )?;
+        resend::remove_row(tx, &target_table, &row_key)?;
     }
     Ok(())
 }

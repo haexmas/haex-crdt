@@ -106,10 +106,9 @@ pub(crate) fn gather(
     let any_held = store::any(conn)?;
     let mut by_hlc: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, change) in batch.iter().enumerate() {
-        by_hlc
-            .entry(change.hlc_timestamp.as_str())
-            .or_default()
-            .push(index);
+        // A resend is held, refused and progressed as the delivery of the
+        // store that ships it (spec 003, R6).
+        by_hlc.entry(change.delivery_hlc()).or_default().push(index);
     }
     let mut candidates = Vec::with_capacity(by_hlc.len());
     for (hlc, indices) in by_hlc {

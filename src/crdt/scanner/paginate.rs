@@ -24,18 +24,21 @@ pub trait Paginable: Serialize {
     fn transaction_hlc(&self) -> &str;
 }
 
+/// A change is paged by its delivery HLC: a resend travels as one
+/// delivery of the store that ships it, whatever its own HLCs are.
 impl Paginable for ColumnChange {
     fn transaction_hlc(&self) -> &str {
-        &self.hlc_timestamp
+        self.delivery_hlc()
     }
 }
 
 /// Packs whole transaction-HLC groups into pages that fit `page_budget`
 /// bytes, returning `(page, has_more)`. Pure and deterministic — no I/O.
 ///
-/// HLC equals one source transaction, so all changes sharing an
-/// `hlc_timestamp` belong to one transaction and are never split across a
-/// page boundary. Groups are emitted in ascending HLC order (matching the
+/// HLC equals one source transaction, so all changes sharing a
+/// [`Paginable::transaction_hlc`] belong to one transaction and are never
+/// split across a page boundary. For a [`ColumnChange`] that is its
+/// delivery HLC, so a resend travels as one delivery. Groups are emitted in ascending HLC order (matching the
 /// scanner's global ordering), so a client can resume the next page at
 /// the max HLC of the page just received — the cursor stays HLC-only.
 ///

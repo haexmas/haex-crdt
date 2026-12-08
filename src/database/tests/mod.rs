@@ -19,6 +19,9 @@
 //! - [`signed_write_errors`] — a write the provider cannot sign fails
 //! - [`signed_apply`], [`signed_retry`], [`signed_batch`] — a change that
 //!   does not verify refuses or holds only its own group
+//! - [`resend_delivery`], [`resend_prune`] — queued columns ship, page,
+//!   apply and progress as a delivery of the resending store, and go with
+//!   retention and their row
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
 //! - [`guarded`] — `write_guarded` / `read_guarded`: authorizer window,
@@ -69,6 +72,8 @@ mod partial_row;
 mod pk_update;
 mod progress;
 mod reinsert;
+mod resend_delivery;
+mod resend_prune;
 mod signed_apply;
 mod signed_batch;
 mod signed_retry;

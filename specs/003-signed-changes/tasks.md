@@ -354,7 +354,7 @@ scanner.
 
 **Independent test**: T033.
 
-- [ ] T033 [P] `src/crdt/resend/tests/delivery.rs`. A queued column:
+- [X] T033 [P] `src/crdt/resend/tests/delivery.rs`. A queued column:
   - is emitted with its stored value, HLC and signature and `delivered_at`;
   - passes a cursor below its delivery HLC and not one above it;
   - passes the origin filter of its delivering store even though its HLC
@@ -365,29 +365,29 @@ scanner.
   - applying it makes progress advance for the delivering store, not the
     original origin;
   - a group held from it is stored under the delivery origin and HLC.
-- [ ] T034 Resend store in a new `src/crdt/resend/store.rs`
+- [X] T034 Resend store in a new `src/crdt/resend/store.rs`
   (`src/crdt/resend/mod.rs`, declared in `src/crdt/mod.rs`):
   - `queue(tx, table, row_key, column, delivered_at)`, which ignores an
     existing entry (FR-021);
   - `due(conn, table, after) -> Vec<Entry>`, ordered by delivery HLC;
   - `remove_row(tx, table, row_key)`;
   - `prune(tx, cutoff)`.
-- [ ] T035 Scanner (`src/crdt/scanner/emit.rs`,
+- [X] T035 Scanner (`src/crdt/scanner/emit.rs`,
   `scan_table_for_local_changes`):
   - the cursor and origin filter use `delivery_hlc()`;
   - due resend entries of the table are emitted after the row changes,
     built from the row as it is stored now;
   - a table with due entries counts as dirty for `scan_dirty_tables`.
-- [ ] T036 `paginate_changes` (`src/crdt/scanner/paginate.rs`) groups and
+- [X] T036 `paginate_changes` (`src/crdt/scanner/paginate.rs`) groups and
   orders by `delivery_hlc()`.
-- [ ] T037 Classification and progress:
+- [X] T037 Classification and progress:
   - `gather` (`src/crdt/hold/classify.rs`) groups a batch by delivery HLC
     first, then HLC;
   - takes origin and group HLC from the delivery HLC;
   - keeps the hold store's `(origin, hlc)` key on the delivery values;
   - `progress::advance` (`src/crdt/progress.rs:66`) receives delivery
     HLCs.
-- [ ] T038 Cleanup and deletes:
+- [X] T038 Cleanup and deletes:
   - `cleanup_deleted_rows` (`src/crdt/cleanup/mod.rs`) prunes the queue by
     the same cutoff;
   - the delete trigger and the remote delete fan-out remove a deleted
@@ -396,6 +396,22 @@ scanner.
   Tests in `src/crdt/resend/tests/prune.rs`.
 
 **Checkpoint**: T033 passes. The whole suite is green.
+
+**Implementation notes (Phase 5)**:
+
+- The tests that need a whole store live beside the other store tests:
+  T033 in `src/database/tests/resend_delivery.rs`, T038 in
+  `src/database/tests/resend_prune.rs`. The store itself is tested in
+  `src/crdt/resend/tests.rs`.
+- A group is keyed by its delivery HLC alone. A resend's delivery HLC is a
+  fresh HLC of the resending store, so it never coincides with a write's
+  HLC, and the changes inside the group keep their own HLCs for LWW.
+- Queueing marks the table dirty, as a write does; `scan_dirty_tables`
+  needs no second source.
+- Preflight checks `delivered_at` like an HLC and refuses one without an
+  origin.
+- The remote delete fan-out removes a row's entries under its canonical
+  key, the local delete trigger by the key it logs.
 
 ---
 

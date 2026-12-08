@@ -35,57 +35,14 @@ pub(super) fn emit_row_changes(
     row_pks_filter: Option<&HashSet<String>>,
     out: &mut Vec<ColumnChange>,
 ) -> Result<(), DatabaseError> {
-    let mut row_map: HashMap<&str, JsonValue> = HashMap::new();
-    for (i, col_name) in select_columns.iter().enumerate() {
-        let value_ref = row.get_ref(i)?;
-        let json_val = convert_value_ref_to_json(value_ref)?;
-        row_map.insert(col_name, json_val);
-    }
-
-    let null = JsonValue::Null;
-    let pk_json = row_key_json(pk_columns.iter().map(|pk| {
-        let value = row_map.get(pk.name.as_str()).unwrap_or(&null);
-        (pk.name.as_str(), value)
-    }))?;
-
-    if let Some(wanted) = row_pks_filter {
-        if !wanted.contains(&pk_json) {
-            return Ok(());
-        }
-    }
-
-    // A corrupt map must not read as empty: every column would then fall
-    // back to the row HLC and could overwrite newer values on the peers.
-    let column_hlcs: HashMap<String, String> = match row_map.get(COLUMN_HLCS_COLUMN) {
-        Some(JsonValue::String(s)) => {
-            serde_json::from_str(s).map_err(|source| DatabaseError::SerializationError {
-                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
-                source,
-            })?
-        }
-        _ => HashMap::new(),
-    };
-    // An apply policy may own the signature column with its own encoding
-    // (`SignatureWrite::Keep`); anything but a JSON object holds no
-    // signature this scan can ship.
-    let column_sigs_map: serde_json::Map<String, JsonValue> = row_map
-        .get(COLUMN_SIGS_COLUMN)
-        .and_then(JsonValue::as_str)
-        .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
-        .and_then(|v| match v {
-            JsonValue::Object(m) => Some(m),
-            _ => None,
-        })
-        .unwrap_or_default();
-
-    let row_hlc = match row_map.get(HLC_TIMESTAMP_COLUMN) {
-        Some(JsonValue::String(s)) if !s.is_empty() => Some(s.as_str()),
-        _ => None,
+    let Some(stored) =
+        StoredRow::read(row, select_columns, pk_columns, table_name, row_pks_filter)?
+    else {
+        return Ok(());
     };
 
     for col in data_columns {
-        let own_hlc = column_hlcs.get(&col.name).map(String::as_str);
-        let Some(hlc_to_use) = shipped_hlc(own_hlc, row_hlc, column_hlcs.is_empty()) else {
+        let Some(hlc_to_use) = stored.shipped_hlc(&col.name) else {
             continue;
         };
 
@@ -99,36 +56,132 @@ pub(super) fn emit_row_changes(
         };
 
         if passes_hlc && passes_origin {
-            let value = row_map
-                .get(col.name.as_str())
-                .cloned()
-                .unwrap_or(JsonValue::Null);
-            // Nothing unsigned leaves the store (FR-004).
-            let sig = match column_sigs_map.get(&col.name) {
-                Some(sig) if !sig.is_null() => sig.clone(),
-                _ => {
-                    return Err(DatabaseError::UnsignedColumn {
-                        table: table_name.to_string(),
-                        row_pks: pk_json,
-                        column: col.name.clone(),
-                    })
-                }
-            };
-
-            out.push(ColumnChange {
-                table_name: table_name.to_string(),
-                row_pks: pk_json.clone(),
-                column_name: col.name.clone(),
-                hlc_timestamp: hlc_to_use.to_string(),
-                value,
-                device_id: device_id.to_string(),
-                sig: Some(sig),
-                delivered_at: None,
-            });
+            out.push(stored.change(&col.name, hlc_to_use, device_id, None)?);
         }
     }
 
     Ok(())
+}
+
+/// A row as the scan read it: its values, canonical key, column HLCs and
+/// signatures.
+pub(super) struct StoredRow<'a> {
+    table_name: &'a str,
+    values: HashMap<&'a str, JsonValue>,
+    row_key: String,
+    column_hlcs: HashMap<String, String>,
+    signatures: serde_json::Map<String, JsonValue>,
+    row_hlc: Option<String>,
+}
+
+impl<'a> StoredRow<'a> {
+    /// Reads `row`, selected as `select_columns`. `None` when its key is
+    /// not in `row_pks_filter`; the HLC and signature maps are parsed only
+    /// for a row that passes.
+    pub(super) fn read(
+        row: &rusqlite::Row<'_>,
+        select_columns: &[&'a str],
+        pk_columns: &[&ColumnInfo],
+        table_name: &'a str,
+        row_pks_filter: Option<&HashSet<String>>,
+    ) -> Result<Option<Self>, DatabaseError> {
+        let mut values: HashMap<&'a str, JsonValue> = HashMap::new();
+        for (i, col_name) in select_columns.iter().enumerate() {
+            let value_ref = row.get_ref(i)?;
+            values.insert(col_name, convert_value_ref_to_json(value_ref)?);
+        }
+
+        let null = JsonValue::Null;
+        let row_key = row_key_json(pk_columns.iter().map(|pk| {
+            let value = values.get(pk.name.as_str()).unwrap_or(&null);
+            (pk.name.as_str(), value)
+        }))?;
+
+        if let Some(wanted) = row_pks_filter {
+            if !wanted.contains(&row_key) {
+                return Ok(None);
+            }
+        }
+
+        // A corrupt map must not read as empty: every column would then fall
+        // back to the row HLC and could overwrite newer values on the peers.
+        let column_hlcs: HashMap<String, String> = match values.get(COLUMN_HLCS_COLUMN) {
+            Some(JsonValue::String(s)) => {
+                serde_json::from_str(s).map_err(|source| DatabaseError::SerializationError {
+                    context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table_name}'"),
+                    source,
+                })?
+            }
+            _ => HashMap::new(),
+        };
+        // An apply policy may own the signature column with its own encoding
+        // (`SignatureWrite::Keep`); anything but a JSON object holds no
+        // signature this scan can ship.
+        let signatures: serde_json::Map<String, JsonValue> = values
+            .get(COLUMN_SIGS_COLUMN)
+            .and_then(JsonValue::as_str)
+            .and_then(|raw| serde_json::from_str::<JsonValue>(raw).ok())
+            .and_then(|v| match v {
+                JsonValue::Object(m) => Some(m),
+                _ => None,
+            })
+            .unwrap_or_default();
+
+        let row_hlc = match values.get(HLC_TIMESTAMP_COLUMN) {
+            Some(JsonValue::String(s)) if !s.is_empty() => Some(s.clone()),
+            _ => None,
+        };
+
+        Ok(Some(Self {
+            table_name,
+            values,
+            row_key,
+            column_hlcs,
+            signatures,
+            row_hlc,
+        }))
+    }
+
+    /// The HLC `column` ships under; see [`shipped_hlc`].
+    pub(super) fn shipped_hlc(&self, column: &str) -> Option<&str> {
+        shipped_hlc(
+            self.column_hlcs.get(column).map(String::as_str),
+            self.row_hlc.as_deref(),
+            self.column_hlcs.is_empty(),
+        )
+    }
+
+    /// The change that ships `column` under `hlc`, delivered at
+    /// `delivered_at` when it is a resend. A column without a signature
+    /// fails: nothing unsigned leaves the store (FR-004).
+    pub(super) fn change(
+        &self,
+        column: &str,
+        hlc: &str,
+        device_id: &str,
+        delivered_at: Option<String>,
+    ) -> Result<ColumnChange, DatabaseError> {
+        let sig = match self.signatures.get(column) {
+            Some(sig) if !sig.is_null() => sig.clone(),
+            _ => {
+                return Err(DatabaseError::UnsignedColumn {
+                    table: self.table_name.to_string(),
+                    row_pks: self.row_key.clone(),
+                    column: column.to_string(),
+                })
+            }
+        };
+        Ok(ColumnChange {
+            table_name: self.table_name.to_string(),
+            row_pks: self.row_key.clone(),
+            column_name: column.to_string(),
+            hlc_timestamp: hlc.to_string(),
+            value: self.values.get(column).cloned().unwrap_or(JsonValue::Null),
+            device_id: device_id.to_string(),
+            sig: Some(sig),
+            delivered_at,
+        })
+    }
 }
 
 /// The HLC a scan ships a column under, from the column's own HLC

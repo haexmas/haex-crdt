@@ -96,53 +96,68 @@ fn check_identifiers_and_drift(changes: &[ColumnChange]) -> Result<()> {
             }
             .into());
         }
-        // A complete HLC must pass uhlc's parser before it can reach the
-        // write loop. The numeric comparator intentionally has a forgiving
-        // fallback for malformed strings, but that fallback can rank a
-        // malformed full timestamp as newest while `advance_past_remote`
-        // rejects it after the transaction commits. Both parts must also be
-        // plain ASCII digits: uhlc's integer parsers accept a leading `+`,
-        // which the comparator reads as malformed (zero), so one string
-        // would mean two different instants.
-        if let Some((time, node)) = change.hlc_timestamp.split_once('/') {
-            let plain = |part: &str, digit: fn(&u8) -> bool| {
-                !part.is_empty() && part.bytes().all(|b| digit(&b))
-            };
-            let error = if !plain(time, u8::is_ascii_digit) || !plain(node, u8::is_ascii_hexdigit) {
-                Some("a part is not plain digits".to_string())
-            } else {
-                Timestamp::from_str(&change.hlc_timestamp)
-                    .err()
-                    .map(|error| format!("{error:?}"))
-            };
-            if let Some(error) = error {
+        check_hlc(&change.hlc_timestamp)?;
+        // The delivery stamp decides the origin a group is held and
+        // progressed under, so it must name one (spec 003, R6).
+        if let Some(delivered_at) = &change.delivered_at {
+            if !delivered_at.contains('/') {
                 return Err(Error::Hlc(format!(
-                    "Invalid remote HLC timestamp '{}': {error}",
-                    change.hlc_timestamp
+                    "Invalid delivery HLC '{delivered_at}': it names no origin"
                 )));
             }
+            check_hlc(delivered_at)?;
         }
+    }
+    Ok(())
+}
 
-        // Clock-drift gate. Beyond the tolerance an HLC is not a reading of
-        // anybody's clock, so the batch's LWW ordering is meaningless and
-        // there is nothing in it worth salvaging — refuse the whole call
-        // rather than skip the change. Refusing from here, before the
-        // transaction is opened, is also what stops the post-commit
-        // `advance_past_remote` in the engine from being a drift risk:
-        // every HLC that reaches it has already cleared this gate against
-        // the same clock.
-        //
-        // Strings without the full `<time>/<node>` shape are deliberately not
-        // refused here. Drift is undefined for them; row selection treats
-        // them as ancient and skips them before the clock-folding path.
-        if let Some(drift) = remote_hlc_drift(&change.hlc_timestamp) {
-            if drift > MAX_REMOTE_HLC_DRIFT {
-                return Err(Error::RemoteHlcDriftTooLarge {
-                    hlc: change.hlc_timestamp.clone(),
-                    drift,
-                    limit: MAX_REMOTE_HLC_DRIFT,
-                });
-            }
+/// Refuses an HLC that is malformed or drifts too far from the local clock.
+fn check_hlc(hlc: &str) -> Result<()> {
+    // A complete HLC must pass uhlc's parser before it can reach the
+    // write loop. The numeric comparator intentionally has a forgiving
+    // fallback for malformed strings, but that fallback can rank a
+    // malformed full timestamp as newest while `advance_past_remote`
+    // rejects it after the transaction commits. Both parts must also be
+    // plain ASCII digits: uhlc's integer parsers accept a leading `+`,
+    // which the comparator reads as malformed (zero), so one string
+    // would mean two different instants.
+    if let Some((time, node)) = hlc.split_once('/') {
+        let plain = |part: &str, digit: fn(&u8) -> bool| {
+            !part.is_empty() && part.bytes().all(|b| digit(&b))
+        };
+        let error = if !plain(time, u8::is_ascii_digit) || !plain(node, u8::is_ascii_hexdigit) {
+            Some("a part is not plain digits".to_string())
+        } else {
+            Timestamp::from_str(hlc)
+                .err()
+                .map(|error| format!("{error:?}"))
+        };
+        if let Some(error) = error {
+            return Err(Error::Hlc(format!(
+                "Invalid remote HLC timestamp '{hlc}': {error}"
+            )));
+        }
+    }
+
+    // Clock-drift gate. Beyond the tolerance an HLC is not a reading of
+    // anybody's clock, so the batch's LWW ordering is meaningless and
+    // there is nothing in it worth salvaging — refuse the whole call
+    // rather than skip the change. Refusing from here, before the
+    // transaction is opened, is also what stops the post-commit
+    // `advance_past_remote` in the engine from being a drift risk:
+    // every HLC that reaches it has already cleared this gate against
+    // the same clock.
+    //
+    // Strings without the full `<time>/<node>` shape are deliberately not
+    // refused here. Drift is undefined for them; row selection treats
+    // them as ancient and skips them before the clock-folding path.
+    if let Some(drift) = remote_hlc_drift(hlc) {
+        if drift > MAX_REMOTE_HLC_DRIFT {
+            return Err(Error::RemoteHlcDriftTooLarge {
+                hlc: hlc.to_string(),
+                drift,
+                limit: MAX_REMOTE_HLC_DRIFT,
+            });
         }
     }
     Ok(())

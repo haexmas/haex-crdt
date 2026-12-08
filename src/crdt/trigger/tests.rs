@@ -85,6 +85,8 @@ fn setup_crdt_bookkeeping(conn: &Connection) {
          );"
     ))
     .expect("setup CRDT bookkeeping tables");
+    conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
 }
 
 // -------------------------------------------------------------------------

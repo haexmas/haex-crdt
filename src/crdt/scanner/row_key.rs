@@ -5,6 +5,8 @@
 
 use serde_json::Value as JsonValue;
 
+use crate::crdt::apply::build_pk_where_from_map;
+use crate::db::core::value::ValueConverter;
 use crate::db::error::DatabaseError;
 
 /// Builds the canonical row key from `(column, value)` pairs in schema
@@ -38,4 +40,24 @@ pub(crate) fn row_key_json<'a>(
     }
     json.push('}');
     Ok(json)
+}
+
+/// The `WHERE` clause, and its parameters, that select the row `row_key` of
+/// `table`. A key that is no JSON object of non-NULL values under safe
+/// column names is an error.
+pub(crate) fn row_key_filter(
+    table: &str,
+    row_key: &str,
+) -> Result<(String, Vec<rusqlite::types::Value>), DatabaseError> {
+    let invalid = || DatabaseError::ValidationError {
+        reason: format!("unusable row key {row_key} for '{table}'"),
+    };
+    let pks: serde_json::Map<String, JsonValue> =
+        serde_json::from_str(row_key).map_err(|_| invalid())?;
+    let (clause, values) = build_pk_where_from_map(&pks).ok_or_else(invalid)?;
+    let params = values
+        .iter()
+        .map(ValueConverter::json_to_rusqlite_value)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((clause, params))
 }

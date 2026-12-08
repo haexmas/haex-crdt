@@ -31,6 +31,7 @@
 
 mod emit;
 mod paginate;
+mod resend;
 pub(crate) mod row_key;
 
 pub(crate) use paginate::group_bytes;
@@ -195,6 +196,15 @@ pub struct ScanFilters<'a> {
 /// - `filters` — the three content-agnostic row/column restrictions; see
 ///   [`ScanFilters`] and its fields for the semantics of each.
 ///
+/// # Resends
+///
+/// After the row changes, the scan emits every column of the table queued
+/// for resend whose delivery HLC passes `after_hlc` and, under an origin
+/// filter, is that node's. Such a change carries `delivered_at` and the
+/// column's value, own HLC and signature as its row holds them now (spec
+/// 003). The cursor and the origin filter compare
+/// [`ColumnChange::delivery_hlc`], which for a row change is its own HLC.
+///
 /// # PK JSON encoding
 ///
 /// `row_pks` is a canonical JSON object with keys in **schema-declaration
@@ -352,6 +362,23 @@ pub fn scan_table_for_local_changes(
             &mut changes,
         )?;
     }
+    drop(rows);
+    drop(stmt);
+
+    resend::emit_resends(
+        conn,
+        &resend::TableShape {
+            table_name,
+            select_columns: &select_columns,
+            column_list: &column_list,
+            pk_columns: &pk_columns,
+            data_columns: &data_columns,
+        },
+        after_hlc,
+        device_id,
+        filters,
+        &mut changes,
+    )?;
 
     Ok(changes)
 }

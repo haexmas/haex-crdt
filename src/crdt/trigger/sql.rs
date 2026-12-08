@@ -6,7 +6,7 @@ use crate::crdt::columns::{
     HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME, UUID_FUNCTION_NAME,
 };
 use crate::db::core::BLOB_HEX_TAG;
-use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES};
+use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_RESEND};
 
 /// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
 pub(super) fn generate_insert_trigger_sql(
@@ -233,6 +233,9 @@ fn row_pks_json_sql(pks: &[String], row: &str) -> String {
 }
 
 /// Generates the SQL for the BEFORE DELETE CRDT trigger for `table_name`.
+///
+/// Besides logging the delete, it drops the row's resend entries: a deleted
+/// row has nothing to resend.
 pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> String {
     let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
 
@@ -246,6 +249,7 @@ pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> S
             BEGIN
             INSERT INTO {DELETED_ROWS_TABLE} (id, table_name, row_pks, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN})
             VALUES ({UUID_FUNCTION_NAME}(), '{table_name}', {row_pks_json}, {HLC_FUNCTION_NAME}(), '{{}}');
+            DELETE FROM {TABLE_RESEND} WHERE table_name = '{table_name}' AND row_pks = {row_pks_json};
             INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
             VALUES ('{DELETED_ROWS_TABLE}', datetime('now'))
             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;

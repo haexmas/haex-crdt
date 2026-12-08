@@ -5,13 +5,12 @@ use std::collections::BTreeMap;
 use rusqlite::Connection;
 use serde_json::{Map, Value as JsonValue};
 
-use crate::crdt::apply::build_pk_where_from_map;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN};
+use crate::crdt::scanner::row_key::row_key_filter;
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 use crate::crdt::sign::pending::PendingColumn;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::convert_value_ref_to_json;
-use crate::db::core::value::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
@@ -59,7 +58,7 @@ fn sign_row(
     row_key: &str,
     columns: &[String],
 ) -> Result<()> {
-    let (where_clause, pk_params) = row_filter(table, row_key)?;
+    let (where_clause, pk_params) = row_key_filter(table, row_key)?;
     let select = format!(
         "SELECT {}, \"{COLUMN_HLCS_COLUMN}\" FROM {} WHERE {where_clause}",
         columns
@@ -122,20 +121,6 @@ fn sign_row(
     conn.execute(&update, rusqlite::params_from_iter(params.iter()))
         .map_err(DatabaseError::from)?;
     Ok(())
-}
-
-/// The `WHERE` clause and its parameters that select the row `row_key`.
-fn row_filter(table: &str, row_key: &str) -> Result<(String, Vec<rusqlite::types::Value>)> {
-    let invalid = || DatabaseError::ValidationError {
-        reason: format!("pending column of '{table}' has an unusable row key {row_key}"),
-    };
-    let pks: Map<String, JsonValue> = serde_json::from_str(row_key).map_err(|_| invalid())?;
-    let (clause, values) = build_pk_where_from_map(&pks).ok_or_else(invalid)?;
-    let params = values
-        .iter()
-        .map(ValueConverter::json_to_rusqlite_value)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok((clause, params))
 }
 
 fn quote(identifier: &str) -> String {
