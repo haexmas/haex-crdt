@@ -114,9 +114,10 @@ impl<'a> StoredRow<'a> {
             }
             _ => HashMap::new(),
         };
-        // An apply policy may own the signature column with its own encoding
-        // (`SignatureWrite::Keep`); anything but a JSON object holds no
-        // signature this scan can ship.
+        // Only the crate's map (a JSON object, column to signature) holds a
+        // signature this scan can ship. A column without an entry, also one
+        // an apply policy kept with `SignatureWrite::Keep`, fails the scan
+        // in `change` (FR-004).
         let signatures: serde_json::Map<String, JsonValue> = values
             .get(COLUMN_SIGS_COLUMN)
             .and_then(JsonValue::as_str)
