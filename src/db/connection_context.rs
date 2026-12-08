@@ -11,7 +11,7 @@
 //! INSERT/UPDATE/DELETE in the current transaction.
 
 use crate::crdt::hlc::{HlcError, HlcService};
-use crate::crdt::sign::pending::{PendingColumn, SigningState};
+use crate::crdt::sign::pending::{PendingRow, SigningState};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -155,23 +155,26 @@ impl ConnectionContext {
         }
     }
 
-    /// Whether the current transaction signs at commit. A poisoned mutex
-    /// reads as deferred, so the column becomes pending and the commit
-    /// hook refuses the commit rather than letting it pass unsigned.
-    pub(crate) fn signing_deferred(&self) -> bool {
-        self.signing
-            .lock()
-            .map_or(true, |state| state.is_deferred())
+    /// Records a column a trigger stamped when the transaction signs at
+    /// commit, and returns whether it did. A poisoned mutex records, so the
+    /// commit hook refuses the commit rather than letting it pass unsigned.
+    pub(crate) fn record_stamp_if_deferred(
+        &self,
+        table: &str,
+        column: &str,
+        hlc: Option<&str>,
+        pk: &[(&str, rusqlite::types::ValueRef<'_>)],
+    ) -> Result<bool, crate::db::error::DatabaseError> {
+        let mut state = match self.signing.lock() {
+            Ok(state) if !state.is_deferred() => return Ok(false),
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.record_stamp(table, column, hlc, pk)?;
+        Ok(true)
     }
 
-    pub(crate) fn record_pending(&self, column: PendingColumn) {
-        match self.signing.lock() {
-            Ok(mut state) => state.record(column),
-            Err(poisoned) => poisoned.into_inner().record(column),
-        }
-    }
-
-    pub(crate) fn take_pending(&self) -> std::collections::BTreeSet<PendingColumn> {
+    pub(crate) fn take_pending(&self) -> Vec<PendingRow> {
         match self.signing.lock() {
             Ok(mut state) => state.take(),
             Err(poisoned) => poisoned.into_inner().take(),

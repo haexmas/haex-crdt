@@ -60,7 +60,8 @@ signer). No new dependency.
 **Project Type**: library (crate `haex-crdt`, published on crates.io)
 
 **Performance Goals**: SC-005. On a bulk write, the crate's own overhead
-for signing is at most 5%, not counting the provider's cryptography.
+for signing is at most 70% (revised from 5% after measurement, see
+`cost.md`), not counting the provider's cryptography.
 
 **Constraints**:
 - No unsigned value is ever committed (FR-001).

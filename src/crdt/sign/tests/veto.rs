@@ -3,7 +3,6 @@
 
 use rusqlite::Connection;
 
-use crate::crdt::sign::pending::PendingColumn;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::install_tx_hlc_hooks;
 
@@ -16,12 +15,12 @@ fn connection() -> (Connection, ConnectionContext) {
     (conn, ctx)
 }
 
-fn pending() -> PendingColumn {
-    PendingColumn {
-        table: "t".into(),
-        row_key: r#"{"id":"a"}"#.into(),
-        column: "id".into(),
-    }
+/// Records row `a`'s `id` as a trigger would; whether the transaction
+/// signs at commit.
+fn stamp(ctx: &ConnectionContext) -> bool {
+    let pk = [("id", rusqlite::types::ValueRef::Text(b"a"))];
+    ctx.record_stamp_if_deferred("t", "id", Some("1/x"), &pk)
+        .unwrap()
 }
 
 fn rows(conn: &Connection) -> i64 {
@@ -35,7 +34,7 @@ fn a_commit_with_an_unsigned_column_is_refused_and_rolled_back() {
     let _signing = ctx.defer_signing();
     conn.execute_batch("BEGIN; INSERT INTO t VALUES ('a');")
         .unwrap();
-    ctx.record_pending(pending());
+    assert!(stamp(&ctx));
 
     let err = conn.execute_batch("COMMIT").unwrap_err();
 
@@ -47,7 +46,7 @@ fn a_commit_with_an_unsigned_column_is_refused_and_rolled_back() {
     assert!(conn.is_autocommit(), "the transaction is over");
     assert_eq!(rows(&conn), 0);
     assert!(!ctx.has_pending_signatures());
-    assert!(!ctx.signing_deferred());
+    assert!(!stamp(&ctx), "signing is immediate again");
 }
 
 #[test]
@@ -56,7 +55,7 @@ fn a_commit_with_nothing_pending_goes_through() {
     let _signing = ctx.defer_signing();
     conn.execute_batch("BEGIN; INSERT INTO t VALUES ('a');")
         .unwrap();
-    ctx.record_pending(pending());
+    assert!(stamp(&ctx));
     assert_eq!(ctx.take_pending().len(), 1);
 
     conn.execute_batch("COMMIT").unwrap();

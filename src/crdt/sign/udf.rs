@@ -9,13 +9,13 @@
 use std::sync::Arc;
 
 use rusqlite::functions::{Context, FunctionFlags};
+use rusqlite::types::ValueRef;
 use rusqlite::Connection;
 use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::column_sig_preimage_from_parts;
 use crate::crdt::columns::SIGN_FUNCTION_NAME;
 use crate::crdt::scanner::row_key::row_key_json;
-use crate::crdt::sign::pending::PendingColumn;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::core::value::encode_hex;
@@ -63,29 +63,32 @@ fn sign_column_call(
         )
         .into());
     }
-    let table: String = ctx.get(0)?;
-    let column: String = ctx.get(1)?;
-    let mut pks: Vec<(String, JsonValue)> = Vec::with_capacity((ctx.len() - 4) / 2);
+    let text = |i: usize| -> Result<&str, CallError> {
+        Ok(ctx.get_raw(i).as_str().map_err(|source| {
+            format!("{SIGN_FUNCTION_NAME} argument {i} must be text: {source}")
+        })?)
+    };
+    let mut pk: Vec<(&str, ValueRef<'_>)> = Vec::with_capacity((ctx.len() - 4) / 2);
     for i in (4..ctx.len()).step_by(2) {
-        pks.push((ctx.get(i)?, convert_value_ref_to_json(ctx.get_raw(i + 1))?));
+        pk.push((text(i)?, ctx.get_raw(i + 1)));
     }
-    let row_key = row_key_json(pks.iter().map(|(name, value)| (name.as_str(), value)))?;
-
-    if context.signing_deferred() {
-        context.record_pending(PendingColumn {
-            table,
-            row_key,
-            column,
-        });
+    let (table, column) = (text(0)?, text(1)?);
+    let hlc = ctx.get_raw(2).as_str().ok();
+    if context.record_stamp_if_deferred(table, column, hlc, &pk)? {
         return Ok(None);
     }
 
+    let pks: Vec<(&str, JsonValue)> = pk
+        .iter()
+        .map(|(name, value)| Ok((*name, convert_value_ref_to_json(*value)?)))
+        .collect::<Result<_, DatabaseError>>()?;
+    let row_key = row_key_json(pks.iter().map(|(name, value)| (*name, value)))?;
     let hlc: String = ctx.get(2)?;
     let value = convert_value_ref_to_json(ctx.get_raw(3))?;
-    let preimage = column_sig_preimage_from_parts(&table, &row_key, &column, &hlc, &value);
+    let preimage = column_sig_preimage_from_parts(table, &row_key, column, &hlc, &value);
     let signature = provider.sign_column(&preimage)?;
     if signature.is_empty() {
-        return Err(empty_signature(&table, &column).into());
+        return Err(empty_signature(table, column).into());
     }
     Ok(Some(encode_hex(&signature)))
 }

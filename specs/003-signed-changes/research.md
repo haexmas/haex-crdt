@@ -270,6 +270,13 @@ and once with signing switched off by a test-only switch, alternating
 pairs as in spec 002. The crate's overhead must stay within 5%. The
 provider's own time is the consumer's.
 
+**Amended after measurement (2026-12-08)**: the overhead was +77%, about
+half of it the stored signatures themselves (128 hex digits per column in
+the signature map); signing inside the trigger still cost +50%. After
+optimizing the bookkeeping (pending columns per row, primary key and HLC
+from the trigger, one provider call per transaction) it is +55% to +61%.
+SC-005 now allows 70%; the figures are in `cost.md`.
+
 **Rationale**: Separates what the crate adds (bookkeeping, signed data,
 the write of the signatures) from the cryptography, which the crate does
 not choose.

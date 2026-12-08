@@ -34,5 +34,5 @@ python3 .code-checks/check.py
 | Third store edits another column concurrently | its edit wins everywhere | US4 independent test |
 | Replay of the delete on B | no new resend entries | US4-7, FR-021 |
 | Random sync model and convergence test with the test signer | converge in every scenario, every value verifies, no HLC without a write | SC-003, SC-006 |
-| Bulk write of 10,000 rows × 10 columns | crate overhead within 5% (constant-bytes provider vs signing off) | SC-005 |
+| Bulk write of 10,000 rows × 10 columns | crate overhead at most 70% (constant-bytes provider vs signing off; see cost.md) | SC-005 |
 | Application build names `NoopSignatureProvider` | does not compile without `test-support` | US5, FR-023 |

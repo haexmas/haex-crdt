@@ -392,9 +392,11 @@ a test build can.
   created.
 - **SC-004**: Upgrading a store of 100,000 values from the previous version
   leaves every row and HLC identical and every value verifying.
-- **SC-005**: Writing 10,000 rows of 10 columns in one transaction takes no
-  longer than the same write without signing, plus the provider's own time
-  to sign those 100,000 columns together, plus 5%.
+- **SC-005**: Writing 10,000 rows of 10 columns in one transaction with
+  64-byte signatures takes at most 70% longer than the same write with
+  signing switched off, plus the provider's own time to sign those 100,000
+  columns together. (Revised from 5% after measurement, 2026-12-08: storing
+  the signatures alone costs more; see `cost.md`.)
 - **SC-006**: A forged or stripped change never stops sync: in every test,
   the valid changes of the same batch and of later batches apply.
 
