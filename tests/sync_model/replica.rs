@@ -126,6 +126,11 @@ impl Replica {
         self.db().held_groups().expect("held groups")
     }
 
+    /// Retries changes that local writes may have made applicable.
+    pub fn retry_held(&self) {
+        self.db().retry_held().expect("retry held groups");
+    }
+
     pub fn state(&self) -> State {
         let db = self.db();
         State(
