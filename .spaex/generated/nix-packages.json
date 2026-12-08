@@ -1,7 +1,9 @@
 [
   "cargo",
+  "cargo-tarpaulin",
   "clippy",
   "lld",
+  "llvmPackages.libclang.lib",
   "rustc",
   "rustfmt"
 ]
