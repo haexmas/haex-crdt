@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ffd8513390e01001b1a19550305875de68d4d3fb4fe54ed78f6cb26a74fb83b6 # shrinks to scenario = Scenario { replicas: 2, seeded: false, steps: [Write { replica: 0, ops: [Insert { id: 0, title: None, n: None }] }] }
+cc 9d6f83062d8dee847c60ddabf0aac9161d976344a4ac2cd1d7df9602bfe2642e # shrinks to scenario = Scenario { replicas: 2, seeded: false, steps: [Write { replica: 0, ops: [Insert { id: 0, title: None, n: None }] }] }
+cc c7af127c5773e30735dbff1960a68c3801be7301a01cd349b522c4c0ae87f026 # shrinks to scenario = Scenario { replicas: 2, seeded: false, steps: [Write { replica: 0, ops: [Insert { id: 0, title: None, n: None }] }] }
+cc 5fcfc32ccbec2eb11da0a44d8121c9b0bbfbef7385b127dd042ba488fa1ef391 # shrinks to scenario = Scenario { replicas: 2, seeded: false, steps: [Write { replica: 0, ops: [Insert { id: 0, title: None, n: None }] }] }
+cc 451a9fc1990403ae79dd95ec4754e604dbecb7b3c6383361178aa31d36422769 # shrinks to scenario = Scenario { replicas: 2, seeded: true, steps: [Write { replica: 0, ops: [Delete { id: 2 }] }, Write { replica: 1, ops: [Upsert { id: 2, title: None }] }, Push { replica: 1 }, Pull { replica: 0, page_budget: 1 }, Push { replica: 0 }, Pull { replica: 1, page_budget: 1 }, Write { replica: 0, ops: [Upsert { id: 2, title: None }] }] }
+cc 8261a5e46cf1ce7cf904209b7bfb69aec01ec287e42cf64d1878c57273f2e602 # shrinks to scenario = Scenario { replicas: 2, seeded: false, steps: [Write { replica: 0, ops: [Insert { id: 1, title: None, n: None }] }, Write { replica: 0, ops: [Tag { id: 1, note: 1, label: 1 }] }, Write { replica: 0, ops: [Relabel { id: 1, label: 0 }, Insert { id: 0, title: None, n: None }] }, Push { replica: 0 }, Pull { replica: 1, page_budget: 1 }] }

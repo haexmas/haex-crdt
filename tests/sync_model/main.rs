@@ -1,0 +1,146 @@
+//! Model-based sync tests: random local writes, restarts and sync steps
+//! between two or three replicas, over a relay and peer to peer.
+//!
+//! Two properties are checked for every generated scenario:
+//!
+//! - **Convergence.** Once every replica has received everything, all
+//!   replicas hold the same rows, however the writes overlapped and in
+//!   whatever order and page size the batches arrived.
+//! - **Sequential equivalence.** When every replica catches up before it
+//!   writes, so no two writes are concurrent, the replicas end with exactly
+//!   the rows a plain SQLite store holds after running the same writes in
+//!   the same order.
+//!
+//! Like a consumer must, each replica holds the received changes a
+//! constraint refused and offers them again with its next batch.
+//!
+//! A failing case is shrunk to a minimal scenario and printed. `PROPTEST_CASES`
+//! raises the number of scenarios per property (default 32) for a deeper run.
+
+mod replica;
+mod scenario;
+mod world;
+
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+
+use scenario::{scenario, seed, Reference, Scenario, Step};
+use world::World;
+
+fn config() -> ProptestConfig {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|cases| cases.parse().ok())
+        .unwrap_or(32);
+    ProptestConfig {
+        cases,
+        ..ProptestConfig::default()
+    }
+}
+
+fn settle(world: &mut World, relay: bool) {
+    if relay {
+        world.settle_relay();
+    } else {
+        world.settle_peers();
+    }
+}
+
+/// Once everything is delivered, no replica may still wait for the rest of
+/// a row: every change a constraint refused found its row complete.
+fn check_nothing_held(world: &World) -> Result<(), TestCaseError> {
+    for (index, replica) in world.replicas.iter().enumerate() {
+        prop_assert!(
+            !replica.holds_changes(),
+            "replica {} still holds changes no batch completed",
+            index
+        );
+    }
+    Ok(())
+}
+
+fn check_converged(world: &World) -> Result<(), TestCaseError> {
+    check_nothing_held(world)?;
+    let first = world.replicas[0].state();
+    for (index, replica) in world.replicas.iter().enumerate().skip(1) {
+        prop_assert_eq!(
+            &replica.state(),
+            &first,
+            "replica {} diverged from replica 0",
+            index
+        );
+    }
+    Ok(())
+}
+
+/// A world of `scenario.replicas` replicas, seeded and settled if the
+/// scenario asks for it, with the seed also written to `reference`.
+fn start(scenario: &Scenario, relay: bool, reference: &Reference) -> World {
+    let mut world = World::new(scenario.replicas);
+    if scenario.seeded {
+        world.run(&Step::Write {
+            replica: 0,
+            ops: seed(),
+        });
+        reference.write(&seed());
+        settle(&mut world, relay);
+    }
+    world
+}
+
+fn concurrent_run(scenario: &Scenario, relay: bool) -> Result<(), TestCaseError> {
+    let mut world = start(scenario, relay, &Reference::new());
+    for step in &scenario.steps {
+        world.run(step);
+    }
+    settle(&mut world, relay);
+    check_converged(&world)
+}
+
+fn sequential_run(scenario: &Scenario, relay: bool) -> Result<(), TestCaseError> {
+    let reference = Reference::new();
+    let mut world = start(scenario, relay, &reference);
+    for step in &scenario.steps {
+        if let Step::Write { ops, .. } = step {
+            settle(&mut world, relay);
+            reference.write(ops);
+        }
+        world.run(step);
+    }
+    settle(&mut world, relay);
+    check_nothing_held(&world)?;
+    let expected = reference.state();
+    for (index, replica) in world.replicas.iter().enumerate() {
+        prop_assert_eq!(
+            &replica.state(),
+            &expected,
+            "replica {} differs from the reference",
+            index
+        );
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(config())]
+
+    #[test]
+    fn relay_replicas_converge(scenario in scenario(true)) {
+        concurrent_run(&scenario, true)?;
+    }
+
+    #[test]
+    fn peer_replicas_converge(scenario in scenario(false)) {
+        concurrent_run(&scenario, false)?;
+    }
+
+    #[test]
+    fn relay_matches_sequential_reference(scenario in scenario(true)) {
+        sequential_run(&scenario, true)?;
+    }
+
+    #[test]
+    fn peer_matches_sequential_reference(scenario in scenario(false)) {
+        sequential_run(&scenario, false)?;
+    }
+}
