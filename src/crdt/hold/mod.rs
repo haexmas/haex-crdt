@@ -223,6 +223,18 @@ pub struct GroupOutcome {
     pub refused: Vec<Refused>,
 }
 
+/// A group a consumer held with its own code before this crate did, for
+/// [`crate::Database::import_held`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedGroup {
+    /// The group's changes, all with one HLC.
+    pub changes: Vec<ColumnChange>,
+    pub scope: Option<String>,
+    pub reason: HeldReason,
+    /// Marked for a fresh copy (see [`Hold::Refetch`]).
+    pub refetch: bool,
+}
+
 /// A held group, as [`crate::Database::held_groups`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldGroup {

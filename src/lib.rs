@@ -75,7 +75,7 @@ pub use crdt::hlc::{
 };
 pub use crdt::hold::{
     GroupOutcome, GroupRef, GroupView, HeldGroup, HeldReason, Hold, HoldLimits, HoldOptions,
-    HoldPolicy, NoHoldPolicy, Refused, DEFAULT_HOLD_LIMIT_BYTES,
+    HoldPolicy, ImportedGroup, NoHoldPolicy, Refused, DEFAULT_HOLD_LIMIT_BYTES,
 };
 pub use crdt::progress::ProgressVector;
 pub use crdt::scanner::{
