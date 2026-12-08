@@ -39,7 +39,10 @@
 //! - A hook must **not** invoke the consumer's local sign-on-write machinery.
 //!   That is a different chokepoint (local writes, not remote merge) with
 //!   different invariants; conflating the two would let a remote peer's
-//!   input drive locally-authoritative signing.
+//!   input drive locally-authoritative signing. The one write the crate
+//!   itself makes for this store during apply, the clear of a `UNIQUE`
+//!   collision, is signed by the core with [`ApplyPolicy::local_signer`],
+//!   never by a hook.
 //! - No network calls, event emission, or other externally-visible /
 //!   irreversible action belongs in a hook. Every hook may run multiple
 //!   times across a retried call, and any hook's effects are discarded if
@@ -69,7 +72,7 @@ use rusqlite::Transaction;
 
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintViolation};
 use crate::error::Result;
-use crate::signature::{RemoteChanges, Verdict};
+use crate::signature::{RemoteChanges, SignatureProvider, Verdict};
 
 use super::policy_types::{ConstraintDecision, RowDecision, RowInput, RowWrite};
 
@@ -167,6 +170,22 @@ pub trait ApplyPolicy {
     ) -> Result<ConstraintDecision> {
         let _ = (tx, attempted, violation, error);
         Ok(ConstraintDecision::Abort)
+    }
+
+    /// The provider that signs the one write the core makes as this store
+    /// during the call: the clear that ends a `UNIQUE` collision by LWW
+    /// (see [`Self::on_constraint`]). The core decides that write and its
+    /// value, `NULL`, from the merge rule alone and signs it like any local
+    /// write, so the clear verifies on every peer.
+    ///
+    /// Not a hook: the core calls it, never the other way round, and the
+    /// provider signs only that clear, never a peer's value.
+    ///
+    /// Default: `None`. The core then writes no clear, and every `UNIQUE`
+    /// collision goes to [`Self::on_constraint`] as before; a clear without
+    /// a signature would be refused by every peer.
+    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+        None
     }
 
     /// Runs once per call, after the generic owner-delete propagation and

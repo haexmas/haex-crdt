@@ -76,6 +76,11 @@ pub struct ApplyReport {
     /// Changes of groups refused because a change of the group has no valid
     /// signature. Progress passes them; nothing sends them again.
     pub refused_signature: usize,
+    /// Cells this call set to `NULL` to end a collision on a `UNIQUE`
+    /// index, because the store already held the newer claim on the value.
+    /// Each clear is stamped as a local write: the next scan ships it. The
+    /// incoming changes of those cells still count in [`Self::applied`].
+    pub unique_cleared: usize,
 }
 
 /// [`ApplyReport`] plus the indexed detail a consumer needs to correlate a

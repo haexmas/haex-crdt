@@ -94,12 +94,20 @@ pub fn seed() -> Vec<Op> {
         note: id,
         label: 0,
     });
+    let slug = Op::SetSlug {
+        id: 0,
+        slug: Some(0),
+    };
     let attachments = (0..HASHES.len()).map(|hash| Op::Attach {
         owner: 0,
         hash,
         body: Some(hash % BODIES.len()),
     });
-    notes.chain(tags).chain(attachments).collect()
+    notes
+        .chain(tags)
+        .chain(std::iter::once(slug))
+        .chain(attachments)
+        .collect()
 }
 
 pub fn scenario(relay: bool) -> impl Strategy<Value = Scenario> {

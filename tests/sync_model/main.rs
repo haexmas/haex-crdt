@@ -7,8 +7,9 @@
 //!   replicas hold the same rows, however the writes overlapped and in
 //!   whatever order and page size the batches arrived.
 //! - **Signed and written.** Every value every replica offers verifies,
-//!   and carries an HLC one of the scenario's writes made: nothing is
-//!   stamped or signed anew on the way.
+//!   and carries an HLC one of the scenario's writes made, or a store's
+//!   clear of a `UNIQUE` collision: nothing else is stamped or signed anew
+//!   on the way.
 //! - **Sequential equivalence.** When every replica catches up before it
 //!   writes, so no two writes are concurrent, the replicas end with exactly
 //!   the rows a plain SQLite store holds after running the same writes in

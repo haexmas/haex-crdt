@@ -72,6 +72,10 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         Ok(RowDecision::Columns(decisions))
     }
 
+    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+        Some(self.provider)
+    }
+
     fn on_constraint(
         &mut self,
         _tx: &Transaction<'_>,

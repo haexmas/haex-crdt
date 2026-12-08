@@ -31,6 +31,7 @@ mod report;
 mod resurrect;
 mod row;
 mod signature_policy;
+mod unique;
 mod write;
 
 pub(crate) use engine::toggle_triggers;

@@ -138,6 +138,23 @@ impl Replica {
             .collect()
     }
 
+    /// The HLCs of the `UNIQUE` clears this store wrote: its own `NULL`
+    /// slugs. A clear is a write of the store the crate makes while it
+    /// applies (spec 004), so no step of the scenario records it.
+    pub fn clears(&self) -> Vec<String> {
+        let filters = ScanFilters {
+            origin_node: Some(self.device),
+            ..ScanFilters::default()
+        };
+        self.db()
+            .scan_table_for_local_changes("notes", None, filters)
+            .expect("scan notes")
+            .into_iter()
+            .filter(|c| c.column_name == "slug" && c.value.is_null() && c.delivered_at.is_none())
+            .map(|c| c.hlc_timestamp)
+            .collect()
+    }
+
     /// The transaction groups the store still holds back.
     pub fn held(&self) -> Vec<haex_crdt::HeldGroup> {
         self.db().held_groups().expect("held groups")

@@ -231,6 +231,7 @@ fn run_phases(
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
+        hlc_service,
         policy,
         &log_groups,
         &log_shadow,
@@ -318,6 +319,7 @@ fn run_phases(
     // deletes have released any UNIQUE values they may reuse.
     run_phase(
         tx,
+        hlc_service,
         policy,
         &target_updates,
         &shadow,
@@ -340,6 +342,7 @@ fn run_phases(
     let shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
+        hlc_service,
         policy,
         &remaining_groups,
         &shadow,

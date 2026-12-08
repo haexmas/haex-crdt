@@ -7,7 +7,9 @@
 //! arrive. A's write fails until B's has landed. So a refused write waits
 //! until the phase's other rows are written, then runs again, round after
 //! round while a round lands at least one write. Only a write that still
-//! fails then goes to [`ApplyPolicy::on_constraint`]. NOT NULL and CHECK
+//! fails then gets one more chance: a UNIQUE collision with a row another
+//! store wrote is decided by LWW ([`super::unique`]). Only a write that
+//! still fails goes to [`ApplyPolicy::on_constraint`]. NOT NULL and CHECK
 //! depend on the row alone and go to the hook at once.
 //!
 //! Within a phase no other group writes the same row, so a retried write
@@ -28,12 +30,15 @@ use crate::crdt::apply::report::{
     ApplyOutcome, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason, SkippedChange,
 };
 use crate::crdt::apply::row::StagedColumn;
+use crate::crdt::apply::unique::{self, Cleared};
 use crate::crdt::apply::write::{
     classify_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
 };
+use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::classify::Candidate;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::ColumnInfo;
+use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
 
 /// A row group: its `(table, row_pks)` key and its changes with their batch
@@ -63,8 +68,10 @@ struct Refused<'g> {
 }
 
 /// Plans and writes every group of one phase; see the module docs.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_phase<'g>(
     tx: &Transaction<'_>,
+    hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     groups: &'g [RowGroup],
     shadow: &DeleteShadowMap,
@@ -79,7 +86,7 @@ pub(super) fn run_phase<'g>(
         else {
             continue;
         };
-        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?);
+        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?.refused());
         if !holds.is_empty() {
             return Ok(());
         }
@@ -89,7 +96,7 @@ pub(super) fn run_phase<'g>(
         let before = refused.len();
         let mut still = Vec::with_capacity(before);
         for Refused { plan, .. } in refused {
-            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?);
+            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?.refused());
         }
         refused = still;
         if refused.len() == before {
@@ -97,15 +104,96 @@ pub(super) fn run_phase<'g>(
         }
     }
 
-    for Refused { plan, error, kind } in refused {
-        report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
+    for refused in refused {
+        let refused = match refused.kind {
+            ConstraintKind::Unique => resolve_unique(
+                tx,
+                hlc_service,
+                policy,
+                refused,
+                outcome,
+                max_accepted_hlc,
+                holds,
+            )?,
+            _ => Some(refused),
+        };
+        if let Some(Refused { plan, error, kind }) = refused {
+            report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
+        }
     }
     Ok(())
 }
 
-/// Runs `plan`'s write. Returns the write when a UNIQUE or PRIMARY KEY
-/// constraint refused it, so the phase can retry it; any other constraint
-/// is reported at once, and any other SQL error aborts the batch.
+/// How many collisions one write may resolve: one per UNIQUE index it can
+/// collide on, so a table's handful of indexes is far below it.
+const MAX_UNIQUE_RESOLUTIONS: usize = 16;
+
+/// Resolves the UNIQUE collisions that refused `refused` by LWW and writes
+/// it again. Returns the write if a collision is left that LWW cannot
+/// decide, for the policy to handle.
+fn resolve_unique<'g>(
+    tx: &Transaction<'_>,
+    hlc_service: &HlcService,
+    policy: &mut dyn ApplyPolicy,
+    mut refused: Refused<'g>,
+    outcome: &mut ApplyOutcome,
+    max_accepted_hlc: &mut Option<String>,
+    holds: &mut Vec<RowHold>,
+) -> Result<Option<Refused<'g>>> {
+    if policy.local_signer().is_none() {
+        return Ok(Some(refused));
+    }
+    let mut cleared = Cleared::default();
+    for _ in 0..MAX_UNIQUE_RESOLUTIONS {
+        if !unique::resolve(tx, &mut refused.plan, &mut cleared)? {
+            return Ok(Some(refused));
+        }
+        let plan = refused.plan;
+        match attempt_inner(tx, policy, plan, outcome, max_accepted_hlc, holds)? {
+            (Attempt::Written, Some(plan)) => {
+                // Asked before the clear was planned; a policy must not
+                // take it back in between.
+                let signer = policy.local_signer().ok_or_else(|| {
+                    Error::from(DatabaseError::ValidationError {
+                        reason: "apply policy withdrew its local signer during a UNIQUE clear"
+                            .to_string(),
+                    })
+                })?;
+                outcome.report.unique_cleared +=
+                    unique::stamp_cleared(tx, hlc_service, signer, &plan, cleared)?;
+                return Ok(None);
+            }
+            (Attempt::Refused(again), _) if again.kind == ConstraintKind::Unique => {
+                refused = *again;
+            }
+            (Attempt::Refused(other), _) => return Ok(Some(*other)),
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(refused))
+}
+
+/// What became of one write.
+enum Attempt<'g> {
+    Written,
+    /// A UNIQUE or PRIMARY KEY constraint refused it; the phase retries it.
+    Refused(Box<Refused<'g>>),
+    /// Another constraint refused it, and the policy has decided.
+    Reported,
+}
+
+impl<'g> Attempt<'g> {
+    fn refused(self) -> Option<Refused<'g>> {
+        match self {
+            Attempt::Refused(refused) => Some(*refused),
+            _ => None,
+        }
+    }
+}
+
+/// Runs `plan`'s write. A UNIQUE or PRIMARY KEY refusal comes back for the
+/// phase to retry; any other constraint is reported at once, and any other
+/// SQL error aborts the batch.
 fn attempt<'g>(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
@@ -113,7 +201,19 @@ fn attempt<'g>(
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
-) -> Result<Option<Refused<'g>>> {
+) -> Result<Attempt<'g>> {
+    Ok(attempt_inner(tx, policy, plan, outcome, max_accepted_hlc, holds)?.0)
+}
+
+/// [`attempt`], handing back the plan of a write that landed.
+fn attempt_inner<'g>(
+    tx: &Transaction<'_>,
+    policy: &mut dyn ApplyPolicy,
+    plan: PlannedWrite<'g>,
+    outcome: &mut ApplyOutcome,
+    max_accepted_hlc: &mut Option<String>,
+    holds: &mut Vec<RowHold>,
+) -> Result<(Attempt<'g>, Option<PlannedWrite<'g>>)> {
     let written = if plan.exists {
         write_update(
             tx,
@@ -149,7 +249,7 @@ fn attempt<'g>(
             for s in &plan.staged {
                 fold_max_accepted_hlc(max_accepted_hlc, &s.change.hlc_timestamp);
             }
-            return Ok(None);
+            return Ok((Attempt::Written, Some(plan)));
         }
         WriteOutcome::SqlFailure(error) => error,
     };
@@ -158,10 +258,13 @@ fn attempt<'g>(
     };
     rollback_row_savepoint(tx)?;
     if matches!(kind, ConstraintKind::Unique | ConstraintKind::PrimaryKey) {
-        return Ok(Some(Refused { plan, error, kind }));
+        return Ok((
+            Attempt::Refused(Box::new(Refused { plan, error, kind })),
+            None,
+        ));
     }
     report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
-    Ok(None)
+    Ok((Attempt::Reported, None))
 }
 
 /// Hands a refused write to `on_constraint` and records the skip, asks the

@@ -12,6 +12,9 @@
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
 //! - [`delete_conflict`] — a delete against a concurrent update of its row
 //! - [`partial_row`] — a local write on a row that has not fully arrived
+//! - [`unique_conflict`] — two stores claiming one UNIQUE value for different rows
+//! - [`unique_index_shapes`] — the same on several, composite, partial and
+//!   expression UNIQUE indexes
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
@@ -99,6 +102,8 @@ mod signed_write_errors;
 mod signed_writes;
 mod stamp;
 mod tx_control;
+mod unique_conflict;
+mod unique_index_shapes;
 mod write;
 mod write_schema;
 

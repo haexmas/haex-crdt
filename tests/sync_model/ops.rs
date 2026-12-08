@@ -8,6 +8,7 @@ pub const IDS: [&str; 3] = ["r0", "r1", "r2"];
 pub const TITLES: [&str; 3] = ["a", "b", "c"];
 pub const TAG_IDS: [&str; 2] = ["t0", "t1"];
 const LABELS: [&str; 2] = ["x", "y"];
+const SLUGS: [&str; 2] = ["p", "q"];
 /// BLOB parts of the attachments' key.
 pub const HASHES: [&[u8]; 2] = [&[0x01], &[0xab, 0xcd]];
 /// Attachment bodies, the empty one included.
@@ -33,6 +34,12 @@ pub enum Op {
     SetN {
         id: usize,
         n: Option<i64>,
+    },
+    /// Claims `slug` for the note unless another note here holds it, as an
+    /// application checks a unique name before it saves.
+    SetSlug {
+        id: usize,
+        slug: Option<usize>,
     },
     Delete {
         id: usize,
@@ -115,6 +122,11 @@ impl Op {
                 "UPDATE notes SET n = ?2 WHERE id = ?1",
                 vec![note(id), integer(n)],
             ),
+            Op::SetSlug { id, slug } => (
+                "UPDATE notes SET slug = ?2 WHERE id = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM notes WHERE slug = ?2 AND id <> ?1)",
+                vec![note(id), optional_text(&SLUGS, slug)],
+            ),
             Op::Delete { id } => ("DELETE FROM notes WHERE id = ?1", vec![note(id)]),
             Op::Tag { id, note: on, label } => (
                 "INSERT INTO tags (id, note_id, label) SELECT ?1, ?2, ?3 \
@@ -155,6 +167,7 @@ pub fn op() -> impl Strategy<Value = Op> {
     let id = 0..IDS.len();
     let title = proptest::option::of(0..TITLES.len());
     let n = proptest::option::of(0i64..3);
+    let slug = proptest::option::of(0..SLUGS.len());
     let tag = 0..TAG_IDS.len();
     let label = 0..LABELS.len();
     let hash = 0..HASHES.len();
@@ -164,6 +177,7 @@ pub fn op() -> impl Strategy<Value = Op> {
         1 => (id.clone(), title.clone()).prop_map(|(id, title)| Op::Upsert { id, title }),
         3 => (id.clone(), title).prop_map(|(id, title)| Op::SetTitle { id, title }),
         2 => (id.clone(), n).prop_map(|(id, n)| Op::SetN { id, n }),
+        2 => (id.clone(), slug).prop_map(|(id, slug)| Op::SetSlug { id, slug }),
         2 => id.clone().prop_map(|id| Op::Delete { id }),
         2 => (tag.clone(), id.clone(), label.clone()).prop_map(|(id, note, label)| Op::Tag { id, note, label }),
         2 => (tag.clone(), label).prop_map(|(id, label)| Op::Relabel { id, label }),

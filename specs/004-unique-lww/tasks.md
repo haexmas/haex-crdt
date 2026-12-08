@@ -32,7 +32,7 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 ## Phase 1: Setup
 
-- [ ] T001 Bring the prototype onto the current `restamp_row` in `src/crdt/apply/unique.rs`: drop the `policy` parameter and the `row_pks_json` field from the call in `clear_and_stamp` and from `Target`, drop `policy` from `stamp_cleared`, and adjust its call in `resolve_unique` in `src/crdt/apply/phase.rs`; `cargo test --features raw-connection unique_conflict` passes again.
+- [X] T001 Bring the prototype onto the current `restamp_row` in `src/crdt/apply/unique.rs`: drop the `policy` parameter and the `row_pks_json` field from the call in `clear_and_stamp` and from `Target`, drop `policy` from `stamp_cleared`, and adjust its call in `resolve_unique` in `src/crdt/apply/phase.rs`; `cargo test --features raw-connection unique_conflict` passes again.
 
 ---
 
@@ -40,9 +40,9 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 **Purpose**: the Extended entries of the plan's Reuse section, with their callers.
 
-- [ ] T002 [P] Extract `pub(super) fn parse_column_hlcs(raw: Option<&str>, table_name: &str) -> Result<serde_json::Map<String, JsonValue>>` from `fetch_existing_hlcs` in `src/crdt/apply/row.rs`: `None` or `""` gives an empty map, a corrupt map is `DatabaseError::SerializationError` with context "`haex_column_hlcs_no_sync` of a row in '<table>'"; `fetch_existing_hlcs` calls it, behaviour unchanged.
-- [ ] T003 [P] Add `pub unique_cleared: usize` to `ApplyReport` in `src/crdt/apply/report.rs` after `refused`, documented as in contracts/api.md ("Cells this call set to `NULL` to end a collision on a `UNIQUE` index, because the store already held the newer claim on the value. Each clear is stamped as a local write: the next scan ships it."); fix every struct literal of `ApplyReport` in `src/` and `tests/` that lacks `..Default::default()`.
-- [ ] T004 Replace the inline map parsing in `holder_of` in `src/crdt/apply/unique.rs` with `parse_column_hlcs` (depends on T002).
+- [X] T002 [P] Extract `pub(super) fn parse_column_hlcs(raw: Option<&str>, table_name: &str) -> Result<serde_json::Map<String, JsonValue>>` from `fetch_existing_hlcs` in `src/crdt/apply/row.rs`: `None` (SQL `NULL`) gives an empty map, a corrupt map is `DatabaseError::SerializationError` with context "`haex_column_hlcs_no_sync` of a row in '<table>'"; `fetch_existing_hlcs` calls it, behaviour unchanged.
+- [X] T003 [P] Add `pub unique_cleared: usize` to `ApplyReport` in `src/crdt/apply/report.rs` after `refused`, documented as in contracts/api.md ("Cells this call set to `NULL` to end a collision on a `UNIQUE` index, because the store already held the newer claim on the value. Each clear is stamped as a local write: the next scan ships it."); fix every struct literal of `ApplyReport` in `src/` and `tests/` that lacks `..Default::default()`.
+- [X] T004 Replace the inline map parsing in `holder_of` in `src/crdt/apply/unique.rs` with `parse_column_hlcs` (depends on T002).
 
 **Checkpoint**: both feature sets build; the suite is green; no behaviour change.
 
@@ -56,17 +56,17 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 ### Tests (write first, see them fail)
 
-- [ ] T005 [P] [US1] In `src/database/tests/unique_conflict.rs`, extend `concurrent_claims_of_one_unique_value_converge_on_the_newer_claim` to assert `unique_cleared == 1` in the apply outcome of the store holding the newer claim and `0` on the other (FR-006).
-- [ ] T006 [P] [US1] Add a test in `src/database/tests/unique_conflict.rs` with a table of two nullable `UNIQUE` columns (`slug TEXT UNIQUE, code TEXT UNIQUE`) where the older write collides on both: the store holding the newer claims clears both columns, `unique_cleared == 2`, both stores converge, nothing held (US1-5).
-- [ ] T007 [P] [US1] Add a test in `src/database/tests/unique_conflict.rs` with a composite index `UNIQUE (a, b)`, both nullable, where the incoming group writes only `a` and the stored `b` carries the newer HLC of the incoming row; every store, whichever claim it held first, ends with the same rows (FR-007, research R2 change to the prototype).
-- [ ] T008 [P] [US1] Add a test in `src/database/tests/unique_conflict.rs` that receives the older claim again after the clear: the row is unchanged and `unique_cleared == 0` (edge case "Replay").
-- [ ] T009 [P] [US2] Add `a_value_moved_between_rows_arrives_without_a_clear` in `src/database/tests/unique_conflict.rs`: store B holds `x.email = mail`, writes `x.email = old` in one transaction and `y.email = mail` in a second; store A receives the second group, then the first, in separate applies. A ends with `x.email = old`, `y.email = mail`, `unique_cleared == 0` in both outcomes, nothing held (SC-002); a variant delivering both groups in one batch gives the same rows.
+- [X] T005 [P] [US1] In `src/database/tests/unique_conflict.rs`, extend `concurrent_claims_of_one_unique_value_converge_on_the_newer_claim` to assert `unique_cleared == 1` in the apply outcome of the store holding the newer claim and `0` on the other (FR-006).
+- [X] T006 [P] [US1] Add a test in `src/database/tests/unique_index_shapes.rs` with a table of two nullable `UNIQUE` columns (`slug TEXT UNIQUE, code TEXT UNIQUE`) where the older write collides on both: the store holding the newer claims clears both columns, `unique_cleared == 2`, both stores converge, nothing held (US1-5).
+- [X] T007 [P] [US1] Add a test in `src/database/tests/unique_index_shapes.rs` with a composite index `UNIQUE (a, b)`, both nullable, where the incoming group writes only `a` and the stored `b` carries the newer HLC of the incoming row; every store, whichever claim it held first, ends with the same rows (FR-007, research R2 change to the prototype).
+- [X] T008 [P] [US1] Add a test in `src/database/tests/unique_conflict.rs` that receives the older claim again after the clear: the row is unchanged and `unique_cleared == 0` (edge case "Replay").
+- [X] T009 [P] [US2] Add `a_value_moved_between_rows_arrives_without_a_clear` in `src/database/tests/unique_conflict.rs`: store B holds `x.email = mail`, writes `x.email = old` in one transaction and `y.email = mail` in a second; store A receives the second group, then the first, in separate applies. A ends with `x.email = old`, `y.email = mail`, `unique_cleared == 0` in both outcomes, nothing held (SC-002); a variant delivering both groups in one batch gives the same rows.
 
 ### Implementation
 
-- [ ] T010 [US1] In `incoming_claim` in `src/crdt/apply/unique.rs`, for an index column the group does not write and a row that exists, add the stored cell's shipped HLC (`shipped_hlc` over the row's map from `parse_column_hlcs`) to the claim's HLCs, so the claim HLC is "newest of the HLCs of those cells: the staged change's HLC, else the stored cell's shipped HLC" (data-model.md); makes T007 pass.
-- [ ] T011 [US1] Count the clear: have `stamp_cleared` in `src/crdt/apply/unique.rs` return the number of cleared columns and add it to `outcome.report.unique_cleared` in `resolve_unique` in `src/crdt/apply/phase.rs`, only after the write landed; make sure a group that is later rolled back and held (spec 002 restart without the group) does not keep the count from the rolled-back attempt; makes T005, T006, T008 pass.
-- [ ] T012 [US2] Run T009; if it fails, fix the rule in `src/crdt/apply/unique.rs` so the store holding the older claim never clears ("If the incoming claim is the newer one, the store MUST NOT write a clear", FR-004).
+- [X] T010 [US1] In `incoming_claim` in `src/crdt/apply/unique.rs`, for an index column the group does not write and a row that exists, add the stored cell's shipped HLC (`shipped_hlc` over the row's map from `parse_column_hlcs`) to the claim's HLCs, so the claim HLC is "newest of the HLCs of those cells: the staged change's HLC, else the stored cell's shipped HLC" (data-model.md); makes T007 pass.
+- [X] T011 [US1] Count the clear: have `stamp_cleared` in `src/crdt/apply/unique.rs` return the number of cleared columns and add it to `outcome.report.unique_cleared` in `resolve_unique` in `src/crdt/apply/phase.rs`, only after the write landed; make sure a group that is later rolled back and held (spec 002 restart without the group) does not keep the count from the rolled-back attempt; makes T005, T006, T008 pass.
+- [X] T012 [US2] Run T009; if it fails, fix the rule in `src/crdt/apply/unique.rs` so the store holding the older claim never clears ("If the incoming claim is the newer one, the store MUST NOT write a clear", FR-004).
 
 **Checkpoint**: `unique_conflict` and every `held_*` test green on both feature sets.
 
@@ -78,8 +78,8 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 **Independent test**: `cargo test --features raw-connection unique_conflict held`.
 
-- [ ] T013 [P] [US3] Add tests in `src/database/tests/unique_conflict.rs` for a partial index (`CREATE UNIQUE INDEX … WHERE slug IS NOT NULL AND n > 0`) and an expression index (`CREATE UNIQUE INDEX … ON notes(lower(slug))`): a two-store collision leaves each store with its own claim, one held group whose reason is `Constraint(Unique)`, and `unique_cleared == 0` (US3-2, FR-005).
-- [ ] T014 [US3] Confirm `a_collision_on_a_not_null_unique_column_stays_held` asserts `unique_cleared == 0` and the held reason; run every existing held-constraint test unchanged (SC-003).
+- [X] T013 [P] [US3] Add tests in `src/database/tests/unique_index_shapes.rs` for a partial index (`CREATE UNIQUE INDEX … WHERE slug IS NOT NULL AND n > 0`) and an expression index (`CREATE UNIQUE INDEX … ON notes(lower(slug))`): a two-store collision leaves each store with its own claim, one held group whose reason is `Constraint(Unique)`, and `unique_cleared == 0` (US3-2, FR-005).
+- [X] T014 [US3] Confirm `a_collision_on_a_not_null_unique_column_stays_held` asserts `unique_cleared == 0` and the held reason; run every existing held-constraint test unchanged (SC-003).
 
 **Checkpoint**: whole suite green on both feature sets.
 

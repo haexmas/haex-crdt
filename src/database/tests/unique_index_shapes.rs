@@ -1,0 +1,167 @@
+//! Collisions on `UNIQUE` indexes of other shapes than one nullable
+//! column: two indexes hit by one write, a composite index whose claim
+//! takes a cell the colliding group does not write, and the partial and
+//! expression indexes the crate leaves to the apply policy.
+
+use rusqlite::types::Value;
+
+use super::super::*;
+use super::unique_conflict::{apply, exchange, nothing_held, own_changes, write, Schema};
+use super::{source, Fixture};
+use crate::crdt::apply::ConstraintKind;
+use crate::HeldReason;
+
+const TWO_INDEXES: Schema = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, slug TEXT UNIQUE, code TEXT UNIQUE);",
+);
+const COMPOSITE: Schema = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, a TEXT, b TEXT, UNIQUE (a, b));",
+);
+const PLAIN: Schema = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, slug TEXT, code TEXT);",
+);
+const PARTIAL: [Schema; 2] = [
+    PLAIN,
+    (
+        "0002_items_slug",
+        "CREATE UNIQUE INDEX items_slug ON items (slug) WHERE slug IS NOT NULL;",
+    ),
+];
+const EXPRESSION: [Schema; 2] = [
+    PLAIN,
+    (
+        "0002_items_slug",
+        "CREATE UNIQUE INDEX items_slug ON items (lower(slug));",
+    ),
+];
+
+fn open(migrations: &[Schema]) -> Database {
+    Database::open(Fixture::with_source(source(migrations)).config).unwrap()
+}
+
+fn text(value: &str) -> Value {
+    Value::Text(value.into())
+}
+
+/// Every row as `id` followed by `columns`, ordered by `id`.
+fn cells(db: &Database, columns: &str) -> Vec<Vec<Value>> {
+    let sql = format!("SELECT id, {columns} FROM items ORDER BY id");
+    db.read(|ro| {
+        ro.query_map(&sql, [], |r| {
+            (0..r.as_ref().column_count()).map(|i| r.get(i)).collect()
+        })
+        .map_err(Error::from)
+    })
+    .unwrap()
+}
+
+/// Two stores sharing rows `x` and `y`, whose two other columns hold the
+/// row's own id.
+fn shared(migrations: &[Schema], columns: &str) -> (Database, Database) {
+    let (a, b) = (open(migrations), open(migrations));
+    write(
+        &a,
+        &format!("INSERT INTO items (id, {columns}) VALUES ('x', 'x', 'x'), ('y', 'y', 'y')"),
+    );
+    apply(&b, own_changes(&a));
+    (a, b)
+}
+
+#[test]
+fn a_write_colliding_on_two_indexes_is_cleared_on_both() {
+    let (a, b) = shared(&[TWO_INDEXES], "slug, code");
+    write(&a, "UPDATE items SET slug = 's', code = 'c' WHERE id = 'x'");
+    write(&b, "UPDATE items SET slug = 's', code = 'c' WHERE id = 'y'");
+
+    let cleared = exchange(&a, &b);
+
+    let expected = vec![
+        vec![text("x"), Value::Null, Value::Null],
+        vec![text("y"), text("s"), text("c")],
+    ];
+    assert_eq!(cells(&a, "slug, code"), expected);
+    assert_eq!(cells(&b, "slug, code"), expected);
+    assert_eq!(cleared, (0, 2));
+    nothing_held(&[&a, &b]);
+}
+
+/// `x`'s claim `(v, k)` is completed by a write to `b` newer than `y`'s
+/// claim, while its write to `a` is older. A store that receives `x.b`
+/// before `x.a` must still see `x`'s claim as the newer one.
+#[test]
+fn a_composite_claim_counts_the_stored_cell_the_group_does_not_write() {
+    let (a, b) = shared(&[COMPOSITE], "a, b");
+    write(&a, "UPDATE items SET a = 'v' WHERE id = 'x'");
+    write(&b, "UPDATE items SET a = 'v', b = 'k' WHERE id = 'y'");
+    write(&a, "UPDATE items SET b = 'k' WHERE id = 'x'");
+
+    let from_a = own_changes(&a);
+    let later_half: Vec<_> = from_a
+        .iter()
+        .filter(|c| c.column_name == "b")
+        .cloned()
+        .collect();
+    let outcome = apply(&b, later_half);
+    assert_eq!(outcome.report.unique_cleared, 0);
+    let outcome = apply(&b, from_a);
+    assert_eq!(
+        outcome.report.unique_cleared, 0,
+        "x's claim is the newer one: b holds it instead of clearing it"
+    );
+
+    let cleared = exchange(&a, &b);
+
+    let expected = vec![
+        vec![text("x"), text("v"), text("k")],
+        vec![text("y"), Value::Null, Value::Null],
+    ];
+    assert_eq!(cells(&a, "a, b"), expected);
+    assert_eq!(cells(&b, "a, b"), expected);
+    assert_eq!(cleared, (2, 0));
+    nothing_held(&[&a, &b]);
+}
+
+/// Each store keeps its own claim and holds the other's group, as before
+/// the LWW rule. The claim writes every column of its row, so the group
+/// that inserted the row is not held with it.
+fn stays_held(migrations: &[Schema]) {
+    let (a, b) = shared(migrations, "slug, code");
+    write(&a, "UPDATE items SET slug = 's', code = 'a' WHERE id = 'x'");
+    write(&b, "UPDATE items SET slug = 's', code = 'b' WHERE id = 'y'");
+
+    let cleared = exchange(&a, &b);
+
+    assert_eq!(
+        cells(&a, "slug"),
+        vec![vec![text("x"), text("s")], vec![text("y"), text("y")]]
+    );
+    assert_eq!(
+        cells(&b, "slug"),
+        vec![vec![text("x"), text("x")], vec![text("y"), text("s")]]
+    );
+    assert_eq!(cleared, (0, 0));
+    for store in [&a, &b] {
+        let held = store.held_groups().unwrap();
+        assert_eq!(held.len(), 1);
+        assert_eq!(
+            held[0].reason,
+            HeldReason::Constraint {
+                table: "items".into(),
+                kind: ConstraintKind::Unique,
+            }
+        );
+    }
+}
+
+#[test]
+fn a_collision_on_a_partial_index_stays_held() {
+    stays_held(&PARTIAL);
+}
+
+#[test]
+fn a_collision_on_an_expression_index_stays_held() {
+    stays_held(&EXPRESSION);
+}
