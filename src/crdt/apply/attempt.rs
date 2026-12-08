@@ -280,11 +280,11 @@ fn run_phases(
         .collect();
     let early_delete_ids: HashSet<String> = delete_targets
         .iter()
-        .filter(|((table_name, row_pks), _)| {
-            let canonical = canonical_row_key(table_name, row_pks);
-            let stored = stored_row_identity(tx, table_name, row_pks);
-            !canonical.is_some_and(|row| updated.contains(&row))
-                && !stored.is_some_and(|row| updated.contains(&row))
+        .filter(|(key, _)| {
+            let (table_name, row_pks) = key;
+            !updated.contains(*key)
+                && stored_row_identity(tx, table_name, row_pks)
+                    .is_some_and(|row| !updated.contains(&row))
         })
         .flat_map(|(_, ids)| ids.iter().cloned())
         .collect();
