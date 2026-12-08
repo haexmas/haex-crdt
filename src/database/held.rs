@@ -7,7 +7,9 @@ use rusqlite::Connection;
 
 use super::Database;
 use crate::crdt::apply::SignatureApplyPolicy;
-use crate::crdt::hold::{retry, store, GroupOutcome, HeldGroup, HoldOptions};
+use crate::crdt::hlc::hlc_origin;
+use crate::crdt::hold::store::NewHeld;
+use crate::crdt::hold::{retry, store, GroupOutcome, HeldGroup, HoldOptions, ImportedGroup};
 use crate::crdt::progress::{self, ProgressVector};
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -91,6 +93,37 @@ impl Database {
         self.in_transaction(|conn| progress::finish_pull(conn, served))
     }
 
+    /// Stores groups a consumer held with its own code, as if this crate had
+    /// held them: they are listed, retried and released like any held group.
+    /// Nothing is applied, progress is unchanged (see
+    /// [`Self::import_progress`]) and the hold limits do not apply. A group
+    /// held already under its origin and HLC is replaced. Returns how many
+    /// groups were stored; a group without changes or with more than one HLC
+    /// fails the whole import.
+    pub fn import_held(&self, groups: Vec<ImportedGroup>) -> Result<usize> {
+        self.in_transaction(|conn| {
+            for group in &groups {
+                let hlc = one_hlc(&group.changes)?;
+                let origin = hlc_origin(hlc).unwrap_or_else(uuid::Uuid::nil);
+                let held = NewHeld {
+                    origin,
+                    hlc,
+                    scope: group.scope.as_deref(),
+                    reason: &group.reason,
+                    changes: &group.changes,
+                };
+                store::put(conn, &held, group.refetch)?;
+            }
+            Ok(groups.len())
+        })
+    }
+
+    /// Raises the stored progress to `progress`, for a consumer moving its
+    /// own bookkeeping into this crate. An origin is never lowered.
+    pub fn import_progress(&self, progress: &ProgressVector) -> Result<()> {
+        self.in_transaction(|conn| progress::import(conn, progress))
+    }
+
     fn in_transaction<R>(&self, f: impl FnOnce(&Connection) -> Result<R>) -> Result<R> {
         self.with_locked_conn(|conn| {
             let tx = conn.transaction().map_err(DatabaseError::from)?;
@@ -99,4 +132,26 @@ impl Database {
             Ok(result)
         })
     }
+}
+
+/// The one HLC of an imported group's changes.
+fn one_hlc(changes: &[crate::crdt::scanner::ColumnChange]) -> Result<&str> {
+    let first = changes
+        .first()
+        .ok_or_else(|| DatabaseError::ValidationError {
+            reason: "an imported held group has no changes".to_string(),
+        })?;
+    if changes
+        .iter()
+        .any(|c| c.hlc_timestamp != first.hlc_timestamp)
+    {
+        return Err(DatabaseError::ValidationError {
+            reason: format!(
+                "an imported held group mixes HLCs, starting with {}",
+                first.hlc_timestamp
+            ),
+        }
+        .into());
+    }
+    Ok(&first.hlc_timestamp)
 }

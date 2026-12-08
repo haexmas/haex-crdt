@@ -45,6 +45,7 @@ mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;
 mod held_constraint;
+mod held_import;
 mod held_incomplete;
 mod held_lifecycle;
 mod held_limits;

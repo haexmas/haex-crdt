@@ -159,7 +159,10 @@ pub fn hlc_just_below(hlc: &str) -> Option<String>;
 
 ```rust
 impl Database {
+    /// Store as held: nothing applied, progress unchanged, no limits; a
+    /// group without changes or with two HLCs fails the whole import.
     pub fn import_held(&self, groups: Vec<ImportedGroup>) -> Result<usize>;
+    /// Raise only, never lower.
     pub fn import_progress(&self, progress: &ProgressVector) -> Result<()>;
 }
 
