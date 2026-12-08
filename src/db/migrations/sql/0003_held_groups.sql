@@ -8,7 +8,7 @@ CREATE TABLE haex_crdt_held_groups_no_sync (
     refetch INTEGER NOT NULL DEFAULT 0,
     bytes INTEGER NOT NULL,
     changes BLOB NOT NULL,
-    held_at TEXT NOT NULL,
+    held_at INTEGER NOT NULL,
     UNIQUE (origin, hlc)
 );
 --> statement-breakpoint

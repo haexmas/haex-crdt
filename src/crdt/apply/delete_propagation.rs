@@ -282,7 +282,7 @@ pub(super) fn collect_inbound_delete_targets(
     Ok(targets)
 }
 
-pub(super) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
+pub(crate) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
     let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
     Some((
         table_name.to_string(),
