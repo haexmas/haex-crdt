@@ -220,6 +220,34 @@ ALTER TABLE __new_tags RENAME TO tags;",
 }
 
 #[test]
+fn adding_a_duplicate_foreign_key_does_not_count_an_existing_orphan_twice() {
+    let fx = store_with_an_orphan();
+
+    let db = reopen_with(
+        &fx,
+        &[
+            ITEMS,
+            TAGS,
+            (
+                "0003_duplicate_tag_foreign_key",
+                "CREATE TABLE __new_tags (id TEXT PRIMARY KEY NOT NULL, \
+                 item_id TEXT REFERENCES items(id) ON DELETE CASCADE, label TEXT, \
+                 CONSTRAINT duplicate_item_id FOREIGN KEY(item_id) REFERENCES items(id) ON DELETE CASCADE);
+--> statement-breakpoint
+INSERT INTO __new_tags (id, item_id, label) SELECT id, item_id, label FROM tags;
+--> statement-breakpoint
+DROP TABLE tags;
+--> statement-breakpoint
+ALTER TABLE __new_tags RENAME TO tags;",
+            ),
+        ],
+    )
+    .expect("an equivalent constraint does not make the preexisting orphan new");
+
+    assert_eq!(tags(&db), 1);
+}
+
+#[test]
 fn rebuilding_a_table_that_holds_an_orphan_passes() {
     let fx = store_with_an_orphan();
 
