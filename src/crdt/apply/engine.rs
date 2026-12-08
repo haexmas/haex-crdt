@@ -21,10 +21,13 @@
 //!         phases, each with a freshly loaded delete-shadow map
 //!         (`attempt.rs`):
 //!             1. delete-log groups
+//!             (then: propagate the inbound delete-log entries whose row
+//!              the batch does not update, freeing their UNIQUE values)
 //!             2. groups updating a row this batch deletes
-//!             (then: propagate inbound delete-log entries into the
-//!              target tables, seeing phase 2's row HLCs; the columns of a
-//!              row a delete loses to are queued for resend, see `resurrect`)
+//!             (then: propagate the other inbound delete-log entries into
+//!              the target tables, seeing phase 2's row HLCs; the columns
+//!              of a row a delete loses to are queued for resend, see
+//!              `resurrect`)
 //!             3. every other group
 //!         per row group:
 //!             core structural checks + eligibility classification

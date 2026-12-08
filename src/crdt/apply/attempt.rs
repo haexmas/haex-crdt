@@ -8,6 +8,8 @@
 //! scopes, and runs again without them. Each round removes at least one
 //! group, so the loop ends; when nothing fails it is one round.
 
+use std::collections::HashSet;
+
 use rusqlite::Transaction;
 
 use crate::crdt::apply::delete_propagation::{
@@ -202,10 +204,36 @@ fn run_phases(
             .into_iter()
             .partition(|((table_name, row_pks), _)| {
                 canonical_row_key(table_name, row_pks)
-                    .is_some_and(|key| delete_targets.contains(&key))
+                    .is_some_and(|key| delete_targets.contains_key(&key))
             });
 
-    // Apply updates to rows targeted by this batch's deletes first. The
+    // A delete whose row this batch does not update depends on no write of
+    // the batch: it fans out first, so the UNIQUE values it releases are
+    // free for the updates below. Every other inbound delete fans out after
+    // them; an entry that names no usable row keeps that place too.
+    let updated: HashSet<(String, String)> = target_updates
+        .iter()
+        .filter_map(|((table_name, row_pks), _)| canonical_row_key(table_name, row_pks))
+        .collect();
+    let early_delete_ids: HashSet<String> = delete_targets
+        .iter()
+        .filter(|(key, _)| !updated.contains(*key))
+        .flat_map(|(_, ids)| ids.iter().cloned())
+        .collect();
+    let late_delete_ids: HashSet<String> = inbound_delete_ids
+        .difference(&early_delete_ids)
+        .cloned()
+        .collect();
+    let mut delivery = None;
+    propagate_deleted_rows_to_target_tables(
+        tx,
+        hlc_service,
+        &early_delete_ids,
+        &mut delivery,
+        &mut outcome.report,
+    )?;
+
+    // Apply updates to rows targeted by this batch's deletes next. The
     // fan-out then sees their final row HLC and preserves a newer update,
     // including the row's unchanged columns. Other writes wait until the
     // deletes have released any UNIQUE values they may reuse.
@@ -225,7 +253,8 @@ fn run_phases(
     propagate_deleted_rows_to_target_tables(
         tx,
         hlc_service,
-        &inbound_delete_ids,
+        &late_delete_ids,
+        &mut delivery,
         &mut outcome.report,
     )?;
 
