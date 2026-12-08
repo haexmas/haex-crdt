@@ -133,3 +133,30 @@ fn a_replayed_delete_does_not_stamp_the_kept_row_again() {
     assert_eq!(own_changes(&b, Some(&cursor)), Vec::new());
     assert_eq!(rows(&b), full_row("edited"));
 }
+
+/// The deleting store holds the row with only the columns the newer edit
+/// shipped. A later local write of one of them must not ship the others,
+/// which it never wrote, over the whole row the other store sends back.
+#[test]
+fn a_write_on_the_brought_back_row_does_not_ship_the_columns_it_lacks() {
+    let (a, b) = shared(NULLABLE);
+    let seeded = own_changes(&a, None);
+    let cursor = crate::hlc_max(seeded.iter().map(|c| c.hlc_timestamp.as_str()))
+        .unwrap()
+        .to_string();
+    let upsert = "INSERT INTO items (id, title) VALUES ('a', NULL) \
+                  ON CONFLICT(id) DO UPDATE SET title = excluded.title";
+    write(&a, "DELETE FROM items WHERE id = 'a'");
+    write(&b, upsert);
+    a.apply_remote_changes(own_changes(&b, Some(&cursor)))
+        .unwrap();
+    b.apply_remote_changes(own_changes(&a, Some(&cursor)))
+        .unwrap();
+    write(&a, upsert);
+
+    exchange(&a, &b);
+
+    let kept = vec![("a".to_string(), None, Some("b".to_string()))];
+    assert_eq!(rows(&b), kept);
+    assert_eq!(rows(&a), kept, "the deleting store shipped an empty `body`");
+}

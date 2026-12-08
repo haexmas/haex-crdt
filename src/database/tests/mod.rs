@@ -11,6 +11,7 @@
 //! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
 //! - [`delete_conflict`] — a delete against a concurrent update of its row
+//! - [`partial_row`] — a local write on a row that has not fully arrived
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
@@ -51,6 +52,7 @@ mod nocase_edit;
 mod noop_upsert;
 mod open;
 mod open_errors;
+mod partial_row;
 mod pk_update;
 mod reinsert;
 mod stamp;

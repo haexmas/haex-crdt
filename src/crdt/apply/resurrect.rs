@@ -22,7 +22,7 @@ use serde_json::Value as JsonValue;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
-use crate::crdt::scanner::partition_columns;
+use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::trigger::ColumnInfo;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -37,22 +37,18 @@ pub(super) fn shipped_columns(schema: &[ColumnInfo]) -> Vec<&str> {
         .collect()
 }
 
-/// The HLC a scan ships for each of `columns`: the column's own HLC, else
-/// the row-level one, and `None` if neither is set — the scanner's rule.
+/// The HLC a scan ships for each of `columns`, `None` for one it ships
+/// none for, by the scanner's rule ([`shipped_hlc`]).
 pub(super) fn shipped_hlcs<'a>(
     columns: &[&str],
     row_hlc: &'a str,
     column_hlcs: &'a serde_json::Map<String, JsonValue>,
 ) -> Vec<Option<&'a str>> {
-    let row_hlc = Some(row_hlc).filter(|h| !h.is_empty());
     columns
         .iter()
         .map(|column| {
-            column_hlcs
-                .get(*column)
-                .and_then(JsonValue::as_str)
-                .filter(|h| !h.is_empty())
-                .or(row_hlc)
+            let own = column_hlcs.get(*column).and_then(JsonValue::as_str);
+            shipped_hlc(own, Some(row_hlc), column_hlcs.is_empty())
         })
         .collect()
 }

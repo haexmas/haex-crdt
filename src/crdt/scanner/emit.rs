@@ -17,9 +17,9 @@ use uuid::Uuid;
 /// Per-row column-change emitter. Reads column values from `row`, builds
 /// the canonical PK JSON in schema-declaration order, applies the
 /// `row_pks_filter` allow-list if any, then for each data column emits a
-/// change when its per-column HLC (or the row-level fallback) is strictly
-/// newer than `after_hlc` and — if `origin_node_filter` is set — was
-/// written by this node.
+/// change when its HLC ([`shipped_hlc`]) is strictly newer than
+/// `after_hlc` and — if `origin_node_filter` is set — was written by this
+/// node.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_row_changes(
     row: &rusqlite::Row<'_>,
@@ -108,17 +108,9 @@ pub(super) fn emit_row_changes(
     };
 
     for col in data_columns {
-        // Treat an empty per-column HLC as absent so it falls back to the
-        // row HLC; if both are empty/missing the column has no usable
-        // timestamp and is skipped.
-        let col_hlc = column_hlcs
-            .get(&col.name)
-            .map(|s| s.as_str())
-            .filter(|s| !s.is_empty());
-
-        let hlc_to_use = match col_hlc.or(row_hlc) {
-            Some(h) => h,
-            None => continue,
+        let own_hlc = column_hlcs.get(&col.name).map(String::as_str);
+        let Some(hlc_to_use) = shipped_hlc(own_hlc, row_hlc, column_hlcs.is_empty()) else {
+            continue;
         };
 
         let passes_hlc = match after_hlc {
@@ -150,4 +142,30 @@ pub(super) fn emit_row_changes(
     }
 
     Ok(())
+}
+
+/// The HLC a scan ships a column under, from the column's own HLC
+/// `own_hlc` and the row-level `row_hlc`; `None` if it ships none.
+///
+/// A row whose column-HLC map holds entries ships a column only under the
+/// column's own HLC. A column without an entry there was never written on
+/// this store: the row arrived in parts and the rest is still on its way,
+/// or a newer write brought only some columns of a row deleted here back.
+/// Its value describes nothing, and the row-level HLC, which a write of any
+/// other column moves, would ship it as a write of this store and override
+/// the peers' real value. A row whose map is missing or empty (written
+/// before column HLCs, or past the triggers) has nothing else to go by, so
+/// each column falls back to the row-level HLC. An empty HLC counts as
+/// absent.
+pub(crate) fn shipped_hlc<'a>(
+    own_hlc: Option<&'a str>,
+    row_hlc: Option<&'a str>,
+    map_is_empty: bool,
+) -> Option<&'a str> {
+    let present = |hlc: Option<&'a str>| hlc.filter(|h| !h.is_empty());
+    if map_is_empty {
+        present(row_hlc)
+    } else {
+        present(own_hlc)
+    }
 }

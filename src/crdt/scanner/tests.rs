@@ -265,15 +265,10 @@ fn scan_excludes_pks_and_crdt_meta_from_emitted_columns() {
     }
 }
 
-#[test]
-fn scan_emits_a_column_with_no_per_column_hlc_under_the_row_hlc() {
+/// `items(id, name)` with one row, then a column `late` added past the
+/// triggers and given a value, so no column HLC is ever written for it.
+fn row_with_an_unstamped_column() -> (Connection, HlcService, Uuid) {
     let (conn, hlc, dev) = make_fixture();
-    // A column with no entry in the per-column HLC map still ships: the
-    // per-column loop falls back to the row-level HLC, so the column's
-    // current value rides along whenever a tracked sibling causes the row
-    // to be scanned. Reproduced the way it happens in practice — a column
-    // added after the triggers were installed, so no trigger writes an
-    // entry for it.
     create_crdt_table(&conn, "items", "name TEXT");
     insert_row_via_transformer(
         &conn,
@@ -284,32 +279,63 @@ fn scan_emits_a_column_with_no_per_column_hlc_under_the_row_hlc() {
         .unwrap();
     conn.execute("UPDATE items SET late = '2026-01-01'", [])
         .unwrap();
+    (conn, hlc, dev)
+}
 
-    let changes = scan_table_for_local_changes(
-        &conn,
+fn scanned_columns(conn: &Connection, dev: &Uuid) -> Vec<ColumnChange> {
+    scan_table_for_local_changes(
+        conn,
         "items",
         None,
         &dev.to_string(),
         ScanFilters::default(),
     )
-    .unwrap();
-    let mut cols: Vec<&str> = changes.iter().map(|c| c.column_name.as_str()).collect();
-    cols.sort_unstable();
+    .unwrap()
+}
+
+#[test]
+fn scan_withholds_a_column_the_row_holds_no_hlc_for() {
+    // The row-level HLC moves with a write of any column, so shipping
+    // `late` under it would present a value this store never wrote as its
+    // newest write.
+    let (conn, _hlc, dev) = row_with_an_unstamped_column();
+
+    let changes = scanned_columns(&conn, &dev);
+
+    let cols: Vec<&str> = changes.iter().map(|c| c.column_name.as_str()).collect();
     assert_eq!(
         cols,
-        vec!["late", "name"],
-        "an untracked column ships under the row HLC; only PKs and \
-         `_no_sync` columns are withheld"
+        vec!["name"],
+        "a column without its own HLC must not ship"
     );
-    let late = changes
-        .iter()
-        .find(|c| c.column_name == "late")
-        .expect("the untracked column must be present");
-    assert_eq!(
-        late.value,
-        serde_json::json!("2026-01-01"),
-        "it ships its current value, not a tracked history"
-    );
+}
+
+#[test]
+fn scan_ships_every_column_under_the_row_hlc_when_the_row_has_no_column_hlcs() {
+    // A row without column HLCs (written before they existed, or past the
+    // triggers) has only the row-level HLC to describe it.
+    let (conn, _hlc, dev) = row_with_an_unstamped_column();
+    conn.execute(
+        &format!("UPDATE items SET {COLUMN_HLCS_COLUMN} = '{{}}'"),
+        [],
+    )
+    .unwrap();
+    let row_hlc: String = conn
+        .query_row(
+            &format!("SELECT {HLC_TIMESTAMP_COLUMN} FROM items"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+
+    let changes = scanned_columns(&conn, &dev);
+
+    let mut cols: Vec<&str> = changes.iter().map(|c| c.column_name.as_str()).collect();
+    cols.sort_unstable();
+    assert_eq!(cols, vec!["late", "name"]);
+    assert!(changes.iter().all(|c| c.hlc_timestamp == row_hlc));
+    let late = changes.iter().find(|c| c.column_name == "late").unwrap();
+    assert_eq!(late.value, serde_json::json!("2026-01-01"));
 }
 
 #[test]
