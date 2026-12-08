@@ -8,7 +8,7 @@ use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hold::HeldReason;
 use crate::crdt::scanner::ColumnChange;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -24,7 +24,7 @@ fn insert_creates_a_new_row_with_incoming_hlc() {
         &mut conn,
         changes,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -53,7 +53,7 @@ fn lww_winner_overwrites_older_value_and_loser_is_dropped() {
         &mut conn,
         vec![change("items", "r1", "body", HLC2, json!("v2"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -62,7 +62,7 @@ fn lww_winner_overwrites_older_value_and_loser_is_dropped() {
         &mut conn,
         vec![change("items", "r1", "body", HLC3, json!("v3"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 1);
@@ -76,7 +76,7 @@ fn lww_winner_overwrites_older_value_and_loser_is_dropped() {
         &mut conn,
         vec![change("items", "r1", "body", HLC1, json!("v1"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);
@@ -101,7 +101,7 @@ fn per_column_lww_lets_older_and_newer_updates_coexist_within_one_row() {
             change("items", "r1", "title", HLC2, json!("title-v2")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -113,7 +113,7 @@ fn per_column_lww_lets_older_and_newer_updates_coexist_within_one_row() {
             change("items", "r1", "title", HLC3, json!("title-v3")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 1);
@@ -143,7 +143,7 @@ fn unknown_column_holds_its_whole_group() {
             change("items", "r1", "future_field", HLC2, json!("v")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);
@@ -171,7 +171,7 @@ fn unknown_table_holds_every_incoming_column_change() {
             change("not_installed", "r1", "b", HLC2, json!("y")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);
@@ -191,7 +191,7 @@ fn a_table_without_crdt_metadata_is_skipped_not_held() {
         &mut conn,
         vec![change("plain", "r1", "a", HLC2, json!("x"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.skipped_missing_crdt_metadata, 1);
@@ -209,7 +209,7 @@ fn hlc_service_advances_past_the_highest_received_timestamp() {
         &mut conn,
         vec![change("items", "r1", "body", HLC3, json!("v"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     let next = hlc.new_timestamp().unwrap().to_string();
@@ -235,7 +235,7 @@ fn incoming_write_does_not_regress_row_hlc_when_older_than_stored() {
             change("items", "r1", "title", HLC1, json!("title-1")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -262,7 +262,7 @@ fn newer_duplicate_column_change_replaces_older_staged_value() {
             change("items", "r1", "body", HLC3, json!("new")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -313,7 +313,7 @@ fn nullable_column_hlcs_are_treated_as_empty_on_update() {
         &mut conn,
         vec![change("items", "r1", "body", HLC2, json!("new"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -340,9 +340,11 @@ fn a_null_primary_key_value_names_no_row() {
         [],
     )
     .unwrap();
-    let null_key = |hlc_ts: &str| ColumnChange {
-        row_pks: r#"{"id":null}"#.to_string(),
-        ..change("counters", "unused", "body", hlc_ts, json!("x"))
+    let null_key = |hlc_ts: &str| {
+        super::resign(ColumnChange {
+            row_pks: r#"{"id":null}"#.to_string(),
+            ..change("counters", "unused", "body", hlc_ts, json!("x"))
+        })
     };
 
     // Without the check each batch inserted a fresh row under a new rowid.
@@ -351,7 +353,7 @@ fn a_null_primary_key_value_names_no_row() {
             &mut conn,
             vec![null_key(hlc_ts)],
             &hlc,
-            &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+            &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
         )
         .unwrap();
         assert_eq!(
@@ -385,7 +387,7 @@ fn composite_primary_keys_are_validated_and_bound_by_name() {
     )
     .unwrap();
 
-    let valid = ColumnChange {
+    let valid = super::resign(ColumnChange {
         table_name: "items".to_string(),
         row_pks: r#"{"right_key":7,"left_key":"left"}"#.to_string(),
         column_name: "body".to_string(),
@@ -393,12 +395,13 @@ fn composite_primary_keys_are_validated_and_bound_by_name() {
         value: json!("bound correctly"),
         device_id: String::new(),
         sig: None,
-    };
+        delivered_at: None,
+    });
     let report = apply_remote_changes(
         &mut conn,
         vec![valid],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 1);
@@ -412,21 +415,21 @@ fn composite_primary_keys_are_validated_and_bound_by_name() {
         .unwrap();
     assert_eq!(body, "bound correctly");
 
-    let incomplete = ColumnChange {
+    let incomplete = super::resign(ColumnChange {
         row_pks: r#"{"left_key":"left"}"#.to_string(),
         hlc_timestamp: HLC3.to_string(),
         value: json!("must be ignored"),
         ..change("items", "unused", "body", HLC3, json!("unused"))
-    };
-    let extra = ColumnChange {
+    });
+    let extra = super::resign(ColumnChange {
         row_pks: r#"{"left_key":"left","right_key":7,"extra":"x"}"#.to_string(),
         ..incomplete.clone()
-    };
+    });
     let report = apply_remote_changes(
         &mut conn,
         vec![incomplete, extra],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 0);

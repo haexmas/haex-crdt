@@ -73,7 +73,7 @@ pub struct ColumnChange {
     pub sig: Option<serde_json::Value>,
     /// HLC of the store that ships the change, when it differs from the
     /// change's own HLC (a resend). Decides delivery and progress only.
-    /// Serialized only when set.
+    /// Serialized as `deliveredAt`, only when set.
     pub delivered_at: Option<String>,
 }
 

@@ -21,6 +21,9 @@ pub(crate) struct Budget {
     /// Per origin, the lowest HLC refused in this call.
     floors: BTreeMap<Uuid, String>,
     pub refused: Vec<Candidate>,
+    /// Groups refused for a change without a valid signature, each with the
+    /// index of its first such change. They set no floor (spec 003, R7).
+    pub refused_signature: Vec<(Candidate, usize)>,
 }
 
 impl Budget {
@@ -30,6 +33,7 @@ impl Budget {
             used: HashMap::new(),
             floors: BTreeMap::new(),
             refused: Vec::new(),
+            refused_signature: Vec::new(),
         }
     }
 
@@ -80,6 +84,13 @@ impl Budget {
         let used = store::bytes_in(conn, scope.as_deref())?;
         self.used.insert(scope.clone(), used);
         Ok(used)
+    }
+
+    /// Refuses `candidate` for its change `change`, which has no valid
+    /// signature. Progress passes it: nothing will make it valid, so asking
+    /// for it again would stall the origin for good.
+    pub fn refuse_signature(&mut self, candidate: Candidate, change: usize) {
+        self.refused_signature.push((candidate, change));
     }
 
     /// Refuses `candidate`, and keeps its origin's lowest refused HLC.

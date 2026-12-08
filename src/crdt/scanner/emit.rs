@@ -66,7 +66,8 @@ pub(super) fn emit_row_changes(
         _ => HashMap::new(),
     };
     // An apply policy may own the signature column with its own encoding
-    // (`SignatureWrite::Keep`), so anything but a JSON object ships no sig.
+    // (`SignatureWrite::Keep`); anything but a JSON object holds no
+    // signature this scan can ship.
     let column_sigs_map: serde_json::Map<String, JsonValue> = row_map
         .get(COLUMN_SIGS_COLUMN)
         .and_then(JsonValue::as_str)
@@ -102,7 +103,17 @@ pub(super) fn emit_row_changes(
                 .get(col.name.as_str())
                 .cloned()
                 .unwrap_or(JsonValue::Null);
-            let sig = column_sigs_map.get(&col.name).cloned();
+            // Nothing unsigned leaves the store (FR-004).
+            let sig = match column_sigs_map.get(&col.name) {
+                Some(sig) if !sig.is_null() => sig.clone(),
+                _ => {
+                    return Err(DatabaseError::UnsignedColumn {
+                        table: table_name.to_string(),
+                        row_pks: pk_json,
+                        column: col.name.clone(),
+                    })
+                }
+            };
 
             out.push(ColumnChange {
                 table_name: table_name.to_string(),
@@ -111,7 +122,8 @@ pub(super) fn emit_row_changes(
                 hlc_timestamp: hlc_to_use.to_string(),
                 value,
                 device_id: device_id.to_string(),
-                sig,
+                sig: Some(sig),
+                delivered_at: None,
             });
         }
     }

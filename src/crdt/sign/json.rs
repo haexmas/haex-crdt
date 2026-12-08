@@ -4,6 +4,7 @@
 use serde_json::{Map, Value as JsonValue};
 
 use crate::crdt::apply::column_sig_preimage_from_parts;
+use crate::crdt::sign::udf::empty_signature;
 use crate::db::core::value::encode_hex;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -19,8 +20,8 @@ pub(crate) struct ColumnToSign<'a> {
 /// Signs `columns` of the row `row_key` of `table` with one call to
 /// [`SignatureProvider::sign_columns`] and returns the signature map entries,
 /// column name to hex signature. A provider that returns a different number
-/// of signatures than it was given is an error. An empty signature is left
-/// out of the map.
+/// of signatures than it was given, or an empty signature, is an error
+/// (FR-003).
 pub(crate) fn sign_columns_json(
     provider: &dyn SignatureProvider,
     table: &str,
@@ -48,7 +49,7 @@ pub(crate) fn sign_columns_json(
     let mut map = Map::new();
     for (column, signature) in columns.iter().zip(signatures) {
         if signature.is_empty() {
-            continue;
+            return Err(empty_signature(table, column.column).into());
         }
         map.insert(
             column.column.to_string(),

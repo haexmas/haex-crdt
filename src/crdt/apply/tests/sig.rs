@@ -1,9 +1,9 @@
 //! Signature preflight tests: the trust contract from plan §4.2.
 //!
-//! The engine must call `on_before_apply` first, then verify every
-//! sig-carrying change, and only then start writing. Any failure aborts the
-//! whole batch and nothing lands — and, because both passes complete before
-//! the transaction is opened, without needing a rollback to make that true.
+//! The engine calls `on_before_apply` first, whose refusal aborts the whole
+//! batch before any write, then asks for a verdict per change. A change
+//! without a valid signature refuses only its own transaction group
+//! (spec 003).
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -15,6 +15,7 @@ use crate::crdt::apply::{
     apply_remote_changes, column_sig_preimage, column_sig_preimage_from_parts, SignatureApplyPolicy,
 };
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hold::RefusalReason;
 use crate::crdt::scanner::ColumnChange;
 use crate::error::{Error, Result};
 use crate::signature::{
@@ -113,9 +114,9 @@ fn on_before_apply_rejection_aborts_the_batch_before_any_write() {
 }
 
 #[test]
-fn preflight_rejection_reports_offender_index_and_leaves_db_untouched() {
-    // First sig ok, second sig fails — the whole batch must roll back and
-    // the error names the second change's index.
+fn an_invalid_signature_refuses_only_its_group() {
+    // First group verifies, the second does not: the first applies, the
+    // second is refused and named by its change's batch index.
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "body TEXT");
 
@@ -134,49 +135,53 @@ fn preflight_rejection_reports_offender_index_and_leaves_db_untouched() {
             json!({"idx": 1}),
         ),
     ];
-    let err = apply_remote_changes(
+    let outcome = apply_remote_changes(
         &mut conn,
         batch,
         &hlc,
         &mut SignatureApplyPolicy::new(&provider),
     )
-    .unwrap_err();
-    match err {
-        Error::SignatureVerificationFailed {
-            first_failed_change,
-        } => {
-            assert_eq!(first_failed_change, 1);
-        }
-        other => panic!("wrong variant: {other:?}"),
-    }
-    let count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+    .unwrap();
+
+    assert_eq!(outcome.report.applied, 1);
+    assert_eq!(outcome.report.refused_signature, 1);
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert_eq!(outcome.groups.refused[0].hlc, HLC2);
+    assert_eq!(
+        outcome.groups.refused[0].reason,
+        RefusalReason::Signature { change: 1 }
+    );
+    let ids: Vec<String> = conn
+        .prepare("SELECT id FROM items")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
-    assert_eq!(count, 0, "sig-fail must roll back the first change too");
+    assert_eq!(ids, vec!["r1".to_string()]);
 }
 
 #[test]
-fn noop_provider_rejects_batch_carrying_non_null_signatures() {
+fn a_change_without_a_signature_refuses_its_group() {
     let (mut conn, hlc, _dev) = make_fixture();
     create_crdt_table(&conn, "items", "body TEXT");
 
-    let batch = vec![signed(
-        change("items", "r1", "body", HLC1, json!("v")),
-        json!("real-sig"),
-    )];
-    let err = apply_remote_changes(
+    let outcome = apply_remote_changes(
         &mut conn,
-        batch,
+        vec![ColumnChange {
+            sig: None,
+            ..change("items", "r1", "body", HLC1, json!("v"))
+        }],
         &hlc,
         &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
     )
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        Error::SignatureVerificationFailed {
-            first_failed_change: 0
-        }
-    ));
+    .unwrap();
+
+    assert_eq!(outcome.report.applied, 0);
+    assert_eq!(
+        outcome.groups.refused[0].reason,
+        RefusalReason::Signature { change: 0 }
+    );
 }
 
 #[test]
@@ -222,18 +227,14 @@ fn accepted_sig_lands_in_column_sigs_json_map() {
     let sigs: serde_json::Map<String, JsonValue> = serde_json::from_str(&sigs_json).unwrap();
     assert_eq!(sigs.get("body"), Some(&sig));
 
-    // An unsigned newer value must not retain a signature for the old value.
+    // A newer value replaces the old value's signature with its own.
+    let newer = change("items", "r1", "body", HLC2, json!("new-value"));
+    let newer_sig = newer.sig.clone().unwrap();
     apply_remote_changes(
         &mut conn,
-        vec![change(
-            "items",
-            "r1",
-            "body",
-            HLC2,
-            json!("unsigned-new-value"),
-        )],
+        vec![newer],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&crate::TestSigner::new("local")),
     )
     .unwrap();
     let sigs_json: String = conn
@@ -244,7 +245,7 @@ fn accepted_sig_lands_in_column_sigs_json_map() {
         )
         .unwrap();
     let sigs: serde_json::Map<String, JsonValue> = serde_json::from_str(&sigs_json).unwrap();
-    assert!(!sigs.contains_key("body"));
+    assert_eq!(sigs.get("body"), Some(&newer_sig));
 }
 
 #[test]
@@ -344,6 +345,7 @@ fn legacy_blob_primary_key_signature_is_accepted_after_encoding_migration() {
                 value: json!("value"),
                 device_id: String::new(),
                 sig: None,
+                delivered_at: None,
             },
             json!("legacy"),
         )],

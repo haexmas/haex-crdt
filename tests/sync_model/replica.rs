@@ -8,8 +8,8 @@ use std::sync::Arc;
 use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
-    ColumnChange, Database, DatabaseConfig, MigrationName, NoopSignatureProvider, ScanFilters,
-    SkipReason, SqlCipherKey, StaticDeviceId, StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    ColumnChange, Database, DatabaseConfig, MigrationName, ScanFilters, SkipReason, SqlCipherKey,
+    StaticDeviceId, StaticMigrationSource, TestSigner, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -41,7 +41,7 @@ impl Replica {
             key: SqlCipherKey::new("sync-model-key"),
             create_if_missing: true,
             bootstrap: Arc::new(StaticDeviceId(device)),
-            signature_provider: Arc::new(NoopSignatureProvider),
+            signature_provider: Arc::new(TestSigner::new("vault")),
             migration_source: Arc::new(StaticMigrationSource(migrations)),
             trigger_version: DEFAULT_TRIGGER_VERSION,
             max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,

@@ -30,6 +30,7 @@ fn change(table: &str, id: &str, column: &str, hlc: &str) -> ColumnChange {
         value: json!("v"),
         device_id: String::new(),
         sig: None,
+        delivered_at: None,
     }
 }
 

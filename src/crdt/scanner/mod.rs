@@ -90,6 +90,23 @@ pub struct ColumnChange {
     /// sig directly).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sig: Option<JsonValue>,
+    /// HLC of the store that ships this change, when it differs from the
+    /// change's own HLC: a resend of a column written earlier, possibly by
+    /// another store (spec 003). It decides delivery and progress only;
+    /// which value wins, and the signature, use `hlc_timestamp`. `None` for
+    /// a change shipped by its own write, which is delivered under its own
+    /// HLC. See [`ColumnChange::delivery_hlc`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<String>,
+}
+
+impl ColumnChange {
+    /// The HLC this change is delivered under: `delivered_at` if set,
+    /// otherwise `hlc_timestamp`. A consumer that stores, relays or pages
+    /// changes orders and filters them by this HLC.
+    pub fn delivery_hlc(&self) -> &str {
+        self.delivered_at.as_deref().unwrap_or(&self.hlc_timestamp)
+    }
 }
 
 /// Lists tables the trigger installer has marked dirty (see

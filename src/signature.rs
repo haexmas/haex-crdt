@@ -50,28 +50,38 @@ pub type RemoteChanges = Vec<ColumnChange>;
 ///
 /// - `apply_remote_changes` has a two-stage apply path. First a
 ///   pre-transaction preflight — identifier safety, clock drift, this
-///   trait's [`SignatureProvider::on_before_apply`] hook, then per-column signature
-///   verification — runs to completion with **no transaction open**; an
-///   `Err` from any of it means nothing was written, with no rollback
-///   involved. Only then are the writes applied, inside a single
-///   `IMMEDIATE` transaction that rolls back as a unit if a write fails.
-///   A later HLC-advance error can occur after that transaction commits; in
-///   that case the returned `Err` does not mean that the batch was not applied.
-/// - This crate does not decide whether an empty (or absent) signature is
-///   acceptable. That is the provider's policy.
+///   trait's [`SignatureProvider::on_before_apply`] hook — runs to
+///   completion with **no transaction open**; an `Err` from any of it means
+///   nothing was written, with no rollback involved. Then every change is
+///   verified, still before the transaction: a transaction group with a
+///   change that is not [`Verdict::Valid`] is refused
+///   ([`crate::RefusalReason::Signature`]) or, for a signer the provider
+///   does not know yet, held ([`crate::HeldReason::UnknownSigner`]) — the
+///   rest of the batch applies. Only then are the writes applied, inside a
+///   single `IMMEDIATE` transaction that rolls back as a unit if a write
+///   fails. A later HLC-advance error can occur after that transaction
+///   commits; in that case the returned `Err` does not mean that the batch
+///   was not applied.
+/// - A change without a signature is invalid; the provider is not asked.
+/// - Every local write is signed before it commits (spec 003): the crate
+///   calls [`SignatureProvider::sign_columns`] or
+///   [`SignatureProvider::sign_column`], and a provider error fails the
+///   write.
 /// - The `sig` argument to [`SignatureProvider::verify_column`] is the **raw JSON** the change
 ///   carried through the wire, exactly as the scanner emitted it on the
 ///   sender side (see [`ColumnChange::sig`]). The provider owns the shape
 ///   end-to-end and decodes it internally.
-/// - **Consumers using [`NoopSignatureProvider`] MUST deliver remote changes
-///   over an already-authenticated transport.** The no-op provider performs
-///   no transport attestation. haex-vault 2.x uses an MLS group; haex-vault 3.x v1
-///   uses an authenticated iroh channel between attested devices.
+/// - `NoopSignatureProvider` exists only for tests (feature `test-support`):
+///   it performs no attestation at all.
 pub trait SignatureProvider: Send + Sync {
-    /// Sign a canonical preimage for a local column write. Called by the
-    /// consumer-side sign-on-write path (haex-vault's `column_sig` module);
-    /// the returned bytes are the provider's business, but must round-trip
-    /// through the same provider's [`SignatureProvider::verify_column`] on the receiving side.
+    /// Sign the signed data of one column a local write stamped. The crate
+    /// calls it from the CRDT trigger for a statement outside a transaction
+    /// it opened (a raw connection), and through
+    /// [`SignatureProvider::sign_columns`] otherwise. The returned bytes are
+    /// the provider's business, stored as lowercase hex, but must not be
+    /// empty and must round-trip through the same provider's
+    /// [`SignatureProvider::verify_column`] on the receiving side. An `Err`
+    /// fails the write.
     fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>>;
 
     /// Sign several preimages at once, in order. The crate calls this once
@@ -86,8 +96,9 @@ pub trait SignatureProvider: Send + Sync {
     }
 
     /// Check a column change's signature against its preimage. Called by
-    /// [`crate::crdt::apply::apply_remote_changes`] during the preflight
-    /// pass — before any write, and before the apply transaction is opened.
+    /// [`crate::crdt::apply::apply_remote_changes`] before any write and
+    /// before the apply transaction is opened, and again for a held group
+    /// when held groups are retried.
     /// `sig` is the raw JSON the change carried through the wire (the same
     /// value that [`ColumnChange::sig`] would carry on the scanner side).
     ///
@@ -106,7 +117,7 @@ pub trait SignatureProvider: Send + Sync {
     ///
     /// Called by [`crate::crdt::apply::apply_remote_changes`] **before the
     /// apply transaction is opened**, after the crate's own identifier and
-    /// clock-drift checks and before the per-column signature pass. It is
+    /// clock-drift checks and before the per-column verification. It is
     /// deliberately ahead of that pass so a whole-batch veto costs no
     /// per-column crypto.
     ///
@@ -122,12 +133,14 @@ pub trait SignatureProvider: Send + Sync {
     }
 }
 
-/// No-op provider. Signs with empty payloads; accepts absent or JSON-`null`
+/// No-op provider, for tests only (feature `test-support`). Signs with empty payloads; accepts absent or JSON-`null`
 /// signatures and rejects everything else. See the trust contract on
 /// [`SignatureProvider`] — this provider requires an already-authenticated
 /// transport.
+#[cfg(any(test, feature = "test-support"))]
 pub struct NoopSignatureProvider;
 
+#[cfg(any(test, feature = "test-support"))]
 impl SignatureProvider for NoopSignatureProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
@@ -149,6 +162,11 @@ impl SignatureProvider for NoopSignatureProvider {
         AuthorId::anonymous()
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_signer;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_signer::TestSigner;
 
 #[cfg(test)]
 mod tests;

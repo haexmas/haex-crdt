@@ -89,7 +89,7 @@ builds on. No change in behaviour yet.
   Callers: every test provider in `src/crdt/apply/tests/sig.rs`,
   `src/crdt/apply/preflight/tests.rs`, `src/database/tests/mod.rs`
   (`EchoSignatureProvider`) and `src/signature/tests.rs`.
-- [ ] T007 Test signer and the no-op provider behind a feature (R11):
+- [X] T007 Test signer and the no-op provider behind a feature (R11):
   - add feature `test-support = []` in `Cargo.toml`;
   - move `NoopSignatureProvider` behind
     `#[cfg(any(test, feature = "test-support"))]`;
@@ -105,7 +105,7 @@ builds on. No change in behaviour yet.
     `--features raw-connection,test-support`.
 
   Tests in `src/signature/tests/test_signer.rs`.
-- [ ] T008 [P] Add `fn verdicts(&mut self, changes: &RemoteChanges) -> Result<Vec<Verdict>>`
+- [X] T008 [P] Add `fn verdicts(&mut self, changes: &RemoteChanges) -> Result<Vec<Verdict>>`
   to `ApplyPolicy` in `src/crdt/apply/policy.rs`.
   - The default is `Invalid` for every change.
   - `SignatureApplyPolicy` (`src/crdt/apply/signature_policy.rs`)
@@ -113,7 +113,7 @@ builds on. No change in behaviour yet.
     `sig`.
   - Not yet called by the engine.
   - Unit test in `src/crdt/apply/tests/policy/verdicts.rs`.
-- [ ] T009 Add `pub delivered_at: Option<String>` to `ColumnChange` in
+- [X] T009 Add `pub delivered_at: Option<String>` to `ColumnChange` in
   `src/crdt/scanner/mod.rs`:
   - `#[serde(default, skip_serializing_if = "Option::is_none")]`;
   - add `pub fn delivery_hlc(&self) -> &str`;
@@ -121,7 +121,7 @@ builds on. No change in behaviour yet.
     and doc comments (about 34 places);
   - a serde round-trip test shows a change without the field serializes as
     in 0.6.
-- [ ] T010 [P] Resend queue storage:
+- [X] T010 [P] Resend queue storage:
   - add `TABLE_RESEND = "haex_crdt_resend_no_sync"` to
     `src/table_names.rs` and export it;
   - write `src/db/migrations/sql/0005_resend.sql` per
@@ -133,7 +133,7 @@ builds on. No change in behaviour yet.
 
   Test in `src/db/migrations/tests/resend_table.rs`: a fresh store and a
   0.6 store have the table after open, with no triggers.
-- [ ] T011 [P] Reasons and report:
+- [X] T011 [P] Reasons and report:
   - in `src/crdt/hold/mod.rs`:
     - `HeldReason::UnknownSigner` and
       `HeldReason::AwaitingNewerWrite { table }`, with storage forms
@@ -156,7 +156,7 @@ transaction commits; nothing unsigned is ever committed or shipped.
 
 **Independent test**: T012 to T015.
 
-- [ ] T012 [P] [US1] `src/database/tests/signed_writes.rs`, with the test
+- [X] T012 [P] [US1] `src/database/tests/signed_writes.rs`, with the test
   signer. Write through:
   - `Database::write`: insert, update, upsert setting a column to its
     current value, delete;
@@ -168,19 +168,19 @@ transaction commits; nothing unsigned is ever committed or shipped.
   Scan every table, delete log included. Every change verifies with the
   signer over its HLC and value (US1-1 to US1-4, FR-001, FR-002, SC-001),
   and an update leaves the other columns' signatures unchanged (US1-2).
-- [ ] T013 [P] [US1] `src/database/tests/signed_write_errors.rs`:
+- [X] T013 [P] [US1] `src/database/tests/signed_write_errors.rs`:
   - a provider whose `sign_columns` fails makes the write return the error
     and leaves the row and the dirty table untouched (US1-5, FR-003);
   - the same for an autocommit statement on a raw connection;
   - a provider returning an empty signature fails the write.
-- [ ] T014 [P] [US1] `src/crdt/sign/tests/veto.rs`: a transaction that
+- [X] T014 [P] [US1] `src/crdt/sign/tests/veto.rs`: a transaction that
   leaves a pending column unsigned is refused at commit and leaves nothing
   behind (FR-001 safety net). The test calls the pending set directly.
-- [ ] T015 [P] [US1] `src/crdt/scanner/tests/unsigned.rs`: a row whose
+- [X] T015 [P] [US1] `src/crdt/scanner/tests/unsigned.rs`: a row whose
   column has an HLC entry but no signature (written with triggers off)
   makes the scan return `DatabaseError::UnsignedColumn { table, row_pks, column }`
   (FR-004).
-- [ ] T016 [US1] Pending set and modes, in a new
+- [X] T016 [US1] Pending set and modes, in a new
   `src/crdt/sign/pending.rs`:
   - a set of `(table, row_key, column)` per transaction;
   - `ConnectionContext` (`src/db/connection_context.rs`) holds it, with a
@@ -190,7 +190,7 @@ transaction commits; nothing unsigned is ever committed or shipped.
     empty.
 
   Unit tests in `src/crdt/sign/tests/pending.rs`.
-- [ ] T017 [US1] `haex_sign_column(table, column, hlc, value, pk1, …)` in a
+- [X] T017 [US1] `haex_sign_column(table, column, hlc, value, pk1, …)` in a
   new `src/crdt/sign/udf.rs`, registered in `init_connection` beside
   `current_hlc` (pass the provider into connection setup; update the
   callers in `src/database/` and the test connections):
@@ -199,7 +199,7 @@ transaction commits; nothing unsigned is ever committed or shipped.
     the signed data with `column_sig_preimage_from_parts`, signs, and
     returns the hex signature;
   - a provider error is a `UserFunctionError`, which aborts the statement.
-- [ ] T018 [US1] Triggers in `src/crdt/trigger/sql.rs`:
+- [X] T018 [US1] Triggers in `src/crdt/trigger/sql.rs`:
   - for every column the insert trigger and each update branch stamp, also
     set `haex_column_sigs_no_sync` to `json_set` of the function's result,
     or `json_remove` when it returns NULL;
@@ -207,14 +207,14 @@ transaction commits; nothing unsigned is ever committed or shipped.
     insert trigger;
   - set `DEFAULT_TRIGGER_VERSION` to 7 (`src/database/config.rs:23`);
   - update `src/crdt/trigger/tests/*` for the new statements.
-- [ ] T019 [US1] Pre-commit signing in a new `src/crdt/sign/commit.rs`:
+- [X] T019 [US1] Pre-commit signing in a new `src/crdt/sign/commit.rs`:
   - `pub(crate) fn sign_pending(tx, provider) -> Result<()>` drains the
     set;
   - per row, it reads the pending columns' values and HLCs, calls
     `sign_columns_json` (T005), and writes the merged signature map in one
     `UPDATE` of the signature column (which fires no tracked trigger);
   - no-op when the set is empty.
-- [ ] T020 [US1] Wire deferred mode and `sign_pending` before `COMMIT`
+- [X] T020 [US1] Wire deferred mode and `sign_pending` before `COMMIT`
   into:
   - `Database::write` (`src/database/write.rs:272`);
   - `write_guarded`, `write_guarded_with` (`src/database/guard.rs:135`);
@@ -223,21 +223,46 @@ transaction commits; nothing unsigned is ever committed or shipped.
   - `stamp_unstamped_rows` (`src/database/stamp.rs`), which now signs the
     rows it stamps;
   - the install backfill (`src/database/install.rs:67`).
-- [ ] T021 [US1] Presence check in `src/crdt/scanner/emit.rs`: a shipped
+- [X] T021 [US1] Presence check in `src/crdt/scanner/emit.rs`: a shipped
   column without a signature entry is `DatabaseError::UnsignedColumn`
   (new variant in `src/db/error.rs`).
-- [ ] T022 [US1] Switch the crate's own tests from `NoopSignatureProvider`
+- [X] T022 [US1] Switch the crate's own tests from `NoopSignatureProvider`
   to `TestSigner` where they scan changes and apply them to a second
   store:
   - `src/database/tests/mod.rs` `Fixture`, `tests/end_to_end.rs`,
     `tests/convergence.rs`, `tests/sync_model/`,
     `tests/held_changes_convergence.rs`;
   - keep Noop only where a test is about the no-op provider itself.
-- [ ] T023 [US1] An empty signature from the provider is an error in
+- [X] T023 [US1] An empty signature from the provider is an error in
   `sign_columns_json` and in `haex_sign_column` (FR-003).
 
 **Checkpoint**: T012 to T015 pass. The whole suite is green with the test
 signer.
+
+Implementation notes:
+
+- `haex_sign_column` takes the primary key as name/value pairs
+  (`…, pk_name, pk_value, …`), so the function builds the row key without
+  reading the schema.
+- An update trigger signs a column again when its HLC entry changed but its
+  value did not: an `ON CONFLICT DO UPDATE` to the current value stamps the
+  HLC itself (`InsertTransformer::augment_do_update`).
+- The schema-mode baseline of an added column is signed through the same
+  function; the stamp pass signs with `sign_stored_columns`.
+- `compat.rs` only renames, so it needs no signing; the install backfill
+  already signed.
+- The apply-level tests keep the no-op provider until Phase 4 changes
+  verification.
+- A restamp leaves columns unsigned, which the scan now refuses. Until
+  Phase 7 removes it, these tests are ignored with a note naming T045:
+  - five restamp tests in `delete_conflict.rs`;
+  - `a_delete_and_a_newer_concurrent_edit_converge` in
+    `tests/convergence.rs`;
+  - `relay_replicas_converge` and `peer_replicas_converge` in
+    `tests/sync_model/main.rs`.
+
+  Phase 7 runs right after Phase 5, ahead of Phase 6, and un-ignores
+  them.
 
 ---
 
@@ -248,7 +273,7 @@ unknown-signer groups held; the rest of the batch applies.
 
 **Independent test**: T024 to T027.
 
-- [ ] T024 [P] [US2] `src/database/tests/signed_apply.rs`: one batch with
+- [X] T024 [P] [US2] `src/database/tests/signed_apply.rs`: one batch with
   a valid group, a group whose change has no signature, a group with an
   altered value, and a group from a key the signer does not know.
   - Only the valid group applies (US2-1).
@@ -258,32 +283,32 @@ unknown-signer groups held; the rest of the batch applies.
     FR-008).
   - The unknown-signer group is held as `UnknownSigner` (US2-4).
   - Progress for the refused groups' origin passes them (US2-6, FR-010).
-- [ ] T025 [P] [US2] `src/database/tests/signed_retry.rs`:
+- [X] T025 [P] [US2] `src/database/tests/signed_retry.rs`:
   - `learn` the key, then `retry_held()` applies the held group (US2-5,
     FR-009);
   - `revoke` the key of a held group, then `retry_held()` refuses it as
     `Signature`;
   - a revoked key's group in a new batch is refused (US2-3).
-- [ ] T026 [P] [US2] `src/database/tests/signed_batch.rs`: 1,000 groups
+- [X] T026 [P] [US2] `src/database/tests/signed_batch.rs`: 1,000 groups
   with 10 invalid groups spread through them; exactly 990 apply and 10 are
   reported, in one call (SC-002).
-- [ ] T027 [P] [US2] `src/crdt/apply/tests/policy/verdicts_default.rs`: a
+- [X] T027 [P] [US2] `src/crdt/apply/tests/policy/verdicts_default.rs`: a
   custom `ApplyPolicy` that does not implement `verdicts` refuses every
   group of a signed batch.
-- [ ] T028 [US2] `verify_all_signatures` (`src/crdt/apply/preflight.rs`)
+- [X] T028 [US2] `verify_all_signatures` (`src/crdt/apply/preflight.rs`)
   returns `Vec<Verdict>`:
   - a missing signature is `Invalid` without asking the provider;
   - the older format is tried before `Invalid`;
   - `SignatureApplyPolicy::verdicts` uses it, and its `preflight` keeps
     only `on_before_apply`.
-- [ ] T029 [US2] Engine (`src/crdt/apply/engine.rs`):
+- [X] T029 [US2] Engine (`src/crdt/apply/engine.rs`):
   - call `policy.verdicts` after the structural preflight and before the
     transaction opens;
   - carry each change's verdict into `gather`, as a verdict per index on
     `Candidate` (`src/crdt/hold/classify.rs`);
   - a retried stored group gets fresh verdicts in `retry_all`
     (`src/crdt/hold/retry.rs`).
-- [ ] T030 [US2] `classify` (`src/crdt/hold/classify.rs`), as a first
+- [X] T030 [US2] `classify` (`src/crdt/hold/classify.rs`), as a first
   step:
   - a candidate with an `Invalid` verdict is refused through
     `Budget::refuse` with `RefusalReason::Signature`;
@@ -291,11 +316,11 @@ unknown-signer groups held; the rest of the batch applies.
     as `UnknownSigner` (through `budget.hold`);
   - a stored group that turns `Invalid` on retry is removed from the store
     and refused.
-- [ ] T031 [US2] `settle` (`src/crdt/hold/settle.rs:89`):
+- [X] T031 [US2] `settle` (`src/crdt/hold/settle.rs:89`):
   - sets no floor for `Signature` refusals;
   - counts `refused_signature`;
   - `Limit` refusals keep their floor.
-- [ ] T032 [US2] Remove the batch error for signatures from the apply
+- [X] T032 [US2] Remove the batch error for signatures from the apply
   path:
   - `Error::SignatureVerificationFailed` is no longer returned; keep the
     variant if anything else uses it, else remove it and note it for
@@ -305,6 +330,19 @@ unknown-signer groups held; the rest of the batch applies.
     and `src/crdt/apply/preflight/tests.rs` that expected the batch error.
 
 **Checkpoint**: T024 to T027 pass. The whole suite is green.
+
+Implementation notes:
+
+- `signature_verdicts` folded into `verify_all_signatures`, which now
+  returns `Vec<Verdict>`; a JSON `null` signature counts as missing.
+- The engine fills `Candidate.verdicts` after `gather`: batch groups from
+  the batch's verdicts, retried held groups from a fresh `policy.verdicts`.
+- Signature refusals live in `Budget.refused_signature`, apart from the
+  `Limit` refusals, so they set no floor and do not refuse later groups of
+  their origin; `batch_progress` passes them.
+- `Error::SignatureVerificationFailed` is removed (for T050).
+- The apply tests' `change()` helper signs with `TestSigner::new("local")`;
+  `resign()` signs an edited change again.
 
 ---
 

@@ -17,6 +17,7 @@ use crate::crdt::hold::{GroupView, HeldReason, Hold, HoldOptions};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, ColumnInfo};
 use crate::error::Result;
+use crate::signature::Verdict;
 
 /// Which held groups a call retries besides its batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +49,9 @@ pub(crate) struct Candidate {
     pub stored_refetch: bool,
     /// Whether the group arrived in this call's batch.
     pub in_batch: bool,
+    /// The signature verdict of each change, beside it (spec 003). Filled
+    /// by the engine after [`gather`].
+    pub verdicts: Vec<Verdict>,
 }
 
 impl Candidate {
@@ -127,6 +131,7 @@ pub(crate) fn gather(
             stored,
             stored_refetch,
             in_batch: true,
+            verdicts: Vec::new(),
         });
     }
 
@@ -148,6 +153,7 @@ pub(crate) fn gather(
                 stored: Some((group.id, group.reason)),
                 stored_refetch: group.refetch,
                 in_batch: false,
+                verdicts: Vec::new(),
             });
         }
     }
@@ -191,10 +197,13 @@ fn held_to_retry(
     }
 }
 
-/// Splits `candidates` into the ones to write and the ones to hold now: for
-/// the consumer's own reason, a missing table or column, or an earlier held
-/// group of the same scope, held before or in this call. The policy comes
-/// first, so it can answer `Refetch` for a group a missing column holds.
+/// Splits `candidates` into the ones to write and the ones to hold now. A
+/// group with a change whose signature is invalid is refused first, and one
+/// with a signer the provider does not know is held as `UnknownSigner`
+/// (spec 003). The rest is held for the consumer's own reason, a missing
+/// table or column, or an earlier held group of the same scope, held before
+/// or in this call. The policy comes first, so it can answer `Refetch` for
+/// a group a missing column holds.
 ///
 /// A group to hold that would cross its scope's limit is refused instead,
 /// and so is every later new group of its origin (R7).
@@ -209,6 +218,32 @@ pub(crate) fn classify(
     let mut ready = Vec::new();
     let mut held: Vec<Held> = Vec::new();
     for candidate in candidates {
+        // A change without a valid signature refuses its group, also one
+        // held before: a security event, never applied, never held.
+        if let Some(position) = candidate
+            .verdicts
+            .iter()
+            .position(|v| *v == Verdict::Invalid)
+        {
+            let change = candidate.indices[position];
+            budget.refuse_signature(candidate, change);
+            continue;
+        }
+        if candidate.verdicts.contains(&Verdict::UnknownSigner) {
+            let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
+            let received = candidate.in_batch;
+            budget.hold(
+                conn,
+                Held {
+                    candidate,
+                    reason: HeldReason::UnknownSigner,
+                    refetch: keep_refetch,
+                    received,
+                },
+                &mut held,
+            )?;
+            continue;
+        }
         if budget.behind_refused(&candidate) {
             budget.refuse(candidate);
             continue;

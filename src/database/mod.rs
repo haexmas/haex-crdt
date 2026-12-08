@@ -77,6 +77,7 @@ use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::{
     scan_dirty_tables, scan_table_for_local_changes, ColumnChange, ScanFilters,
 };
+use crate::crdt::sign::commit::sign_pending;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::open_and_init_db;
 use crate::db::error::DatabaseError;
@@ -84,6 +85,7 @@ use crate::db::init::{
     ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
 };
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
+use crate::db::migrations::run_migrations_with;
 use crate::db::migrations::{run_migrations, MigrationReport};
 use crate::error::{Error, Result};
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -146,6 +148,7 @@ impl Database {
             config.key.as_str(),
             config.create_if_missing,
             hlc.clone(),
+            Arc::clone(&config.signature_provider),
             ctx.clone(),
         )?;
 
@@ -183,7 +186,7 @@ impl Database {
         }
         ensure_triggers_for_all_tables(&mut conn)?;
 
-        stamp::stamp_unstamped_rows(&mut conn, &hlc)?;
+        stamp::stamp_unstamped_rows(&mut conn, &hlc, config.signature_provider.as_ref())?;
 
         // Migrations may have created what held changes wait for.
         let last_retry = {
@@ -253,13 +256,25 @@ impl Database {
     /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
-            let mut report = run_migrations(conn, self.inner.migration_source.as_ref())?;
+            // Rows a migration writes are signed before each migration
+            // commits (spec 003).
+            let mut report = {
+                let _signing = self.inner.context.defer_signing();
+                let provider = self.inner.signature_provider.as_ref();
+                run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
+                    sign_pending(tx, &self.inner.context, provider)
+                })?
+            };
             if report.crate_applied + report.consumer_applied > 0 {
                 refresh_triggers_for_all_tables(conn)?;
             } else {
                 ensure_triggers_for_all_tables(conn)?;
             }
-            stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
+            stamp::stamp_unstamped_rows(
+                conn,
+                &self.inner.hlc,
+                self.inner.signature_provider.as_ref(),
+            )?;
             report.retry = self.retry_after_schema_change(conn);
             Ok(report)
         })

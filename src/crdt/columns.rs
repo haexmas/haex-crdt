@@ -40,8 +40,9 @@ pub const HLC_TIMESTAMP_COLUMN: &str = "haex_hlc_no_sync";
 /// the wire (see the module docs above).
 pub const COLUMN_HLCS_COLUMN: &str = "haex_column_hlcs_no_sync";
 
-/// Per-column signature map, JSON-encoded. Empty payloads when the store
-/// uses `NoopSignatureProvider`. The `_no_sync` suffix keeps this
+/// Per-column signature map, JSON-encoded: this store's own signature of a
+/// column as lowercase hex, or a peer's signature as it arrived. Every
+/// column a scan ships has an entry (spec 003). The `_no_sync` suffix keeps this
 /// structural CRDT metadata out of the tracked-columns list and off the
 /// wire (see the module docs above).
 pub const COLUMN_SIGS_COLUMN: &str = "haex_column_sigs_no_sync";
@@ -58,3 +59,8 @@ pub const UUID_FUNCTION_NAME: &str = "gen_uuid";
 /// UDF that returns the current HLC timestamp, exposed on every SQLCipher
 /// connection. Bound to `HlcService` per connection.
 pub const HLC_FUNCTION_NAME: &str = "current_hlc";
+
+/// UDF the CRDT triggers call for every column they stamp: signs it, or in
+/// a transaction the crate opened records it for signing before `COMMIT`
+/// (spec 003). See [`crate::register_sign_column_udf`].
+pub const SIGN_FUNCTION_NAME: &str = "haex_sign_column";

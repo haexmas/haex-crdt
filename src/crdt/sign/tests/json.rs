@@ -74,3 +74,16 @@ fn no_columns_ask_the_provider_nothing() {
     let map = sign_columns_json(&Echo { count_delta: -1 }, "t", "{}", &[]).unwrap();
     assert!(map.is_empty());
 }
+
+#[test]
+fn an_empty_signature_is_an_error() {
+    let value = json!(1);
+    let columns = [ColumnToSign {
+        column: "n",
+        hlc: "h",
+        value: &value,
+    }];
+    let error = sign_columns_json(&crate::NoopSignatureProvider, "t", "{}", &columns)
+        .expect_err("an empty signature signs nothing");
+    assert!(error.to_string().contains("empty signature"), "{error}");
+}

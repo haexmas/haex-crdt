@@ -3,14 +3,14 @@
 Run from the repository root, in the dev shell (`nix develop`).
 
 ```sh
-cargo test --features raw-connection signed
-cargo test --features raw-connection resend
-cargo test --features raw-connection upgrade
-cargo test --test sync_model --features raw-connection
-cargo test --test held_changes_convergence --features raw-connection --release
-cargo test --release --features raw-connection --test sign_cost -- --ignored --nocapture
-cargo clippy --all-targets --features raw-connection -- -D warnings
-cargo clippy --all-targets --no-default-features -- -D warnings
+cargo test --features raw-connection,test-support signed
+cargo test --features raw-connection,test-support resend
+cargo test --features raw-connection,test-support upgrade
+cargo test --test sync_model --features raw-connection,test-support
+cargo test --test held_changes_convergence --features raw-connection,test-support --release
+cargo test --release --features raw-connection,test-support --test sign_cost -- --ignored --nocapture
+cargo clippy --all-targets --features raw-connection,test-support -- -D warnings
+cargo clippy --all-targets --features test-support -- -D warnings
 python3 .code-checks/check.py
 ```
 

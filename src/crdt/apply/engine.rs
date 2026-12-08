@@ -6,14 +6,17 @@
 //!
 //! ```text
 //! preflight_batch(&changes, policy)?         // no transaction open yet
+//! policy.verdicts(&changes)?                 // one Verdict per change
 //! with_fk_disabled(conn):
 //!     IMMEDIATE tx {
 //!         disable triggers
 //!         policy.begin(tx, &changes)
 //!         gather: the batch's transaction groups, plus the held groups the
 //!             batch can complete (spec 002, research R3)
-//!         classify: hold a group the hold policy holds, that writes a
-//!             missing table or column, or whose scope holds an earlier one
+//!         classify: refuse a group with an invalid signature, hold one
+//!             with an unknown signer (spec 003); hold a group the hold
+//!             policy holds, that writes a missing table or column, or
+//!             whose scope holds an earlier one
 //!         savepoint, then the rest's row groups, HLC-ordered, in three
 //!         phases, each with a freshly loaded delete-shadow map
 //!         (`attempt.rs`):
@@ -79,7 +82,7 @@ use crate::crdt::trigger::get_table_schema;
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
-use crate::signature::RemoteChanges;
+use crate::signature::{RemoteChanges, Verdict};
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
 /// Apply a batch of remote column changes atomically, with the default
@@ -108,7 +111,32 @@ pub fn apply_remote_changes_with(
     // Every check that can refuse this batch runs here, to completion,
     // before a transaction exists — so a refusal provably wrote nothing.
     preflight_batch(&changes, policy)?;
-    run_batch(conn, changes, hlc_service, policy, options, Retry::ForBatch)
+    // So do the signature checks; they refuse or hold single groups.
+    let verdicts = policy.verdicts(&changes)?;
+    check_verdict_count(&verdicts, changes.len())?;
+    run_batch(
+        conn,
+        changes,
+        &verdicts,
+        hlc_service,
+        policy,
+        options,
+        Retry::ForBatch,
+    )
+}
+
+/// A policy must answer one verdict per change.
+fn check_verdict_count(verdicts: &[Verdict], changes: usize) -> Result<()> {
+    if verdicts.len() == changes {
+        return Ok(());
+    }
+    Err(DatabaseError::ValidationError {
+        reason: format!(
+            "apply policy returned {} signature verdicts for {changes} changes",
+            verdicts.len()
+        ),
+    }
+    .into())
 }
 
 /// The transaction of an apply call or a retry, after the preflight: gather
@@ -117,6 +145,7 @@ pub fn apply_remote_changes_with(
 pub(crate) fn run_batch(
     conn: &mut Connection,
     changes: RemoteChanges,
+    verdicts: &[Verdict],
     hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     options: HoldOptions<'_>,
@@ -131,7 +160,19 @@ pub(crate) fn run_batch(
         toggle_triggers(&tx, "0")?;
         policy.begin(&tx, &changes)?;
 
-        let candidates = gather(&tx, &changes, retry, &options)?;
+        let mut candidates = gather(&tx, &changes, retry, &options)?;
+        // A batch group carries the verdicts its changes got before the
+        // transaction; a held group a retry tries again is verified anew,
+        // since the provider may have learned or revoked its signer.
+        for candidate in &mut candidates {
+            candidate.verdicts = if candidate.in_batch {
+                candidate.indices.iter().map(|&i| verdicts[i]).collect()
+            } else {
+                let fresh = policy.verdicts(&candidate.changes)?;
+                check_verdict_count(&fresh, candidate.changes.len())?;
+                fresh
+            };
+        }
         let mut budget = Budget::new(options.limits);
         let (mut ready, mut held) = classify(&tx, candidates, &options, &mut budget)?;
         let (written, max) =

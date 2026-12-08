@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
-    Database, DatabaseConfig, MigrationName, NoopSignatureProvider, SignatureProvider,
-    SqlCipherKey, StaticDeviceId, StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    Database, DatabaseConfig, MigrationName, SignatureProvider, SqlCipherKey, StaticDeviceId,
+    StaticMigrationSource, TestSigner, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -76,7 +76,7 @@ fn median(mut values: Vec<Duration>) -> Duration {
 #[ignore = "measurement; run in release mode with --ignored --nocapture"]
 fn bulk_write_cost() {
     let runs: Vec<Duration> = (0..RUNS)
-        .map(|_| one_run(Arc::new(NoopSignatureProvider)))
+        .map(|_| one_run(Arc::new(TestSigner::new("vault"))))
         .collect();
     let fastest = runs.iter().min().copied().unwrap();
     println!(

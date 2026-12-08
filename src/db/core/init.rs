@@ -1,34 +1,41 @@
 //! Opens a SQLCipher-encrypted database file and wires the CRDT UDFs plus the
 //! per-transaction HLC hooks on the resulting connection.
 //!
-//! Two UDFs are registered on every connection this crate hands out:
+//! Three UDFs are registered on every connection this crate hands out:
 //!
 //! - `gen_uuid()` — fresh UUIDv4 per call (used by the delete-event trigger).
 //! - `current_hlc()` — the transaction-scoped HLC. Marked `INNOCUOUS` so it is
 //!   legal from a trigger/view context under `trusted_schema=OFF`.
+//! - `haex_sign_column(…)` — signs a column a trigger stamps, see
+//!   [`crate::register_sign_column_udf`].
 //!   Cross-statement stability inside a write transaction is provided by the
 //!   [`crate::db::connection_context::ConnectionContext`] cache plus the
 //!   commit/rollback/update hooks installed here.
 
 use crate::crdt::columns::{HLC_FUNCTION_NAME, UUID_FUNCTION_NAME};
 use crate::crdt::hlc::{HlcError, HlcService};
+use crate::crdt::sign::udf::register_sign_column_udf;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::error::DatabaseError;
+use crate::signature::SignatureProvider;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
 /// Opens (or creates) the SQLCipher database at `path`, applies the encryption
 /// key, enables foreign-key enforcement + WAL journaling, and installs the
-/// CRDT UDFs and per-transaction hooks. The `HlcService` and
-/// `ConnectionContext` are captured by the `current_hlc()` UDF, so callers
-/// must pass instances that outlive the connection.
+/// CRDT UDFs and per-transaction hooks. The `HlcService`, the signature
+/// provider and the `ConnectionContext` are captured by the `current_hlc()`
+/// and `haex_sign_column()` UDFs, so callers must pass instances that
+/// outlive the connection.
 pub fn open_and_init_db(
     path: &str,
     key: &str,
     create: bool,
     hlc_service: HlcService,
+    provider: Arc<dyn SignatureProvider>,
     context: ConnectionContext,
 ) -> Result<Connection, DatabaseError> {
     let flags = if create {
@@ -91,6 +98,7 @@ pub fn open_and_init_db(
     })?;
 
     register_current_hlc_udf(&conn, hlc_service, context.clone())?;
+    register_sign_column_udf(&conn, provider, context.clone())?;
     install_tx_hlc_hooks(&conn, context)?;
 
     let journal_mode: String = conn
@@ -150,6 +158,15 @@ pub fn install_tx_hlc_hooks(
 ) -> Result<(), DatabaseError> {
     let ctx_commit = context.clone();
     conn.commit_hook(Some(move || {
+        // A stamped column still unsigned: refuse the commit, which SQLite
+        // turns into a rollback (spec 003, FR-001).
+        if ctx_commit.has_pending_signatures() {
+            ctx_commit.end_signing();
+            ctx_commit.reset_tx_slot();
+            ctx_commit.discard_changes();
+            return true;
+        }
+        ctx_commit.end_signing();
         ctx_commit.reset_tx_slot();
         ctx_commit.publish_changes();
         false
@@ -161,6 +178,7 @@ pub fn install_tx_hlc_hooks(
 
     let ctx_rollback = context.clone();
     conn.rollback_hook(Some(move || {
+        ctx_rollback.end_signing();
         ctx_rollback.reset_tx_slot();
         ctx_rollback.discard_changes();
     }))

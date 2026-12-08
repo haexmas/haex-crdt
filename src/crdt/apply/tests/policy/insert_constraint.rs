@@ -14,6 +14,13 @@ fn insert_violation(kind: ConstraintKind) -> SkipReason {
 
 struct SkipOnConstraintPolicy;
 impl ApplyPolicy for SkipOnConstraintPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }
@@ -160,6 +167,13 @@ struct StubRowThenAcceptPolicy {
     skip_constraint: bool,
 }
 impl ApplyPolicy for StubRowThenAcceptPolicy {
+    /// The test trusts every change.
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::error::Result<Vec<crate::signature::Verdict>> {
+        Ok(vec![crate::signature::Verdict::Valid; changes.len()])
+    }
     fn preflight(&mut self, _changes: &RemoteChanges) -> Result<()> {
         Ok(())
     }

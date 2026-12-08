@@ -11,6 +11,7 @@
 //! INSERT/UPDATE/DELETE in the current transaction.
 
 use crate::crdt::hlc::{HlcError, HlcService};
+use crate::crdt::sign::pending::{PendingColumn, SigningState};
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -26,6 +27,7 @@ pub struct ConnectionContext {
     write_pending: Arc<Mutex<bool>>,
     changed_tables: Arc<Mutex<BTreeSet<String>>>,
     observer: Arc<Mutex<Option<ChangeObserver>>>,
+    signing: Arc<Mutex<SigningState>>,
 }
 
 impl ConnectionContext {
@@ -35,6 +37,7 @@ impl ConnectionContext {
             write_pending: Arc::new(Mutex::new(false)),
             changed_tables: Arc::new(Mutex::new(BTreeSet::new())),
             observer: Arc::new(Mutex::new(None)),
+            signing: Arc::new(Mutex::new(SigningState::default())),
         }
     }
 
@@ -133,6 +136,78 @@ impl ConnectionContext {
         if let Ok(mut w) = self.write_pending.lock() {
             *w = false;
         }
+    }
+}
+
+/// Signing state of the current transaction (spec 003), see
+/// [`crate::crdt::sign::pending`].
+impl ConnectionContext {
+    /// Switches the transaction the crate is about to run to deferred
+    /// signing, until the returned guard drops. The crate signs the pending
+    /// columns with [`crate::crdt::sign::commit::sign_pending`] before it
+    /// commits.
+    pub(crate) fn defer_signing(&self) -> DeferredSigning {
+        if let Ok(mut state) = self.signing.lock() {
+            state.defer();
+        }
+        DeferredSigning {
+            context: self.clone(),
+        }
+    }
+
+    /// Whether the current transaction signs at commit. A poisoned mutex
+    /// reads as deferred, so the column becomes pending and the commit
+    /// hook refuses the commit rather than letting it pass unsigned.
+    pub(crate) fn signing_deferred(&self) -> bool {
+        self.signing
+            .lock()
+            .map_or(true, |state| state.is_deferred())
+    }
+
+    pub(crate) fn record_pending(&self, column: PendingColumn) {
+        match self.signing.lock() {
+            Ok(mut state) => state.record(column),
+            Err(poisoned) => poisoned.into_inner().record(column),
+        }
+    }
+
+    pub(crate) fn take_pending(&self) -> std::collections::BTreeSet<PendingColumn> {
+        match self.signing.lock() {
+            Ok(mut state) => state.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        }
+    }
+
+    /// Whether a stamped column is still unsigned. Called from the
+    /// `commit_hook`, so it must never panic.
+    pub(crate) fn has_pending_signatures(&self) -> bool {
+        match self.signing.lock() {
+            Ok(state) => state.has_pending(),
+            Err(poisoned) => poisoned.into_inner().has_pending(),
+        }
+    }
+
+    /// Back to immediate signing with nothing pending. Called at the end of
+    /// every transaction; must never panic.
+    pub(crate) fn end_signing(&self) {
+        match self.signing.lock() {
+            Ok(mut state) => state.clear(),
+            Err(poisoned) => poisoned.into_inner().clear(),
+        }
+    }
+}
+
+/// Keeps the connection in deferred signing; dropping it ends the mode, also
+/// when the transaction failed or held no write (SQLite runs no commit hook
+/// for a transaction that wrote nothing).
+#[must_use = "deferred signing ends when the guard drops"]
+pub(crate) struct DeferredSigning {
+    context: ConnectionContext,
+}
+
+impl Drop for DeferredSigning {
+    fn drop(&mut self) {
+        self.context.end_signing();
     }
 }
 

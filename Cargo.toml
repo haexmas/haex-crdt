@@ -30,6 +30,10 @@ default = []
 # Requires that all downstream consumers link the exact same `rusqlite`
 # version this crate resolves to. See README §rusqlite version contract.
 raw-connection = []
+# The no-op signature provider and the deterministic test signer, for the
+# crate's own integration tests and consumers' dev-dependencies. Never for
+# application builds: it offers an unsigned mode.
+test-support = []
 
 [dependencies]
 rusqlite = { version = "0.40", features = [
@@ -54,25 +58,42 @@ zeroize = "1"
 proptest = "1"
 tempfile = "3"
 
-# Plan §8 acceptance test — exercises `Database::open` through
-# `apply_remote_changes` end-to-end across two independent stores, using
-# `with_connection` for the local writes. Gated behind `raw-connection`
-# because the writes route through the raw `rusqlite::Connection`.
+# Integration tests build stores with the test signer or the no-op
+# provider, which only exist with `test-support`. Those that write through
+# the raw connection also need `raw-connection`.
 [[test]]
 name = "sign_cost"
 path = "tests/sign_cost.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "convergence"
+path = "tests/convergence.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "observe_committed_changes"
+path = "tests/observe_committed_changes.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "sync_model"
+path = "tests/sync_model/main.rs"
+required-features = ["test-support"]
 
 [[test]]
 name = "apply_cost"
 path = "tests/apply_cost.rs"
-required-features = ["raw-connection"]
+required-features = ["raw-connection", "test-support"]
 
+# Plan §8 acceptance test: `Database::open` through `apply_remote_changes`
+# end-to-end across two stores, writing through `with_connection`.
 [[test]]
 name = "end_to_end"
 path = "tests/end_to_end.rs"
-required-features = ["raw-connection"]
+required-features = ["raw-connection", "test-support"]
 
 [[test]]
 name = "held_changes_convergence"
 path = "tests/held_changes_convergence.rs"
-required-features = ["raw-connection"]
+required-features = ["raw-connection", "test-support"]

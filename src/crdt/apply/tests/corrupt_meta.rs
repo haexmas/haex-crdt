@@ -9,7 +9,7 @@ use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN};
 use crate::db::error::DatabaseError;
 use crate::error::Error;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -24,7 +24,7 @@ fn apply_over_corrupt(column: &str) -> Error {
             change("items", "r1", "note", HLC1, json!("n1")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     conn.execute(
@@ -36,7 +36,7 @@ fn apply_over_corrupt(column: &str) -> Error {
         &mut conn,
         vec![change("items", "r1", "body", HLC2, json!("v2"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap_err()
 }

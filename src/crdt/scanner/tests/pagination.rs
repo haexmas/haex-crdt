@@ -13,6 +13,7 @@ fn change(hlc: &str, table: &str, col: &str, value: &str) -> ColumnChange {
         value: json!(value),
         device_id: "dev".to_string(),
         sig: None,
+        delivered_at: None,
     }
 }
 

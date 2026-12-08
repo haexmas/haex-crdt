@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use haex_crdt::crdt::columns::DELETED_ROWS_TABLE;
 use haex_crdt::{
     compare_hlc_strings, ColumnChange, Database, DatabaseConfig, HeldReason, MigrationName,
-    MigrationSource, NoopSignatureProvider, ScanFilters, SqlCipherKey, StaticDeviceId,
+    MigrationSource, ScanFilters, SqlCipherKey, StaticDeviceId, TestSigner,
     DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
@@ -97,7 +97,7 @@ fn open(path: &Path, source: Arc<Source>) -> Database {
         key: SqlCipherKey::new(format!("x'{}'", "ab".repeat(32))),
         create_if_missing: true,
         bootstrap: Arc::new(StaticDeviceId(Uuid::new_v4())),
-        signature_provider: Arc::new(NoopSignatureProvider),
+        signature_provider: Arc::new(TestSigner::new("vault")),
         migration_source: source,
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,

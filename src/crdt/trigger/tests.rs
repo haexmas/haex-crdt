@@ -48,6 +48,13 @@ fn register_test_udfs(conn: &Connection) {
         },
     )
     .expect("register current_hlc");
+
+    crate::register_sign_column_udf(
+        conn,
+        std::sync::Arc::new(crate::TestSigner::new("local")),
+        crate::ConnectionContext::new(),
+    )
+    .expect("register haex_sign_column");
 }
 
 /// Create the CRDT bookkeeping tables the triggers read (`configs`) and write

@@ -79,3 +79,5 @@ fn sign_columns_defaults_to_one_sign_column_per_preimage() {
     let signed = Echo.sign_columns(&[b"a".to_vec(), b"bc".to_vec()]).unwrap();
     assert_eq!(signed, vec![b"a".to_vec(), b"bc".to_vec()]);
 }
+
+mod test_signer;
