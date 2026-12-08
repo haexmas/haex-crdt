@@ -1,6 +1,11 @@
 //! Cost of one bulk local write (spec 003, SC-005). Ignored by default: run
 //! it in release mode and compare with `specs/003-signed-changes/cost.md`.
 //!
+//! The crate's own cost of signing is the difference between a write
+//! through a provider that returns constant bytes, so the provider costs
+//! about nothing, and the same write with signing switched off. The two
+//! alternate, run by run, so a change in machine load hits both alike.
+//!
 //! ```sh
 //! cargo test --release --test sign_cost -- --ignored --nocapture
 //! ```
@@ -12,8 +17,9 @@ use std::time::{Duration, Instant};
 
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
-    Database, DatabaseConfig, MigrationName, SignatureProvider, SqlCipherKey, StaticDeviceId,
-    StaticMigrationSource, TestSigner, DEFAULT_TRIGGER_VERSION,
+    disable_signing_for_cost_measurement, AuthorId, Database, DatabaseConfig, MigrationName,
+    SignatureProvider, SqlCipherKey, StaticDeviceId, StaticMigrationSource, TestSigner, Verdict,
+    DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -72,6 +78,22 @@ fn median(mut values: Vec<Duration>) -> Duration {
     values[values.len() / 2]
 }
 
+/// Signs every column with the same 64 bytes: a provider that costs about
+/// nothing, so what remains is the crate's own work.
+struct ConstantBytes;
+
+impl SignatureProvider for ConstantBytes {
+    fn sign_column(&self, _preimage: &[u8]) -> haex_crdt::Result<Vec<u8>> {
+        Ok(vec![0xA5; 64])
+    }
+    fn verify_column(&self, _preimage: &[u8], _sig: &serde_json::Value) -> Verdict {
+        Verdict::Valid
+    }
+    fn author_id(&self) -> AuthorId {
+        AuthorId::anonymous()
+    }
+}
+
 #[test]
 #[ignore = "measurement; run in release mode with --ignored --nocapture"]
 fn bulk_write_cost() {
@@ -80,7 +102,35 @@ fn bulk_write_cost() {
         .collect();
     let fastest = runs.iter().min().copied().unwrap();
     println!(
-        "bulk write of {ROWS} rows x {COLUMNS} columns: fastest {fastest:?}, median {:?}",
+        "bulk write of {ROWS} rows x {COLUMNS} columns, test signer: fastest {fastest:?}, median {:?}",
         median(runs)
+    );
+}
+
+/// SC-005: signing through a free provider against signing switched off,
+/// in alternating runs.
+#[test]
+#[ignore = "measurement; run in release mode with --ignored --nocapture"]
+fn signing_overhead() {
+    let mut signed = Vec::with_capacity(RUNS);
+    let mut unsigned = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        disable_signing_for_cost_measurement(true);
+        unsigned.push(one_run(Arc::new(ConstantBytes)));
+        disable_signing_for_cost_measurement(false);
+        signed.push(one_run(Arc::new(ConstantBytes)));
+    }
+    let (signed_min, unsigned_min) = (
+        *signed.iter().min().unwrap(),
+        *unsigned.iter().min().unwrap(),
+    );
+    let (signed_median, unsigned_median) = (median(signed), median(unsigned));
+    let ratio = |a: Duration, b: Duration| a.as_secs_f64() / b.as_secs_f64() - 1.0;
+    println!(
+        "signing off: fastest {unsigned_min:?}, median {unsigned_median:?}\n\
+         signing on (constant bytes): fastest {signed_min:?}, median {signed_median:?}\n\
+         overhead: fastest {:+.1}%, median {:+.1}%",
+        100.0 * ratio(signed_min, unsigned_min),
+        100.0 * ratio(signed_median, unsigned_median),
     );
 }

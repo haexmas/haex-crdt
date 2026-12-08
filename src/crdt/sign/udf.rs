@@ -52,6 +52,9 @@ fn sign_column_call(
     provider: &dyn SignatureProvider,
     context: &ConnectionContext,
 ) -> Result<Option<String>, CallError> {
+    if crate::crdt::sign::signing_disabled() {
+        return Ok(None);
+    }
     if ctx.len() < 6 || !ctx.len().is_multiple_of(2) {
         return Err(format!(
             "{SIGN_FUNCTION_NAME} takes table, column, hlc, value and at least one \

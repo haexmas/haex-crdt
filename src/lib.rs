@@ -53,6 +53,9 @@ pub use sqlparser;
 /// Re-export for the HLC timestamps in the public API.
 pub use uhlc;
 
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub use crdt::sign::disable_signing_for_cost_measurement;
 pub use device_id::{DatabaseBootstrap, StaticDeviceId};
 pub use error::{Error, MigrationJournal, Result};
 pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};
