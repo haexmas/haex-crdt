@@ -12,12 +12,22 @@ non-partial `UNIQUE` index of the table the store compares the incoming
 claim with the claim of the local row that holds the value. If the local
 claim is newer and the index has a nullable column, the incoming row is
 written with those columns `NULL`, and once the write lands the cleared
-columns are stamped with a fresh local HLC through the existing restamp
-path, which drops their old signatures, so the next scan ships the clear. In every other
+columns are stamped with a local HLC just after the newest claim and
+signed with the policy's local signer, so the next scan ships a clear every
+peer verifies. In every other
 case the group goes to the policy unchanged, which holds it as in spec 002.
 The apply outcome counts the cleared cells. The prototype on this branch
 (commit 75f347c after the rebase onto eb2ee7e) does this except the
 counter and the docs, and still calls the old `restamp_row` signature.
+
+**Update after spec 003 (2026-12-08).** Spec 003 landed on `main` first
+(#88): it removed `restamp_row` and its timestamp helper, signs every
+local write before `COMMIT`, and makes every peer refuse an unsigned
+change. The branch was rebased onto it; the clear now stamps itself
+(`timestamp_after_and_persist`, the removed helper back under a neutral
+name) and is signed through spec 003's `sign_stored_columns` with the
+provider the policy hands over as `ApplyPolicy::local_signer`. Phase 6 of
+[tasks.md](tasks.md) holds that work.
 Decisions in [research.md](research.md), terms in
 [data-model.md](data-model.md), API and behaviour in
 [contracts/api.md](contracts/api.md).
@@ -30,8 +40,8 @@ Decisions in [research.md](research.md), terms in
 serde_json. No new dependency.
 
 **Storage**: the store's own SQLite file. No migration: the clear is an
-ordinary write to consumer columns plus their HLC map; the cleared
-columns' signatures are removed.
+ordinary write to consumer columns plus their HLC map and signature
+map.
 
 **Testing**: `cargo test` on both feature sets (default, `raw-connection`);
 unit tests in `src/database/tests/unique_conflict.rs`; the proptest sync
@@ -83,7 +93,13 @@ Re-check after Phase 1: no change; the design adds no violation.
 - `restamp_row` / `RestampSpec`, `src/crdt/apply/resurrect.rs`: stamps the
   cleared columns with a fresh HLC, removes their signatures and marks the
   table dirty (its signature as of eb2ee7e: no policy, no
-  `row_pks_json`).
+  `row_pks_json`). *Removed by spec 003; replaced by the Phase 6 entries
+  below.*
+- After spec 003: `sign_stored_columns` and `PendingColumn`,
+  `src/crdt/sign/`: sign the cleared columns as their row holds them, with
+  one provider call; `row_key_json`, `src/crdt/scanner/row_key.rs`: the
+  canonical row key the signature covers, built from the schema's key
+  columns as delete propagation does.
 - `shipped_hlc`, `src/crdt/scanner/emit.rs`: the HLC a holder's column
   carries, the row HLC only for an empty map, so the comparison matches
   what the scanner ships.
@@ -109,6 +125,15 @@ Re-check after Phase 1: no change; the design adds no violation.
   corrupt map is an error in both places. Callers unchanged.
 - `ApplyReport`, `src/crdt/apply/report.rs:20`: new counter
   `unique_cleared`. Every struct literal of it breaks (0.x minor).
+- After spec 003: `ApplyPolicy`, `src/crdt/apply/policy.rs`: gains
+  `local_signer(&self) -> Option<&dyn SignatureProvider>`, default `None`
+  (no clear); `SignatureApplyPolicy` returns its provider. Callers: none
+  outside the core; custom policies keep compiling.
+- After spec 003: `HlcService`, `src/crdt/hlc.rs`: gains
+  `timestamp_after_and_persist`, the timestamp helper spec 003 removed with
+  the restamp, for the clear's stamp.
+- After spec 003: sync model `World` and `Replica`: a store's clears count
+  as writes it made, for the "signed and written" property.
 - `README.md` and the docs of `SignatureApplyPolicy` and
   `ApplyPolicy::on_constraint`: the rule, the cases left to the policy, and
   that an apply can leave a clear to push (FR-008).

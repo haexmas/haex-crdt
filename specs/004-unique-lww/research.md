@@ -68,14 +68,24 @@ decisions behind them.
 
 ## R5: How the clear is stamped and signed
 
-- **Decision**: `restamp_row` with one fresh HLC newer than both claims
-  (`restamp_timestamp_and_persist` from the newest HLC seen). Since
-  eb2ee7e it removes the stamped columns' signatures, so the clear ships
-  unsigned, and marks the table dirty.
-- **Rationale**: the resurrection path already stamps columns as a local
-  write this way; spec 003 changes how a local write is signed in one
-  place, and the clear follows it (FR-003). A signature over the incoming
-  value would not match the `NULL` anyway.
+- **Decision** (revised after spec 003): one HLC of this store just
+  after the newest claim (`timestamp_after_and_persist`), written into the
+  HLC map of each cleared column and as the row HLC if newer; the table is
+  marked dirty; the cleared columns are then signed with
+  `sign_stored_columns` and the provider the policy hands over as
+  `ApplyPolicy::local_signer`. A policy without one gets no clear.
+- **Rationale**: since spec 003 a peer refuses an unsigned change, so the
+  clear must carry this store's signature or it never converges (the model
+  and the unit tests diverge without it). The clear is a write of this
+  store, decided by the merge rule, with the value `NULL`: signing it does
+  not sign a peer's value, which spec 003 forbids. The stamp sits just
+  after the claims rather than at the wall clock, so a write a peer made
+  after them and has not sent yet still wins LWW against the clear.
+- **Alternatives considered**: a signer parameter on
+  `apply_remote_changes_with` (breaks every caller for one rare write);
+  signing in `SignatureApplyPolicy::after_row` (a hook must not invoke
+  local signing, spec 003 trust contract); shipping unsigned as before
+  spec 003 (refused by every peer).
 
 ## R6: Which indexes are eligible
 
