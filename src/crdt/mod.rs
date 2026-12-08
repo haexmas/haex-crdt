@@ -9,6 +9,7 @@ pub mod hlc_order;
 pub mod hold;
 pub mod insert_transformer;
 pub(crate) mod metadata;
+pub mod progress;
 pub mod scanner;
 pub mod transformer;
 pub mod trigger;
