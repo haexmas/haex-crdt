@@ -69,12 +69,23 @@ pub(super) fn newest_shipped_hlc<'a>(
     hlc_max(shipped.iter().flatten().copied())
 }
 
-/// True if a column of the row ships with an HLC that is not newer than the
-/// delete, so the deleting peer cannot get it back without a new stamp.
-pub(super) fn needs_restamp(shipped: &[Option<&str>], delete_hlc: &str) -> bool {
-    shipped
+/// The shipped columns whose HLC is not newer than the delete: the deleting
+/// peer has lost them and cannot get them back without a new stamp. A column
+/// that ships no HLC (absent from a non-empty column-HLC map) is not among
+/// them, since this store has no write of it to ship either. Empty when
+/// every column the row ships is already newer, so a replay of the same
+/// delete stamps nothing.
+pub(super) fn columns_to_restamp(
+    columns: &[&str],
+    shipped: &[Option<&str>],
+    delete_hlc: &str,
+) -> Vec<String> {
+    columns
         .iter()
-        .any(|hlc| !hlc.is_some_and(|hlc| hlc_is_newer(hlc, delete_hlc)))
+        .zip(shipped)
+        .filter(|(_, hlc)| hlc.is_some_and(|hlc| !hlc_is_newer(hlc, delete_hlc)))
+        .map(|(column, _)| (*column).to_string())
+        .collect()
 }
 
 /// Stamps the effective shipped columns and row newer than `newest_seen`,
