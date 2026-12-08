@@ -155,6 +155,7 @@ pub fn apply_remote_changes(
         propagate_deleted_rows_to_target_tables(
             &tx,
             hlc_service,
+            policy,
             &inbound_delete_ids,
             &mut outcome.report,
         )?;

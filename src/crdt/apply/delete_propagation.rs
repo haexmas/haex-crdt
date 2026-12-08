@@ -18,7 +18,9 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::{
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
+};
 use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
@@ -27,6 +29,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
+use super::policy::ApplyPolicy;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
 use super::resurrect::{
     needs_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs,
@@ -138,6 +141,7 @@ pub fn insert_suppressed_by_deletes(
 pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
+    policy: &mut dyn ApplyPolicy,
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
@@ -225,14 +229,23 @@ pub fn propagate_deleted_rows_to_target_tables(
             if needs_restamp(&shipped, &delete_hlc) {
                 let newest_seen =
                     hlc_max([delete_hlc.as_str()].into_iter().chain(newest)).unwrap_or(&delete_hlc);
+                let restamp_columns: Vec<&str> = columns
+                    .iter()
+                    .zip(&shipped)
+                    .filter_map(|(column, hlc)| hlc.map(|_| *column))
+                    .collect();
+                let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
                 restamp_row(
                     tx,
+                    policy,
                     hlc_service,
                     &target_table,
-                    &columns,
+                    &row_pks_json,
+                    &restamp_columns,
                     &where_clause,
                     &param_refs,
                     newest_seen,
+                    has_sigs_column,
                 )?;
             }
             continue;

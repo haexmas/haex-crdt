@@ -59,6 +59,7 @@
 use rusqlite::Transaction;
 
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintViolation};
+use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::RemoteChanges;
 
@@ -158,5 +159,31 @@ pub trait ApplyPolicy {
     ) -> Result<()> {
         let _ = (tx, changes, outcome);
         Ok(())
+    }
+
+    /// Re-sign one already-verified value when delete conflict handling gives
+    /// it a new HLC. A custom policy with signed changes must implement this
+    /// so the persisted signature still matches the value and HLC; unsigned
+    /// values need no signature and default to `None`.
+    fn restamp_signature(
+        &mut self,
+        tx: &Transaction<'_>,
+        table_name: &str,
+        row_pks: &str,
+        column_name: &str,
+        hlc_timestamp: &str,
+        value: &serde_json::Value,
+        existing_signature: Option<&serde_json::Value>,
+    ) -> Result<Option<serde_json::Value>> {
+        let _ = (tx, table_name, row_pks, column_name, hlc_timestamp, value);
+        if existing_signature.is_some() {
+            return Err(DatabaseError::ValidationError {
+                reason: format!(
+                    "apply policy cannot re-sign {table_name}.{column_name} during resurrection"
+                ),
+            }
+            .into());
+        }
+        Ok(None)
     }
 }

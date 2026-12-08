@@ -67,11 +67,17 @@ def _attribution_findings(message: str) -> list[str]:
     return findings
 
 
-def _format_findings(message: str, *, autosquash: bool) -> list[str]:
+def _format_findings(
+    message: str, *, autosquash: bool, hook_input: bool
+) -> list[str]:
     """The header of a commit message, as a finding when it is not a Conventional Commit."""
     # Git drops comment lines after the hook ran; the header is the first line it keeps.
     header = next(
-        (line for line in message.splitlines() if line.strip() and not line.startswith("#")),
+        (
+            line
+            for line in message.splitlines()
+            if line.strip() and (not hook_input or not line.startswith("#"))
+        ),
         "",
     )
     if _HEADER.fullmatch(header) or (autosquash and _AUTOSQUASH.match(header)):
@@ -84,12 +90,19 @@ def _format_findings(message: str, *, autosquash: bool) -> list[str]:
     ]
 
 
-def message_findings(message: str, *, conventional: bool, autosquash: bool) -> list[str]:
+def message_findings(
+    message: str, *, conventional: bool, autosquash: bool, hook_input: bool
+) -> list[str]:
     """Findings for one commit message.
 
     ``autosquash`` lets ``fixup!``/``squash!``/``amend!`` headers pass: fine for
     a commit being made, not for one about to land.
     """
-    message = _SCISSORS.split(message, maxsplit=1)[0]
-    findings = _format_findings(message, autosquash=autosquash) if conventional else []
+    if hook_input:
+        message = _SCISSORS.split(message, maxsplit=1)[0]
+    findings = (
+        _format_findings(message, autosquash=autosquash, hook_input=hook_input)
+        if conventional
+        else []
+    )
     return findings + _attribution_findings(message)
