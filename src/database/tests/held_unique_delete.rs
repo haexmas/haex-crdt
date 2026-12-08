@@ -61,3 +61,83 @@ fn a_claim_on_a_row_the_batch_deletes_takes_a_value_another_delete_freed() {
         "the claim's transaction lands whole"
     );
 }
+
+/// As above, but the batch also updates `r0` before deleting it, so its
+/// delete fans out after the updates too and the claim still collides. Run
+/// again once the batch has landed, the claim meets its own row deleted by
+/// a newer delete and is shadowed instead of held.
+#[test]
+fn a_claim_colliding_with_a_row_the_batch_updates_and_deletes_is_not_held() {
+    let a = store(GrowingSource::with(&[ITEMS]));
+    a.write("INSERT INTO items (id, slug, n) VALUES ('r0', 'p', 0), ('r2', NULL, 0)");
+    let b = store(GrowingSource::with(&[ITEMS]));
+    b.db.apply_remote_changes(groups(&a)).unwrap();
+
+    a.write("UPDATE items SET n = 5 WHERE id = 'r0'");
+    let update = groups(&a);
+    a.write("DELETE FROM items WHERE id = 'r0'");
+    a.write("UPDATE items SET slug = 'p' WHERE id = 'r2'");
+    let claim = groups(&a);
+    a.write("DELETE FROM items WHERE id = 'r2'");
+    let deletes = flat(&a.groups(&["haex_deleted_rows"]));
+    let mut batch: Vec<crate::ColumnChange> = Vec::new();
+    for change in update.into_iter().chain(claim).chain(deletes) {
+        if !batch.contains(&change) {
+            batch.push(change);
+        }
+    }
+
+    let len = batch.len();
+    let outcome = b.db.apply_remote_changes(batch).unwrap();
+
+    assert_accounted(&outcome, len, 0);
+    assert!(
+        outcome.groups.held.is_empty(),
+        "nothing is held for rows the batch deleted: {:?}",
+        outcome.groups.held
+    );
+    assert!(b.held().is_empty());
+    assert_eq!(b.count("SELECT COUNT(*) FROM items"), 0);
+}
+
+/// One transaction deletes `r0` and gives `r1` its slug; the batch also
+/// updates `r0` and deletes `r1`. Both are rows the batch updates, so their
+/// deletes fan out after the updates, and the claim collides with the
+/// value its own transaction releases. Run by itself, the transaction
+/// deletes `r0` first.
+#[test]
+fn a_claim_on_a_value_its_own_transaction_releases_is_not_held() {
+    let a = store(GrowingSource::with(&[ITEMS]));
+    a.write("INSERT INTO items (id, slug, n) VALUES ('r0', 'q', 0), ('r1', NULL, 0)");
+    let b = store(GrowingSource::with(&[ITEMS]));
+    b.db.apply_remote_changes(groups(&a)).unwrap();
+
+    a.write("UPDATE items SET n = 5 WHERE id = 'r0'");
+    let update = groups(&a);
+    a.db.write(|tx| {
+        tx.execute("DELETE FROM items WHERE id = 'r0'", &[])?;
+        tx.execute("UPDATE items SET slug = 'q' WHERE id = 'r1'", &[])
+    })
+    .unwrap();
+    let claim = groups(&a);
+    a.write("DELETE FROM items WHERE id = 'r1'");
+    let deletes = flat(&a.groups(&["haex_deleted_rows"]));
+    let mut batch: Vec<crate::ColumnChange> = Vec::new();
+    for change in update.into_iter().chain(claim).chain(deletes) {
+        if !batch.contains(&change) {
+            batch.push(change);
+        }
+    }
+    let len = batch.len();
+
+    let outcome = b.db.apply_remote_changes(batch).unwrap();
+
+    assert_accounted(&outcome, len, 0);
+    assert!(
+        outcome.groups.held.is_empty(),
+        "the claim does not wait for its own release: {:?}",
+        outcome.groups.held
+    );
+    assert!(b.held().is_empty());
+    assert_eq!(b.count("SELECT COUNT(*) FROM items"), 0);
+}
