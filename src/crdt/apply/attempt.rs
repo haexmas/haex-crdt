@@ -265,8 +265,10 @@ fn run_phases(
     // free for the updates below. Rows are compared as the table stores
     // them, so a key spelt differently but equal under the table's
     // collation or affinity counts as the updated row. Every other inbound
-    // delete fans out after the updates; one whose row is absent, or that
-    // names no usable row, keeps that place too.
+    // delete fans out after the updates, also one that names no usable
+    // row. A delete of a row this store lacks, spelt as no write of the
+    // batch is, fans out last: only a write spelling the row differently
+    // can create it, and the delete must then meet that row.
     let updated: HashSet<(String, String)> = target_updates
         .iter()
         .flat_map(|((table_name, row_pks), _)| {
@@ -278,18 +280,27 @@ fn run_phases(
             .flatten()
         })
         .collect();
-    let early_delete_ids: HashSet<String> = delete_targets
+    let written: HashSet<(String, String)> = remaining_groups
         .iter()
-        .filter(|(key, _)| {
-            let (table_name, row_pks) = key;
-            !updated.contains(*key)
-                && stored_row_identity(tx, table_name, row_pks)
-                    .is_some_and(|row| !updated.contains(&row))
-        })
-        .flat_map(|(_, ids)| ids.iter().cloned())
+        .filter_map(|((table_name, row_pks), _)| canonical_row_key(table_name, row_pks))
         .collect();
+    let mut early_delete_ids: HashSet<String> = HashSet::new();
+    let mut last_delete_ids: HashSet<String> = HashSet::new();
+    for (key, ids) in &delete_targets {
+        let (table_name, row_pks) = key;
+        let stored = stored_row_identity(tx, table_name, row_pks);
+        let stage = match stored {
+            _ if updated.contains(key) => continue,
+            Some(row) if updated.contains(&row) => continue,
+            Some(_) => &mut early_delete_ids,
+            None if written.contains(key) => continue,
+            None => &mut last_delete_ids,
+        };
+        stage.extend(ids.iter().cloned());
+    }
     let late_delete_ids: HashSet<String> = inbound_delete_ids
-        .difference(&early_delete_ids)
+        .iter()
+        .filter(|id| !early_delete_ids.contains(*id) && !last_delete_ids.contains(*id))
         .cloned()
         .collect();
     let mut delivery = None;
@@ -335,5 +346,16 @@ fn run_phases(
         outcome,
         max_accepted_hlc,
         holds,
+    )?;
+    if !holds.is_empty() {
+        return Ok(());
+    }
+
+    propagate_deleted_rows_to_target_tables(
+        tx,
+        hlc_service,
+        &last_delete_ids,
+        &mut delivery,
+        &mut outcome.report,
     )
 }
