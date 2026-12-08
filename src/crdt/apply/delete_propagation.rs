@@ -135,13 +135,17 @@ pub fn insert_suppressed_by_deletes(
 /// Malformed delete-log entries are skipped. A target-table read or DELETE
 /// error is returned so the caller's transaction rolls back and the entry can
 /// be retried on the next apply.
+///
+/// `delivery` is the one delivery HLC every row this apply keeps is queued
+/// for resend under; the first kept row creates it, and a later call of the
+/// same apply reuses it.
 pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
     delete_log_ids: &HashSet<String>,
+    delivery: &mut Option<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
-    let mut delivery: Option<String> = None;
     for id in delete_log_ids {
         let entry = tx.query_row(
             &format!(
@@ -273,11 +277,13 @@ pub fn propagate_deleted_rows_to_target_tables(
     Ok(())
 }
 
+/// The rows `delete_ids` delete, each with the ids of its delete-log
+/// entries. An entry that is gone or names no usable row is left out.
 pub(super) fn collect_inbound_delete_targets(
     tx: &Transaction<'_>,
     delete_ids: &HashSet<String>,
-) -> crate::error::Result<HashSet<(String, String)>> {
-    let mut targets = HashSet::new();
+) -> crate::error::Result<HashMap<(String, String), HashSet<String>>> {
+    let mut targets: HashMap<(String, String), HashSet<String>> = HashMap::new();
     for id in delete_ids {
         let target = tx.query_row(
             &format!("SELECT table_name, row_pks FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1"),
@@ -290,7 +296,7 @@ pub(super) fn collect_inbound_delete_targets(
             Err(error) => return Err(Error::Sqlite(error)),
         };
         if let Some(key) = canonical_row_key(&table_name, &row_pks) {
-            targets.insert(key);
+            targets.entry(key).or_default().insert(id.clone());
         }
     }
     Ok(targets)

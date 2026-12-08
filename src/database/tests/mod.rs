@@ -67,6 +67,7 @@ mod held_policy;
 mod held_refetch;
 mod held_schema;
 mod held_support;
+mod held_unique_delete;
 mod insert_replace;
 mod install_crdt;
 mod migration_rename;
