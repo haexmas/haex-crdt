@@ -1,6 +1,6 @@
 //! Records what one call did with its groups: stores what it holds, removes
-//! what it released or discarded, fills the outcome and advances progress
-//! (spec 002).
+//! what it released or discarded, reports what it refused, sets the floors
+//! of refused origins and advances progress (spec 002).
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use crate::crdt::apply::{ApplyOutcome, SkipReason};
 use crate::crdt::hlc_order;
+use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{Candidate, Held};
 use crate::crdt::hold::store::{self, NewHeld};
-use crate::crdt::hold::GroupRef;
+use crate::crdt::hold::{GroupRef, Refused};
 use crate::crdt::progress::{self, ProgressVector};
 use crate::error::Result;
 
@@ -24,6 +25,7 @@ pub(crate) fn settle(
     conn: &Connection,
     written: &[Candidate],
     held: &[Held],
+    budget: &Budget,
     outcome: &mut ApplyOutcome,
 ) -> Result<()> {
     let shadowed: HashSet<usize> = outcome
@@ -84,6 +86,20 @@ pub(crate) fn settle(
             scope: candidate.scope.clone(),
             reason: reason.clone(),
         });
+    }
+    for candidate in &budget.refused {
+        outcome.report.refused += candidate.changes.len();
+        outcome.groups.refused.push(Refused {
+            origin: candidate.origin,
+            hlc: candidate.hlc.clone(),
+            scope: candidate.scope.clone(),
+        });
+    }
+    // Floors first: progress stops below a refused group (R5).
+    for (origin, hlc) in budget.floors() {
+        if *origin != Uuid::nil() {
+            progress::set_floor(conn, *origin, hlc)?;
+        }
     }
     progress::advance(conn, &batch_progress(written, held))
 }

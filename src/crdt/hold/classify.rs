@@ -11,6 +11,7 @@ use crate::crdt::apply::group_by_hlc_key;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_origin;
 use crate::crdt::hlc_order;
+use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::store::{self, StoredGroup};
 use crate::crdt::hold::{GroupView, HeldReason, Hold, HoldOptions};
 use crate::crdt::scanner::ColumnChange;
@@ -155,16 +156,24 @@ fn held_to_retry(
 /// the consumer's own reason, a missing table or column, or an earlier held
 /// group of the same scope, held before or in this call. The policy comes
 /// first, so it can answer `Refetch` for a group a missing column holds.
+///
+/// A group to hold that would cross its scope's limit is refused instead,
+/// and so is every later new group of its origin (R7).
 pub(crate) fn classify(
     conn: &Connection,
     candidates: Vec<Candidate>,
     options: &HoldOptions<'_>,
+    budget: &mut Budget,
 ) -> Result<(Vec<Candidate>, Vec<Held>)> {
     let mut schemas = SchemaCache::default();
     let mut queues = ScopeQueues::new(&candidates);
     let mut ready = Vec::new();
     let mut held: Vec<Held> = Vec::new();
     for candidate in candidates {
+        if budget.behind_refused(&candidate) {
+            budget.refuse(candidate);
+            continue;
+        }
         let verdict = match policy_hold(conn, &candidate, options)? {
             Some(hold) => Some(hold),
             None => match missing_schema(conn, &candidate.changes, &mut schemas)? {
@@ -175,11 +184,15 @@ pub(crate) fn classify(
             },
         };
         match verdict {
-            Some((reason, refetch)) => held.push(Held {
-                candidate,
-                reason,
-                refetch,
-            }),
+            Some((reason, refetch)) => budget.hold(
+                conn,
+                Held {
+                    candidate,
+                    reason,
+                    refetch,
+                },
+                &mut held,
+            )?,
             None => ready.push(candidate),
         }
     }

@@ -102,8 +102,8 @@ groups of the scope wait; the consumer discards and lists.
 
 **Independent test**: T027.
 
-- [ ] T027 [P] [US4] `src/database/tests/held_limits.rs` with a small `HoldLimits`: a group over the limit is refused, neither held nor applied, outcome names the full scope (US4-1, FR-018); later groups of that origin in the call are refused too (US4-2); an already held group arriving again does not count twice (US4-3); two origins, one refused → the other's progress covers its batch, the refused origin stops below the group (US2-3); a second apply in the same pull does not pass the floor; `begin_pull` clears it and the resent group is held once space is free.
-- [ ] T028 [US4] Implement R2 step 4 and R7 in `src/crdt/hold/classify.rs` (size with `group_bytes`, sum per scope from the store, refusal and same-origin refusal) and floors in `src/crdt/progress.rs` (set at the lowest refused HLC, respected by `advance` and `finish_pull`).
+- [X] T027 [P] [US4] `src/database/tests/held_limits.rs` with a small `HoldLimits`: a group over the limit is refused, neither held nor applied, outcome names the full scope (US4-1, FR-018); later groups of that origin in the call are refused too (US4-2); an already held group arriving again does not count twice (US4-3); two origins, one refused → the other's progress covers its batch, the refused origin stops below the group (US2-3); a second apply in the same pull does not pass the floor; `begin_pull` clears it and the resent group is held once space is free.
+- [X] T028 [US4] Implement R2 step 4 and R7 in `src/crdt/hold/classify.rs` (size with `group_bytes`, sum per scope from the store, refusal and same-origin refusal) and floors in `src/crdt/progress.rs` (set at the lowest refused HLC, respected by `advance` and `finish_pull`).
 
 ---
 
