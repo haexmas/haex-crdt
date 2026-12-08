@@ -95,12 +95,15 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
             });
         }
     }
-    let trigger = match &statement {
+    // A view is the accessor of what it runs, as a trigger is: one under a
+    // CRDT trigger's name would be allowed to call the signing function.
+    let reserved = match &statement {
         Statement::CreateTrigger(create) => object_name_last(&create.name),
         Statement::DropTrigger(drop) => object_name_last(&drop.trigger_name),
+        Statement::CreateView(create) => object_name_last(&create.name),
         _ => None,
     };
-    if trigger.is_some_and(|name| is_crdt_trigger(&name)) {
+    if reserved.is_some_and(|name| is_crdt_trigger(&name)) {
         return Err(DatabaseError::UnsupportedStatement {
             reason: "the CRDT triggers are managed by the crate".to_string(),
             sql: sql.to_string(),

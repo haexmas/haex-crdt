@@ -110,3 +110,18 @@ fn a_write_followed_by_a_schema_change_of_its_table_commits() {
         }
     }
 }
+
+#[test]
+fn a_view_cannot_take_the_name_of_a_crdt_trigger() {
+    let (_fx, db) = open();
+    let err = run(
+        &db,
+        &["CREATE VIEW z_dirty_probe AS \
+           SELECT haex_sign_column('items', 'body', '1/aa', 'forged', 'id', 's') AS sig"],
+    )
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("managed by the crate"),
+        "{err:?}"
+    );
+}
