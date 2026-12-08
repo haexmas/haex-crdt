@@ -413,6 +413,7 @@ pub(super) fn plan_row_group<'g>(
         staged,
         column_hlcs_json,
         row_hlc: max_hlc_for_row,
+        unique_clear_columns: Vec::new(),
         where_clause,
         pk_values,
         exists: row_exists,

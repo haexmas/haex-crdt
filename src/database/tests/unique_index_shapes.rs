@@ -19,6 +19,10 @@ const COMPOSITE: Schema = (
     "0001_items",
     "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, a TEXT, b TEXT, UNIQUE (a, b));",
 );
+const COMPOSITE_REQUIRED: Schema = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, a TEXT NOT NULL, b TEXT, UNIQUE (a, b));",
+);
 const PLAIN: Schema = (
     "0001_items",
     "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, slug TEXT, code TEXT);",
@@ -35,6 +39,13 @@ const EXPRESSION: [Schema; 2] = [
     (
         "0002_items_slug",
         "CREATE UNIQUE INDEX items_slug ON items (lower(slug));",
+    ),
+];
+const EXPLICIT_NOCASE: [Schema; 2] = [
+    PLAIN,
+    (
+        "0002_items_slug_nocase",
+        "CREATE UNIQUE INDEX items_slug_nocase ON items (slug COLLATE NOCASE);",
     ),
 ];
 
@@ -164,4 +175,44 @@ fn a_collision_on_a_partial_index_stays_held() {
 #[test]
 fn a_collision_on_an_expression_index_stays_held() {
     stays_held(&EXPRESSION);
+}
+
+#[test]
+fn an_explicit_index_collation_is_used_to_find_the_newer_claim() {
+    let (a, b) = shared(&EXPLICIT_NOCASE, "slug, code");
+    write(&a, "UPDATE items SET slug = 's' WHERE id = 'x'");
+    write(&b, "UPDATE items SET slug = 'S' WHERE id = 'y'");
+
+    let cleared = exchange(&a, &b);
+
+    assert_eq!(
+        cells(&a, "slug"),
+        vec![vec![text("x"), Value::Null], vec![text("y"), text("S")]]
+    );
+    assert_eq!(cells(&b, "slug"), cells(&a, "slug"));
+    assert_eq!(cleared, (0, 1));
+    nothing_held(&[&a, &b]);
+}
+
+#[test]
+fn a_composite_collision_clears_an_unchanged_nullable_column() {
+    let (a, b) = shared(&[COMPOSITE_REQUIRED], "a, b");
+    write(&a, "UPDATE items SET b = 'k' WHERE id = 'x'");
+    write(&b, "UPDATE items SET b = 'k' WHERE id = 'y'");
+    exchange(&a, &b);
+    write(&a, "UPDATE items SET a = 'v' WHERE id = 'x'");
+    write(&b, "UPDATE items SET a = 'v' WHERE id = 'y'");
+
+    let cleared = exchange(&a, &b);
+
+    assert_eq!(
+        cells(&a, "a, b"),
+        vec![
+            vec![text("x"), text("v"), Value::Null],
+            vec![text("y"), text("v"), text("k")],
+        ]
+    );
+    assert_eq!(cells(&b, "a, b"), cells(&a, "a, b"));
+    assert_eq!(cleared, (0, 1));
+    nothing_held(&[&a, &b]);
 }
