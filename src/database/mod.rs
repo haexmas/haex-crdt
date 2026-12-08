@@ -303,6 +303,14 @@ impl Database {
     /// information for existing callers at no extra cost: every prior
     /// caller reading `.applied` / `.skipped_*` still finds them, now one
     /// field deeper at `.report.*`.
+    ///
+    /// A transaction group that cannot apply yet (an incomplete row, a
+    /// missing table or column, a failing constraint, a hold of the
+    /// configured [`HoldPolicy`]) is held whole and retried later, and the
+    /// call retries the held groups its batch can complete; a group beyond
+    /// its scope's hold limit is refused. `ApplyOutcome::groups` lists them.
+    /// Progress per origin rises in the same transaction (see
+    /// [`Self::progress`]).
     pub fn apply_remote_changes(&self, changes: RemoteChanges) -> Result<ApplyOutcome> {
         let provider = Arc::clone(&self.inner.signature_provider);
         self.with_locked_conn(|conn| {
