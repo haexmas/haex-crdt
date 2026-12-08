@@ -284,13 +284,11 @@ pub(crate) fn bytes_in(conn: &Connection, scope: Option<&str>) -> Result<usize> 
 }
 
 /// Whether any group is held.
+/// Asked on every apply call, so its statement is cached.
 pub(crate) fn any(conn: &Connection) -> Result<bool> {
     Ok(conn
-        .query_row(
-            &format!("SELECT 1 FROM {TABLE_HELD_GROUPS} LIMIT 1"),
-            [],
-            |_| Ok(()),
-        )
+        .prepare_cached(&format!("SELECT 1 FROM {TABLE_HELD_GROUPS} LIMIT 1"))?
+        .query_row([], |_| Ok(()))
         .optional()?
         .is_some())
 }

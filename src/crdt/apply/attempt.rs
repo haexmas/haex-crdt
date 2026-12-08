@@ -14,7 +14,7 @@ use crate::crdt::apply::delete_propagation::{
     canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
     load_delete_shadow_map, propagate_deleted_rows_to_target_tables,
 };
-use crate::crdt::apply::grouping::{group_by_hlc_key, group_by_row_key_hlc_ordered};
+use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
 use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
@@ -23,10 +23,11 @@ use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{after_held, Candidate, Held};
 use crate::crdt::hold::store::row_keys;
 use crate::crdt::hold::HeldReason;
-use crate::crdt::scanner::ColumnChange;
 use crate::error::Result;
 
-const ATTEMPT_SAVEPOINT: &str = "haex_apply_attempt";
+const BEGIN_ATTEMPT: &str = "SAVEPOINT haex_apply_attempt";
+const END_ATTEMPT: &str = "RELEASE SAVEPOINT haex_apply_attempt";
+const UNDO_ATTEMPT: &str = "ROLLBACK TO SAVEPOINT haex_apply_attempt";
 
 /// A row whose write the policy chose to hold.
 pub(crate) struct RowHold {
@@ -57,29 +58,24 @@ pub(crate) fn write_ready(
     budget: &mut Budget,
 ) -> Result<(ApplyOutcome, Option<String>)> {
     loop {
-        tx.execute_batch(&format!("SAVEPOINT {ATTEMPT_SAVEPOINT}"))?;
+        tx.prepare_cached(BEGIN_ATTEMPT)?.execute([])?;
         let mut outcome = ApplyOutcome::default();
         let mut max_accepted_hlc = None;
         let mut holds = Vec::new();
-        let changes: Vec<(usize, ColumnChange)> = ready
-            .iter()
-            .flat_map(|c| c.changes.iter().cloned())
-            .collect();
         let written = run_phases(
             tx,
             policy,
-            changes,
+            ready,
             &mut outcome,
             &mut max_accepted_hlc,
             &mut holds,
         );
         if written.is_ok() && holds.is_empty() {
-            tx.execute_batch(&format!("RELEASE SAVEPOINT {ATTEMPT_SAVEPOINT}"))?;
+            tx.prepare_cached(END_ATTEMPT)?.execute([])?;
             return Ok((outcome, max_accepted_hlc));
         }
-        tx.execute_batch(&format!(
-            "ROLLBACK TO SAVEPOINT {ATTEMPT_SAVEPOINT}; RELEASE SAVEPOINT {ATTEMPT_SAVEPOINT}"
-        ))?;
+        tx.execute_batch(UNDO_ATTEMPT)?;
+        tx.execute_batch(END_ATTEMPT)?;
         written?;
         hold_rows(tx, &holds, ready, held, budget)?;
     }
@@ -100,11 +96,9 @@ fn hold_rows(
             continue;
         };
         let reason = hold.reason();
-        let (writes_row, rest): (Vec<Candidate>, Vec<Candidate>) =
-            std::mem::take(ready).into_iter().partition(|candidate| {
-                let changes: Vec<ColumnChange> = candidate.plain_changes();
-                row_keys(&changes).contains(&key)
-            });
+        let (writes_row, rest): (Vec<Candidate>, Vec<Candidate>) = std::mem::take(ready)
+            .into_iter()
+            .partition(|candidate| row_keys(&candidate.changes).contains(&key));
         *ready = rest;
         for candidate in writes_row {
             let hold = Held {
@@ -131,23 +125,18 @@ fn hold_rows(
     Ok(())
 }
 
-/// The three write phases of one round, see the engine's module docs.
+/// The three write phases of one round over the `ready` candidates' changes,
+/// in their HLC order; see the engine's module docs.
 fn run_phases(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
-    changes: Vec<(usize, ColumnChange)>,
+    ready: &[Candidate],
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
 ) -> Result<()> {
-    let ordered: Vec<(usize, ColumnChange)> =
-        group_by_hlc_key(changes, |(_, c)| c.hlc_timestamp.as_str())
-            .into_iter()
-            .flat_map(|(_hlc, group)| group.into_iter())
-            .collect();
-    let all_changes = ordered.clone();
     let row_groups = group_by_row_key_hlc_ordered(
-        ordered,
+        ready.iter().flat_map(|c| c.indexed()),
         |(_, c)| (c.table_name.clone(), c.row_pks.clone()),
         |(_, c)| c.hlc_timestamp.as_str(),
     );
@@ -173,7 +162,8 @@ fn run_phases(
         return Ok(());
     }
 
-    let inbound_delete_ids = collect_inbound_delete_log_ids(&all_changes, outcome);
+    let inbound_delete_ids =
+        collect_inbound_delete_log_ids(ready.iter().flat_map(|c| c.indexed()), outcome);
     let delete_targets = collect_inbound_delete_targets(tx, &inbound_delete_ids)?;
     let shadow = load_delete_shadow_map(tx)?;
     let (target_updates, remaining_groups): (Vec<_>, Vec<_>) =

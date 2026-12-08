@@ -2,12 +2,11 @@
 //! before writing anything (research R2, R3).
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::Connection;
 use uuid::Uuid;
 
-use crate::crdt::apply::group_by_hlc_key;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_origin;
 use crate::crdt::hlc_order;
@@ -37,9 +36,11 @@ pub(crate) struct Candidate {
     pub origin: Uuid,
     pub hlc: String,
     pub scope: Option<String>,
-    /// The group's changes, each with its index: its position in the batch,
-    /// or for a retried held group one past the batch and counting on.
-    pub changes: Vec<(usize, ColumnChange)>,
+    /// The group's changes.
+    pub changes: Vec<ColumnChange>,
+    /// The index of each change, beside it: its position in the batch, or
+    /// for a retried held group one past the batch and counting on.
+    pub indices: Vec<usize>,
     /// The stored group, when it was held before this call.
     pub stored: Option<(i64, HeldReason)>,
     /// Whether the group arrived in this call's batch.
@@ -47,8 +48,9 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
-    pub fn plain_changes(&self) -> Vec<ColumnChange> {
-        self.changes.iter().map(|(_, c)| c.clone()).collect()
+    /// The changes with their indices, for the write.
+    pub fn indexed(&self) -> impl Iterator<Item = (usize, &ColumnChange)> + '_ {
+        self.indices.iter().copied().zip(self.changes.iter())
     }
 }
 
@@ -62,70 +64,86 @@ pub(crate) struct Held {
 
 /// The scope of a group: the lowest scope name among its tables, so the
 /// answer does not depend on the order of its changes.
-fn scope_of(changes: &[(usize, ColumnChange)], options: &HoldOptions<'_>) -> Option<String> {
-    let tables: BTreeSet<&str> = changes.iter().map(|(_, c)| c.table_name.as_str()).collect();
-    tables
-        .into_iter()
-        .filter_map(|table| options.policy.scope(table))
-        .min()
+fn scope_of(changes: &[ColumnChange], options: &HoldOptions<'_>) -> Option<String> {
+    let mut previous: Option<&str> = None;
+    let mut lowest: Option<String> = None;
+    for change in changes {
+        // A group's changes come table by table: ask once per run.
+        if previous == Some(change.table_name.as_str()) {
+            continue;
+        }
+        previous = Some(&change.table_name);
+        if let Some(scope) = options.policy.scope(&change.table_name) {
+            if lowest.as_ref().is_none_or(|l| scope < *l) {
+                lowest = Some(scope);
+            }
+        }
+    }
+    lowest
 }
 
 /// The batch's groups, and the held groups `retry` names, merged: a batch
 /// group held already is one candidate carrying both. In HLC order.
+///
+/// Every apply call runs this, so it groups by index under the batch's own
+/// HLC strings and copies each change once.
 pub(crate) fn gather(
     conn: &Connection,
     batch: &[ColumnChange],
     retry: Retry,
     options: &HoldOptions<'_>,
 ) -> Result<Vec<Candidate>> {
-    let indexed: Vec<(usize, ColumnChange)> = batch.iter().cloned().enumerate().collect();
-    let mut candidates: BTreeMap<(Uuid, String), Candidate> = BTreeMap::new();
-    for (hlc, changes) in group_by_hlc_key(indexed, |(_, c)| c.hlc_timestamp.as_str()) {
-        let origin = hlc_origin(&hlc).unwrap_or_else(Uuid::nil);
-        let stored = store::find(conn, origin, &hlc)?.map(|g| (g.id, g.reason));
-        candidates.insert(
-            (origin, hlc.clone()),
-            Candidate {
-                origin,
-                scope: scope_of(&changes, options),
-                hlc,
-                changes,
-                stored,
-                in_batch: true,
-            },
-        );
+    // One query instead of one per group when nothing is held, the common
+    // case.
+    let any_held = store::any(conn)?;
+    let mut by_hlc: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, change) in batch.iter().enumerate() {
+        by_hlc
+            .entry(change.hlc_timestamp.as_str())
+            .or_default()
+            .push(index);
+    }
+    let mut candidates = Vec::with_capacity(by_hlc.len());
+    for (hlc, indices) in by_hlc {
+        let origin = hlc_origin(hlc).unwrap_or_else(Uuid::nil);
+        let stored = match any_held {
+            true => store::find(conn, origin, hlc)?.map(|g| (g.id, g.reason)),
+            false => None,
+        };
+        let changes: Vec<ColumnChange> = indices.iter().map(|&i| batch[i].clone()).collect();
+        candidates.push(Candidate {
+            origin,
+            scope: scope_of(&changes, options),
+            hlc: hlc.to_string(),
+            changes,
+            indices,
+            stored,
+            in_batch: true,
+        });
     }
 
-    let mut next_index = batch.len();
-    for group in held_to_retry(conn, batch, retry)? {
-        let key = (group.origin, group.hlc.clone());
-        if candidates.contains_key(&key) {
-            continue;
-        }
-        let changes: Vec<(usize, ColumnChange)> = group
-            .changes
-            .into_iter()
-            .map(|c| {
-                next_index += 1;
-                (next_index - 1, c)
-            })
-            .collect();
-        candidates.insert(
-            key,
-            Candidate {
+    if any_held {
+        let in_batch: HashSet<String> = candidates.iter().map(|c| c.hlc.clone()).collect();
+        let mut next_index = batch.len();
+        for group in held_to_retry(conn, batch, retry)? {
+            if in_batch.contains(&group.hlc) {
+                continue;
+            }
+            let indices = (next_index..next_index + group.changes.len()).collect();
+            next_index += group.changes.len();
+            candidates.push(Candidate {
                 origin: group.origin,
                 scope: group.scope,
                 hlc: group.hlc,
-                changes,
+                changes: group.changes,
+                indices,
                 stored: Some((group.id, group.reason)),
                 in_batch: false,
-            },
-        );
+            });
+        }
     }
-
-    let mut ordered: Vec<Candidate> = candidates.into_values().collect();
-    ordered.sort_by(|a, b| hlc_order::compare(&a.hlc, &b.hlc));
-    Ok(ordered)
+    candidates.sort_by(|a, b| hlc_order::compare(&a.hlc, &b.hlc));
+    Ok(candidates)
 }
 
 fn held_to_retry(
@@ -204,12 +222,11 @@ fn policy_hold(
     candidate: &Candidate,
     options: &HoldOptions<'_>,
 ) -> Result<Option<(HeldReason, bool)>> {
-    let changes = candidate.plain_changes();
     let view = GroupView {
         origin: candidate.origin,
         hlc: &candidate.hlc,
         scope: candidate.scope.as_deref(),
-        changes: &changes,
+        changes: &candidate.changes,
         held: candidate.stored.is_some(),
     };
     Ok(match options.policy.hold(conn, &view)? {
@@ -267,14 +284,28 @@ impl ScopeQueues {
     }
 }
 
+/// What [`missing_schema`] needs of a table, read once per call.
+struct Shape {
+    exists: bool,
+    synced: bool,
+    columns: HashSet<String>,
+}
+
 #[derive(Default)]
-struct SchemaCache(HashMap<String, Vec<ColumnInfo>>);
+struct SchemaCache(HashMap<String, Shape>);
 
 impl SchemaCache {
-    fn get(&mut self, conn: &Connection, table: &str) -> Result<&[ColumnInfo]> {
+    fn get(&mut self, conn: &Connection, table: &str) -> Result<&Shape> {
         if !self.0.contains_key(table) {
-            let schema = get_table_schema(conn, table)?;
-            self.0.insert(table.to_string(), schema);
+            let schema: Vec<ColumnInfo> = get_table_schema(conn, table)?;
+            let columns: HashSet<String> = schema.into_iter().map(|c| c.name).collect();
+            let shape = Shape {
+                exists: !columns.is_empty(),
+                synced: columns.contains(HLC_TIMESTAMP_COLUMN)
+                    && columns.contains(COLUMN_HLCS_COLUMN),
+                columns,
+            };
+            self.0.insert(table.to_string(), shape);
         }
         Ok(&self.0[table])
     }
@@ -286,27 +317,24 @@ impl SchemaCache {
 /// `_no_sync` column are final skips of the write path, not reasons to hold.
 fn missing_schema(
     conn: &Connection,
-    changes: &[(usize, ColumnChange)],
+    changes: &[ColumnChange],
     schemas: &mut SchemaCache,
 ) -> Result<Option<HeldReason>> {
-    let plain: Vec<ColumnChange> = changes.iter().map(|(_, c)| c.clone()).collect();
-    for (_, change) in changes {
+    for change in changes {
         if change.table_name == DELETED_ROWS_TABLE {
-            if let Some((target, _)) = store::delete_target(&plain, &change.row_pks) {
-                if schemas.get(conn, &target)?.is_empty() {
+            if let Some((target, _)) = store::delete_target(changes, &change.row_pks) {
+                if !schemas.get(conn, &target)?.exists {
                     return Ok(Some(HeldReason::MissingTable(target)));
                 }
             }
         }
-        let schema = schemas.get(conn, &change.table_name)?;
-        if schema.is_empty() {
+        let shape = schemas.get(conn, &change.table_name)?;
+        if !shape.exists {
             return Ok(Some(HeldReason::MissingTable(change.table_name.clone())));
         }
-        let synced = schema.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN)
-            && schema.iter().any(|c| c.name == COLUMN_HLCS_COLUMN);
-        if synced
+        if shape.synced
             && !change.column_name.ends_with("_no_sync")
-            && !schema.iter().any(|c| c.name == change.column_name)
+            && !shape.columns.contains(&change.column_name)
         {
             return Ok(Some(HeldReason::MissingColumn {
                 table: change.table_name.clone(),

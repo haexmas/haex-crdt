@@ -164,7 +164,7 @@ pub(super) fn max_hlc(staged: &[StagedColumn<'_>]) -> String {
 /// shares one verdict.
 pub(super) fn skip_whole_group(
     outcome: &mut ApplyOutcome,
-    group: &[(usize, ColumnChange)],
+    group: &[(usize, &ColumnChange)],
     reason: SkipReason,
 ) {
     let counter = match reason {

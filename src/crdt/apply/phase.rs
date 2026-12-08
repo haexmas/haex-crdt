@@ -37,7 +37,7 @@ use crate::error::{Error, Result};
 
 /// A row group: its `(table, row_pks)` key and its changes with their batch
 /// index, in HLC order.
-pub(super) type RowGroup = ((String, String), Vec<(usize, ColumnChange)>);
+pub(super) type RowGroup<'a> = ((String, String), Vec<(usize, &'a ColumnChange)>);
 
 /// A row group's write after core selection, ready to run and to run again.
 pub(super) struct PlannedWrite<'g> {

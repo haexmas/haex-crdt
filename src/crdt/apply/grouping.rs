@@ -2,18 +2,14 @@
 //!
 //! The scanner and any sync transport are free to hand the apply engine a
 //! flat `Vec<ColumnChange>` in whatever order fell out of their queues. The
-//! engine needs two grouping views:
+//! transaction groups, one per HLC in ascending order, come from
+//! `crate::crdt::hold::classify::gather`. Here the write loop's view:
+//! **by (table, row_pks)** — all column changes touching one row are
+//! written in one INSERT/UPDATE per row, and rows themselves are ordered by
+//! their earliest HLC so the per-row iteration reflects the same causal
+//! order as the transaction groups.
 //!
-//! - **By transaction-HLC** — every change written inside one sender-side
-//!   transaction shares its HLC. Grouping by HLC and iterating groups in
-//!   ascending HLC order applies cross-table transactions (e.g. parent +
-//!   child insert) together, in causal order.
-//! - **By (table, row_pks)** — all column changes touching one row are
-//!   written in one INSERT/UPDATE per row, and rows themselves are ordered
-//!   by their earliest HLC so the per-row iteration reflects the same
-//!   causal order as the HLC grouping.
-//!
-//! The second helper also builds the SQL `WHERE …` clause from a row's
+//! This module also builds the SQL `WHERE …` clause from a row's
 //! primary-key JSON map; that lives here rather than in the write loop so
 //! its all-or-nothing safety stance is testable in isolation.
 
@@ -23,26 +19,6 @@ use serde_json::Value as JsonValue;
 
 use crate::crdt::hlc::{compare_hlc_strings, hlc_min};
 use crate::crdt::trigger::is_safe_identifier;
-
-/// Groups arbitrary items into ascending-HLC-ordered buckets, keyed by
-/// `hlc_of`. Generic so the same grouping logic serves both a plain
-/// `ColumnChange` batch and an index-tagged one — see the engine's use for
-/// the latter; a plain-`ColumnChange` batch groups with `hlc_of: |c|
-/// c.hlc_timestamp.as_str()`. All writes issued inside the same sender-side
-/// transaction share a timestamp, so `hlc_timestamp` is the semantic
-/// grouping key.
-pub fn group_by_hlc_key<T>(items: Vec<T>, hlc_of: impl Fn(&T) -> &str) -> Vec<(String, Vec<T>)> {
-    let mut groups: HashMap<String, Vec<T>> = HashMap::new();
-    for item in items {
-        groups
-            .entry(hlc_of(&item).to_string())
-            .or_default()
-            .push(item);
-    }
-    let mut ordered: Vec<(String, Vec<T>)> = groups.into_iter().collect();
-    ordered.sort_by(|a, b| compare_hlc_strings(&a.0, &b.0));
-    ordered
-}
 
 /// Groups arbitrary items by a `(String, String)` row key and returns rows in
 /// ascending order of their earliest HLC, with a stable tie-break on the key
