@@ -123,3 +123,80 @@ fn prune_drops_entries_below_the_cutoff_or_all_of_them() {
     assert_eq!(prune(&conn, None).unwrap(), 2);
     assert!(due(&conn, "notes", None).unwrap().is_empty());
 }
+
+#[test]
+fn a_replayed_or_older_delete_keeps_the_delivery_hlc() {
+    let conn = queue_db();
+    let row = r#"{"id":"r1"}"#;
+    let kept = |delivered: u64, delete: &str| {
+        queue_kept_against(
+            &conn,
+            "notes",
+            row,
+            "body",
+            &hlc(delivered, "a"),
+            Some(delete),
+        )
+        .unwrap()
+    };
+    assert!(kept(10, &hlc(5, "b")));
+
+    assert!(!kept(20, &hlc(5, "b")), "the same delete");
+    assert!(!kept(30, &hlc(4, "c")), "an older delete");
+
+    assert_eq!(
+        due(&conn, "notes", None).unwrap()[0].delivered_at,
+        hlc(10, "a")
+    );
+}
+
+#[test]
+fn a_newer_delete_moves_the_column_to_the_new_delivery_hlc() {
+    let conn = queue_db();
+    let row = r#"{"id":"r1"}"#;
+    let kept = |delivered: u64, delete: &str| {
+        queue_kept_against(
+            &conn,
+            "notes",
+            row,
+            "body",
+            &hlc(delivered, "a"),
+            Some(delete),
+        )
+        .unwrap()
+    };
+    kept(10, &hlc(5, "b"));
+    conn.execute(&format!("DELETE FROM {TABLE_CRDT_DIRTY_TABLES}"), [])
+        .unwrap();
+
+    assert!(kept(20, &hlc(15, "b")));
+
+    let due = due(&conn, "notes", None).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].delivered_at, hlc(20, "a"));
+    let dirty: i64 = conn
+        .query_row(
+            &format!("SELECT COUNT(*) FROM {TABLE_CRDT_DIRTY_TABLES}"),
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dirty, 1, "the scanner must find the moved entry");
+}
+
+#[test]
+fn the_first_delete_moves_a_column_the_upgrade_queued() {
+    let conn = queue_db();
+    let row = r#"{"id":"r1"}"#;
+    queue(&conn, "notes", row, "body", &hlc(10, "a")).unwrap();
+
+    let delete = hlc(15, "b");
+    assert!(queue_kept_against(&conn, "notes", row, "body", &hlc(20, "a"), Some(&delete)).unwrap());
+    // The upgrade, resumed, moves nothing.
+    assert!(!queue(&conn, "notes", row, "body", &hlc(30, "a")).unwrap());
+
+    assert_eq!(
+        due(&conn, "notes", None).unwrap()[0].delivered_at,
+        hlc(20, "a")
+    );
+}
