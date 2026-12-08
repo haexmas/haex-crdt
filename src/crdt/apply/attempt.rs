@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::crdt::apply::delete_propagation::{
     canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
-    load_delete_shadow_map, propagate_deleted_rows_to_target_tables,
+    load_delete_shadow_map, propagate_deleted_rows_to_target_tables, stored_row_identity,
 };
 use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
 use crate::crdt::apply::phase::run_phase;
@@ -252,15 +252,20 @@ fn run_phases(
 
     // A delete whose row this batch does not update depends on no write of
     // the batch: it fans out first, so the UNIQUE values it releases are
-    // free for the updates below. Every other inbound delete fans out after
-    // them; an entry that names no usable row keeps that place too.
+    // free for the updates below. Rows are compared as the table stores
+    // them, so a key spelt differently but equal under the table's
+    // collation or affinity counts as the updated row. Every other inbound
+    // delete fans out after the updates; one whose row is absent, or that
+    // names no usable row, keeps that place too.
     let updated: HashSet<(String, String)> = target_updates
         .iter()
-        .filter_map(|((table_name, row_pks), _)| canonical_row_key(table_name, row_pks))
+        .filter_map(|((table_name, row_pks), _)| stored_row_identity(tx, table_name, row_pks))
         .collect();
     let early_delete_ids: HashSet<String> = delete_targets
         .iter()
-        .filter(|(key, _)| !updated.contains(*key))
+        .filter(|((table_name, row_pks), _)| {
+            stored_row_identity(tx, table_name, row_pks).is_some_and(|row| !updated.contains(&row))
+        })
         .flat_map(|(_, ids)| ids.iter().cloned())
         .collect();
     let late_delete_ids: HashSet<String> = inbound_delete_ids

@@ -141,3 +141,50 @@ fn a_claim_on_a_value_its_own_transaction_releases_is_not_held() {
     assert!(b.held().is_empty());
     assert_eq!(b.count("SELECT COUNT(*) FROM items"), 0);
 }
+
+/// A delete naming the row the batch updates by another spelling of its
+/// key, equal under the table's collation, waits for the update like the
+/// delete spelt as the update is: the update is newer than both, so the
+/// row stays whole.
+#[test]
+fn a_delete_spelling_an_updated_row_differently_waits_for_the_update() {
+    let nocase = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY COLLATE NOCASE NOT NULL, a TEXT, b TEXT);",
+    );
+    let s = store(GrowingSource::with(&[nocase]));
+    s.write("INSERT INTO items (id, a, b) VALUES ('A', 'keep', 'old')");
+    let insert = flat(&s.groups(&["items"]));
+    let r = store(GrowingSource::with(&[nocase]));
+    r.db.apply_remote_changes(insert.clone()).unwrap();
+    let u = store(GrowingSource::with(&[nocase]));
+    u.db.apply_remote_changes(insert).unwrap();
+
+    // Another store had its own row `a`, never `A`, and deleted it.
+    let other = store(GrowingSource::with(&[nocase]));
+    other.write("INSERT INTO items (id, a, b) VALUES ('a', 'x', 'x')");
+    other.write("DELETE FROM items WHERE id = 'a'");
+    let lower = flat(&other.groups(&["haex_deleted_rows"]));
+    s.write("DELETE FROM items WHERE id = 'A'");
+    let upper = flat(&s.groups(&["haex_deleted_rows"]));
+    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
+    let update = u.groups(&["items"]).pop().unwrap();
+
+    let batch: Vec<crate::ColumnChange> = lower.into_iter().chain(upper).chain(update).collect();
+    let outcome = r.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(
+        outcome.report.skipped_delete_target_newer, 2,
+        "both deletes find the updated row"
+    );
+    assert_eq!(r.count("SELECT COUNT(*) FROM items"), 1);
+    assert_eq!(
+        r.text("SELECT a FROM items WHERE id = 'A'"),
+        Some("keep".into()),
+        "the delete spelt `a` did not run before the update"
+    );
+    assert_eq!(
+        r.text("SELECT b FROM items WHERE id = 'A'"),
+        Some("new".into())
+    );
+}
