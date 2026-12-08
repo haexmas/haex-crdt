@@ -69,11 +69,13 @@ decisions behind them.
 ## R5: How the clear is stamped and signed
 
 - **Decision**: `restamp_row` with one fresh HLC newer than both claims
-  (`restamp_timestamp_and_persist` from the newest HLC seen), signatures
-  through `policy.restamp_signature`, table marked dirty.
+  (`restamp_timestamp_and_persist` from the newest HLC seen). Since
+  eb2ee7e it removes the stamped columns' signatures, so the clear ships
+  unsigned, and marks the table dirty.
 - **Rationale**: the resurrection path already stamps columns as a local
   write this way; spec 003 changes how a local write is signed in one
-  place, and the clear follows it (FR-003).
+  place, and the clear follows it (FR-003). A signature over the incoming
+  value would not match the `NULL` anyway.
 
 ## R6: Which indexes are eligible
 
