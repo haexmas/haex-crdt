@@ -63,7 +63,7 @@ builds on. No change in behaviour yet.
     - TEXT, INTEGER, REAL and BLOB keys;
     - a composite key in declaration order;
     - equality with what the scanner emitted before.
-- [ ] T004 [P] Move `paginate_changes`, `Paginable` and `group_bytes` from
+- [X] T004 [P] Move `paginate_changes`, `Paginable` and `group_bytes` from
   `src/crdt/scanner/mod.rs` (line ~387) to a new
   `src/crdt/scanner/paginate.rs`, unchanged.
   - Keep the re-exports.
