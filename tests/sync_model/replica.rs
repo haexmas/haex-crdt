@@ -81,11 +81,19 @@ impl Replica {
             .unwrap_or_else(|err| panic!("local write {ops:?} failed: {err}"));
     }
 
-    /// Every change in the dirty tables newer than `after_hlc`, restricted
-    /// to this replica's own writes when `own_only` is set.
+    /// Own relay uploads scan dirty tables. Peer exchange scans every table,
+    /// including the delete log, because remote apply does not mark received
+    /// tables dirty for another peer to forward.
     pub fn changes(&self, after_hlc: Option<&str>, own_only: bool) -> Vec<ColumnChange> {
         let db = self.db();
-        let tables = db.scan_dirty_tables().expect("scan dirty tables");
+        let tables = if own_only {
+            db.scan_dirty_tables().expect("scan dirty tables")
+        } else {
+            ["notes", "tags", "haex_deleted_rows"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect()
+        };
         tables
             .iter()
             .flat_map(|table| {

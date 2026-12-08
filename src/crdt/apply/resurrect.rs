@@ -13,17 +13,20 @@
 //! no peer offers them again, since a scan with a cursor or an origin filter
 //! passes over them. It would hold the row with those columns empty, or
 //! refuse it for a NOT NULL column. The peer that keeps the row therefore
-//! stamps every column of it anew ([`restamp_row`]), so the whole row ships
-//! as a write of this store, newer than the delete. Once every column is
-//! newer, a replay of the same delete leaves the row alone.
+//! stamps every known shipped column anew ([`restamp_row`]), so those values
+//! ship as writes of this store, newer than the delete. Columns absent from a
+//! non-empty HLC map stay absent, and a replay of the same delete leaves the
+//! row alone.
 
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::apply::policy::ApplyPolicy;
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
 use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::trigger::ColumnInfo;
+use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
@@ -73,19 +76,20 @@ pub(super) fn needs_restamp(shipped: &[Option<&str>], delete_hlc: &str) -> bool 
         .any(|hlc| !hlc.is_some_and(|hlc| hlc_is_newer(hlc, delete_hlc)))
 }
 
-/// Stamps every shipped column of the row `where_clause` names, and the row
-/// itself, with a fresh HLC of this store newer than `newest_seen`, and
+/// Stamps the effective shipped columns and row newer than `newest_seen`,
+/// refreshes signatures for signed columns through the apply policy, and
 /// marks the table dirty so a scan offers the row again.
-///
-/// The column signatures are left as they are, as on any local write.
 pub(super) fn restamp_row(
     tx: &Transaction<'_>,
+    policy: &mut dyn ApplyPolicy,
     hlc_service: &HlcService,
     table_name: &str,
+    row_pks_json: &str,
     columns: &[&str],
     where_clause: &str,
     pk_params: &[&dyn ToSql],
     newest_seen: &str,
+    has_sigs_column: bool,
 ) -> Result<()> {
     hlc_service
         .advance_past_remote(newest_seen)
@@ -95,17 +99,72 @@ pub(super) fn restamp_row(
         .map_err(DatabaseError::from)?
         .to_string();
 
+    let mut signatures = if has_sigs_column {
+        let json: Option<String> = tx.query_row(
+            &format!("SELECT {COLUMN_SIGS_COLUMN} FROM \"{table_name}\" WHERE {where_clause}"),
+            pk_params,
+            |row| row.get(0),
+        )?;
+        json.filter(|json| !json.is_empty())
+            .map(|json| serde_json::from_str::<serde_json::Map<String, JsonValue>>(&json))
+            .transpose()
+            .map_err(|source| DatabaseError::SerializationError {
+                context: format!("column signatures for table '{table_name}'"),
+                source,
+            })?
+            .unwrap_or_default()
+    } else {
+        serde_json::Map::new()
+    };
+    for column in columns {
+        let existing_signature = signatures.get(*column).cloned();
+        let sql_value: rusqlite::types::Value = tx.query_row(
+            &format!("SELECT \"{column}\" FROM \"{table_name}\" WHERE {where_clause}"),
+            pk_params,
+            |row| row.get(0),
+        )?;
+        let value = ValueConverter::rusqlite_value_to_json(&sql_value);
+        if let Some(signature) = policy.restamp_signature(
+            tx,
+            table_name,
+            row_pks_json,
+            column,
+            &stamp,
+            &value,
+            existing_signature.as_ref(),
+        )? {
+            if has_sigs_column {
+                signatures.insert((*column).to_string(), signature);
+            }
+        } else if has_sigs_column {
+            signatures.remove(*column);
+        }
+    }
+
     // `?1` is the stamp; the bare `?` of the WHERE clause number on from 2.
     let paths: String = columns
         .iter()
         .map(|column| format!(", '$.{column}', ?1"))
         .collect();
+    let signature_assignment = if has_sigs_column {
+        format!("{COLUMN_SIGS_COLUMN} = ?2, ")
+    } else {
+        String::new()
+    };
     let sql = format!(
-        "UPDATE \"{table_name}\" SET {HLC_TIMESTAMP_COLUMN} = ?1, \
+        "UPDATE \"{table_name}\" SET {HLC_TIMESTAMP_COLUMN} = ?1, {signature_assignment}\
          {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'){paths}) \
          WHERE {where_clause}"
     );
+    let signature_json =
+        serde_json::to_string(&signatures).map_err(|source| DatabaseError::SerializationError {
+            context: format!("column signatures for table '{table_name}'"),
+            source,
+        })?;
     let mut params: Vec<&dyn ToSql> = vec![&stamp];
+    if has_sigs_column {
+        params.push(&signature_json);
+    }
     params.extend_from_slice(pk_params);
     tx.execute(&sql, params.as_slice())?;
 
