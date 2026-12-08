@@ -98,8 +98,8 @@ impl Database {
     /// Nothing is applied, progress is unchanged (see
     /// [`Self::import_progress`]) and the hold limits do not apply. A group
     /// held already under its origin and HLC is replaced. Returns how many
-    /// groups were stored; a group without changes or with more than one HLC
-    /// fails the whole import.
+    /// groups were stored; a group without changes or with more than one
+    /// delivery HLC fails the whole import.
     pub fn import_held(&self, groups: Vec<ImportedGroup>) -> Result<usize> {
         self.in_transaction(|conn| {
             for group in &groups {
@@ -134,7 +134,8 @@ impl Database {
     }
 }
 
-/// The one HLC of an imported group's changes.
+/// The one delivery HLC of an imported group's changes: a group is one
+/// delivery, held under its delivery origin and HLC.
 fn one_hlc(changes: &[crate::crdt::scanner::ColumnChange]) -> Result<&str> {
     let first = changes
         .first()
@@ -143,15 +144,15 @@ fn one_hlc(changes: &[crate::crdt::scanner::ColumnChange]) -> Result<&str> {
         })?;
     if changes
         .iter()
-        .any(|c| c.hlc_timestamp != first.hlc_timestamp)
+        .any(|c| c.delivery_hlc() != first.delivery_hlc())
     {
         return Err(DatabaseError::ValidationError {
             reason: format!(
                 "an imported held group mixes HLCs, starting with {}",
-                first.hlc_timestamp
+                first.delivery_hlc()
             ),
         }
         .into());
     }
-    Ok(&first.hlc_timestamp)
+    Ok(first.delivery_hlc())
 }

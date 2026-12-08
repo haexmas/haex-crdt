@@ -2,11 +2,11 @@
 
 use super::{DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL};
 use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME, HLC_TIMESTAMP_COLUMN,
-    UUID_FUNCTION_NAME,
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME,
+    HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME, UUID_FUNCTION_NAME,
 };
 use crate::db::core::BLOB_HEX_TAG;
-use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES};
+use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_RESEND};
 
 /// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
 pub(super) fn generate_insert_trigger_sql(
@@ -24,6 +24,23 @@ pub(super) fn generate_insert_trigger_sql(
         "'{}'".to_string()
     } else {
         format!("json_object({})", json_pairs.join(", "))
+    };
+    // Every stamped column gets its signature, or in a deferred transaction
+    // none until the crate signs it before COMMIT: `json_patch` drops the
+    // keys whose value is NULL.
+    let sigs = if cols_to_track.is_empty() {
+        "'{}'".to_string()
+    } else {
+        let pairs: Vec<String> = cols_to_track
+            .iter()
+            .map(|col| {
+                format!(
+                    "'{col}', {}",
+                    sign_call(table_name, col, primary_key_columns)
+                )
+            })
+            .collect();
+        format!("json_patch('{{}}', json_object({}))", pairs.join(", "))
     };
 
     let pk_where = if primary_key_columns.is_empty() {
@@ -60,7 +77,8 @@ pub(super) fn generate_insert_trigger_sql(
                 AND COALESCE((SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = 'triggers_enabled'), '1') = '1'
             BEGIN
             UPDATE \"{table_name}\"
-            SET {COLUMN_HLCS_COLUMN} = {json_object}
+            SET {COLUMN_HLCS_COLUMN} = {json_object},
+                {COLUMN_SIGS_COLUMN} = {sigs}
             WHERE {pk_where};
 
             {retire_tombstone}
@@ -98,12 +116,27 @@ pub(super) fn generate_update_trigger_sql(
     // column HLC of a row whose map was never initialised (a row written
     // before the HLC existed, or by a raw INSERT that bypassed the insert
     // trigger). Start from an empty map instead.
+    //
+    // A column is stamped when its value changed, and signed again when it
+    // was stamped: by this trigger, or by an `ON CONFLICT DO UPDATE` that
+    // set it to its current value and stamped its HLC itself. Both carry
+    // the row's HLC. `json_patch` with a NULL (deferred signing) removes
+    // the old signature.
     let mut update_statements: Vec<String> = Vec::new();
     for col in cols_to_track {
+        let changed = format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\"");
+        let restamped = format!(
+            "json_extract(NEW.\"{COLUMN_HLCS_COLUMN}\", '$.{col}') \
+             IS NOT json_extract(OLD.\"{COLUMN_HLCS_COLUMN}\", '$.{col}')"
+        );
+        let sign = sign_call(table_name, col, primary_key_columns);
         update_statements.push(format!(
             "UPDATE \"{table_name}\"
-            SET {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\")
-            WHERE {pk_where} AND NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\";"
+            SET {COLUMN_HLCS_COLUMN} = CASE WHEN {changed}
+                    THEN json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\")
+                    ELSE {COLUMN_HLCS_COLUMN} END,
+                {COLUMN_SIGS_COLUMN} = json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), json_object('{col}', {sign}))
+            WHERE {pk_where} AND ({changed} OR {restamped});"
         ));
     }
     let all_updates = update_statements.join("\n            ");
@@ -163,6 +196,19 @@ pub(super) fn generate_update_trigger_sql(
     )
 }
 
+/// SQL for the `haex_sign_column` call that signs `col` of the row `NEW`:
+/// table, column, the row's HLC, the value, then each primary-key name and
+/// value. The function builds the canonical row key from them.
+fn sign_call(table_name: &str, col: &str, pks: &[String]) -> String {
+    let pk_args: String = pks
+        .iter()
+        .map(|pk| format!(", '{pk}', NEW.\"{pk}\""))
+        .collect();
+    format!(
+        "{SIGN_FUNCTION_NAME}('{table_name}', '{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\", NEW.\"{col}\"{pk_args})"
+    )
+}
+
 /// SQL for the `row_pks` JSON of the row `row` (`OLD` or `NEW`) names: the
 /// same text the delete trigger logs, so a tombstone can be found by it.
 ///
@@ -187,6 +233,9 @@ fn row_pks_json_sql(pks: &[String], row: &str) -> String {
 }
 
 /// Generates the SQL for the BEFORE DELETE CRDT trigger for `table_name`.
+///
+/// Besides logging the delete, it drops the row's resend entries: a deleted
+/// row has nothing to resend.
 pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> String {
     let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
 
@@ -200,6 +249,7 @@ pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> S
             BEGIN
             INSERT INTO {DELETED_ROWS_TABLE} (id, table_name, row_pks, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN})
             VALUES ({UUID_FUNCTION_NAME}(), '{table_name}', {row_pks_json}, {HLC_FUNCTION_NAME}(), '{{}}');
+            DELETE FROM {TABLE_RESEND} WHERE table_name = '{table_name}' AND row_pks = {row_pks_json};
             INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified)
             VALUES ('{DELETED_ROWS_TABLE}', datetime('now'))
             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;

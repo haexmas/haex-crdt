@@ -136,7 +136,7 @@ fn decode_blob_tag(payload: &JsonValue) -> Result<SqlValue, DatabaseError> {
 
 /// Inverse of [`encode_hex`]; `None` for odd length or any character outside
 /// `0-9a-f` (uppercase included, to keep one spelling per BLOB).
-fn decode_hex(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode_hex(s: &str) -> Option<Vec<u8>> {
     fn nibble(c: u8) -> Option<u8> {
         match c {
             b'0'..=b'9' => Some(c - b'0'),

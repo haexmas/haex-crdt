@@ -18,10 +18,10 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
-};
-use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hlc::{compare_hlc_strings, HlcService};
+use crate::crdt::resend;
+use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
@@ -30,9 +30,7 @@ use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
-use super::resurrect::{
-    columns_to_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs, RestampSpec,
-};
+use super::resurrect::{columns_to_resend, newest_shipped_hlc, shipped_columns, shipped_hlcs};
 use super::row::fetch_existing_hlcs;
 
 /// Decide whether to honour a delete-log entry, given the HLC of the entry
@@ -143,6 +141,7 @@ pub fn propagate_deleted_rows_to_target_tables(
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
+    let mut delivery: Option<String> = None;
     for id in delete_log_ids {
         let entry = tx.query_row(
             &format!(
@@ -211,9 +210,17 @@ pub fn propagate_deleted_rows_to_target_tables(
             .map(|v| v as &dyn rusqlite::ToSql)
             .collect();
 
+        // The row's key as the scanner spells it, for its resend entries.
+        let row_key = row_key_json(
+            schema
+                .iter()
+                .filter(|c| c.is_pk)
+                .filter_map(|c| Some((c.name.as_str(), row_pks.get(&c.name)?))),
+        )?;
+
         // Resurrection check: keep the row if a column it ships was written
-        // after the delete, and make the whole row ship again (see
-        // `resurrect`). An absent row needs no DELETE.
+        // after the delete, and queue it to ship again (see `resurrect`). An
+        // absent row needs no DELETE.
         let Some((row_hlc, column_hlcs)) =
             fetch_existing_hlcs(tx, &target_table, &where_clause, &values)?
         else {
@@ -224,29 +231,29 @@ pub fn propagate_deleted_rows_to_target_tables(
         let newest = newest_shipped_hlc(&shipped, &row_hlc);
         if !should_propagate_delete(&delete_hlc, newest) {
             report.skipped_delete_target_newer += 1;
-            let restamp_columns = columns_to_restamp(&columns, &shipped, &delete_hlc);
-            if !restamp_columns.is_empty() {
-                let newest_seen =
-                    hlc_max([delete_hlc.as_str()].into_iter().chain(newest)).unwrap_or(&delete_hlc);
-                let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
-                restamp_row(
-                    tx,
-                    hlc_service,
-                    RestampSpec {
-                        table_name: &target_table,
-                        columns: &restamp_columns,
-                        where_clause: &where_clause,
-                        pk_params: &param_refs,
-                        newest_seen,
-                        has_sigs_column,
-                    },
-                )?;
+            let resend_columns = columns_to_resend(&columns, &shipped, &delete_hlc);
+            if !resend_columns.is_empty() {
+                // One delivery HLC for every row this apply keeps.
+                let delivered_at = match &delivery {
+                    Some(hlc) => hlc,
+                    None => delivery.insert(
+                        hlc_service
+                            .new_timestamp_and_persist(tx)
+                            .map_err(DatabaseError::from)?
+                            .to_string(),
+                    ),
+                };
+                for column in resend_columns {
+                    resend::queue(tx, &target_table, &row_key, column, delivered_at)?;
+                }
             }
             continue;
         }
 
         let delete_sql = format!("DELETE FROM \"{target_table}\" WHERE {where_clause}");
         tx.execute(&delete_sql, param_refs.as_slice())?;
+        // The triggers are off, so the row's resend entries go here.
+        resend::remove_row(tx, &target_table, &row_key)?;
     }
     Ok(())
 }

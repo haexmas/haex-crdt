@@ -2,7 +2,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::scanner::ColumnChange;
-use crate::error::{Error, Result};
+use crate::error::Result;
+
+/// A provider's answer for one column signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    /// The signature matches its signed data, and its signer belongs to
+    /// the vault.
+    Valid,
+    /// The signature names a signer the provider does not know (yet).
+    UnknownSigner,
+    /// The signature does not match, cannot be read, or its signer was
+    /// revoked.
+    Invalid,
+}
 
 /// Opaque author identity a provider may attach to its own signed writes.
 /// Treated as an opaque string by this crate; the consumer decides the shape
@@ -33,46 +46,111 @@ pub type RemoteChanges = Vec<ColumnChange>;
 /// Signs and verifies per-column CRDT payloads. Provides a batch-level
 /// policy hook that runs before the apply transaction is opened.
 ///
+/// Every store needs a provider that really signs: there is no switch that
+/// turns signing off in an application build. The no-op provider exists
+/// only with the `test-support` feature, for a consumer's dev-dependencies:
+///
+#[cfg_attr(
+    not(feature = "test-support"),
+    doc = "```compile_fail
+let provider = haex_crdt::NoopSignatureProvider;
+```"
+)]
+#[cfg_attr(
+    feature = "test-support",
+    doc = "```
+let provider = haex_crdt::NoopSignatureProvider;
+```"
+)]
+///
+/// # What is signed
+///
+/// One signature per column change, over its signed data
+/// ([`crate::column_sig_preimage_from_parts`]): the table, the row's
+/// canonical key ([`ColumnChange::row_pks`]), the column, the change's own
+/// HLC and its value, each length-prefixed. The delivery stamp
+/// ([`ColumnChange::delivered_at`]) is not signed: it decides only when a
+/// change is delivered, never which value wins.
+///
+/// # Local signatures
+///
+/// The crate stores what [`SignatureProvider::sign_column`] or
+/// [`SignatureProvider::sign_columns`] returned as a lowercase hex string,
+/// in the row's signature map under the column's name. The scanner ships
+/// that string unchanged as [`ColumnChange::sig`], and a resend forwards it
+/// unchanged, so `verify_column` on the receiving side gets the same JSON
+/// string the signing store wrote. A provider whose signatures are not
+/// bytes can still encode them as bytes; the crate never reads them.
+///
+/// # Verdicts
+///
+/// [`SignatureProvider::verify_column`] answers one of three
+/// [`Verdict`]s: `Valid` applies the change, `UnknownSigner` holds its
+/// group until the provider knows the signer, and `Invalid` refuses its
+/// group. A change without a signature, or with a JSON `null`, is invalid
+/// without asking the provider.
+///
 /// # Trust contract (plan §4.2)
 ///
 /// - `apply_remote_changes` has a two-stage apply path. First a
 ///   pre-transaction preflight — identifier safety, clock drift, this
-///   trait's [`SignatureProvider::on_before_apply`] hook, then per-column signature
-///   verification — runs to completion with **no transaction open**; an
-///   `Err` from any of it means nothing was written, with no rollback
-///   involved. Only then are the writes applied, inside a single
-///   `IMMEDIATE` transaction that rolls back as a unit if a write fails.
-///   A later HLC-advance error can occur after that transaction commits; in
-///   that case the returned `Err` does not mean that the batch was not applied.
-/// - This crate does not decide whether an empty (or absent) signature is
-///   acceptable. That is the provider's policy.
+///   trait's [`SignatureProvider::on_before_apply`] hook — runs to
+///   completion with **no transaction open**; an `Err` from any of it means
+///   nothing was written, with no rollback involved. Then every change is
+///   verified, still before the transaction: a transaction group with a
+///   change that is not [`Verdict::Valid`] is refused
+///   ([`crate::RefusalReason::Signature`]) or, for a signer the provider
+///   does not know yet, held ([`crate::HeldReason::UnknownSigner`]) — the
+///   rest of the batch applies. Only then are the writes applied, inside a
+///   single `IMMEDIATE` transaction that rolls back as a unit if a write
+///   fails. A later HLC-advance error can occur after that transaction
+///   commits; in that case the returned `Err` does not mean that the batch
+///   was not applied.
+/// - A change without a signature is invalid; the provider is not asked.
+/// - Every local write is signed before it commits (spec 003): the crate
+///   calls [`SignatureProvider::sign_columns`] or
+///   [`SignatureProvider::sign_column`], and a provider error fails the
+///   write.
 /// - The `sig` argument to [`SignatureProvider::verify_column`] is the **raw JSON** the change
 ///   carried through the wire, exactly as the scanner emitted it on the
 ///   sender side (see [`ColumnChange::sig`]). The provider owns the shape
 ///   end-to-end and decodes it internally.
-/// - **Consumers using [`NoopSignatureProvider`] MUST deliver remote changes
-///   over an already-authenticated transport.** The no-op provider performs
-///   no transport attestation. haex-vault 2.x uses an MLS group; haex-vault 3.x v1
-///   uses an authenticated iroh channel between attested devices.
+/// - `NoopSignatureProvider` exists only for tests (feature `test-support`):
+///   it performs no attestation at all.
 pub trait SignatureProvider: Send + Sync {
-    /// Sign a canonical preimage for a local column write. Called by the
-    /// consumer-side sign-on-write path (haex-vault's `column_sig` module);
-    /// the returned bytes are the provider's business, but must round-trip
-    /// through the same provider's [`SignatureProvider::verify_column`] on the receiving side.
+    /// Sign the signed data of one column a local write stamped. The crate
+    /// calls it from the CRDT trigger for a statement outside a transaction
+    /// it opened (a raw connection), and through
+    /// [`SignatureProvider::sign_columns`] otherwise. The returned bytes are
+    /// the provider's business, stored as lowercase hex, but must not be
+    /// empty and must round-trip through the same provider's
+    /// [`SignatureProvider::verify_column`] on the receiving side. An `Err`
+    /// fails the write.
     fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>>;
 
-    /// Verify a column change's signature against its preimage. Called by
-    /// [`crate::crdt::apply::apply_remote_changes`] during the preflight
-    /// pass — before any write, and before the apply transaction is opened.
+    /// Sign several preimages at once, in order. The crate calls this once
+    /// per transaction for the columns the transaction stamped, so a
+    /// provider can unlock a key once or use a batch interface. The default
+    /// signs each preimage with [`SignatureProvider::sign_column`].
+    fn sign_columns(&self, preimages: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+        preimages
+            .iter()
+            .map(|preimage| self.sign_column(preimage))
+            .collect()
+    }
+
+    /// Check a column change's signature against its preimage. Called by
+    /// [`crate::crdt::apply::apply_remote_changes`] before any write and
+    /// before the apply transaction is opened, and again for a held group
+    /// when held groups are retried.
     /// `sig` is the raw JSON the change carried through the wire (the same
     /// value that [`ColumnChange::sig`] would carry on the scanner side).
     ///
-    /// Called only for changes whose `sig` is `Some(_)`, in batch order, and
-    /// only until the first failure. Returning `Err` refuses the whole batch
-    /// as [`crate::error::Error::SignatureVerificationFailed`]; because no
-    /// transaction is open yet, nothing was written and nothing is rolled
-    /// back.
-    fn verify_column(&self, preimage: &[u8], sig: &JsonValue) -> Result<()>;
+    /// Answers [`Verdict::Valid`] for a matching signature of a signer that
+    /// belongs to the vault, [`Verdict::UnknownSigner`] for a signer the
+    /// provider does not know (yet), and [`Verdict::Invalid`] for anything
+    /// else, including a revoked signer or a signature it cannot read.
+    fn verify_column(&self, preimage: &[u8], sig: &JsonValue) -> Verdict;
 
     /// The identity the provider uses for its own signed writes. Independent
     /// of any peer's author — not passed to [`SignatureProvider::verify_column`].
@@ -83,7 +161,7 @@ pub trait SignatureProvider: Send + Sync {
     ///
     /// Called by [`crate::crdt::apply::apply_remote_changes`] **before the
     /// apply transaction is opened**, after the crate's own identifier and
-    /// clock-drift checks and before the per-column signature pass. It is
+    /// clock-drift checks and before the per-column verification. It is
     /// deliberately ahead of that pass so a whole-batch veto costs no
     /// per-column crypto.
     ///
@@ -99,26 +177,29 @@ pub trait SignatureProvider: Send + Sync {
     }
 }
 
-/// No-op provider. Signs with empty payloads; accepts absent or JSON-`null`
-/// signatures and rejects everything else. See the trust contract on
-/// [`SignatureProvider`] — this provider requires an already-authenticated
-/// transport.
+/// No-op provider, for tests only (feature `test-support`). It returns an
+/// empty signature, which the crate refuses, so a write through it fails;
+/// it answers `Valid` for a JSON-`null` signature and `Invalid` for every
+/// other. Use it to test what happens around verification, and
+/// [`TestSigner`] for anything that writes.
+#[cfg(any(test, feature = "test-support"))]
 pub struct NoopSignatureProvider;
 
+#[cfg(any(test, feature = "test-support"))]
 impl SignatureProvider for NoopSignatureProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
 
-    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Verdict {
         // The apply pipeline only calls `verify_column` for changes whose
         // `sig` field is `Some(_)`. Reaching this method with a JSON-null
         // means the peer explicitly sent a null-payload signature; treat it
         // the same as an absent one (accept). Anything else is rejected.
         if sig.is_null() {
-            Ok(())
+            Verdict::Valid
         } else {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         }
     }
 
@@ -126,6 +207,11 @@ impl SignatureProvider for NoopSignatureProvider {
         AuthorId::anonymous()
     }
 }
+
+#[cfg(any(test, feature = "test-support"))]
+mod test_signer;
+#[cfg(any(test, feature = "test-support"))]
+pub use test_signer::TestSigner;
 
 #[cfg(test)]
 mod tests;

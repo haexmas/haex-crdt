@@ -2,15 +2,13 @@
 //! unchanged against the widened [`super::ApplyPolicy`] engine — including
 //! the `Database` facade.
 //!
-//! `preflight` reproduces exactly today's `SignatureProvider`-based
-//! preflight sequence: [`SignatureProvider::on_before_apply`] then
-//! [`crate::crdt::apply::verify_all_signatures`]. `prepare_row` accepts
-//! every eligible column unconditionally — per-column signature
-//! verification already ran for the whole batch in `preflight`, exactly as
-//! today's write loop never re-checks a signature once preflight has
-//! passed — and proposes [`SignatureWrite::Replace`] with the change's raw
-//! `sig`, reproducing today's flat `[column]` replace-or-remove map via the
-//! core's generic write.
+//! `preflight` runs [`SignatureProvider::on_before_apply`]; `verdicts`
+//! verifies every change with [`crate::crdt::apply::verify_all_signatures`],
+//! so the engine refuses or holds the groups that do not verify.
+//! `prepare_row` accepts every eligible column unconditionally — only
+//! groups whose every change verified reach it — and proposes
+//! [`SignatureWrite::Replace`] with the change's raw `sig`, reproducing the
+//! flat `[column]` replace-or-remove map via the core's generic write.
 //!
 //! Two inputs a peer can produce legitimately would otherwise abort every
 //! retry of the batch and wedge sync:
@@ -35,7 +33,7 @@ use crate::crdt::apply::preflight::verify_all_signatures;
 use crate::crdt::apply::report::ConstraintViolation;
 use crate::db::core::ValueConverter;
 use crate::error::Result;
-use crate::signature::{RemoteChanges, SignatureProvider};
+use crate::signature::{RemoteChanges, SignatureProvider, Verdict};
 
 /// Wraps a [`SignatureProvider`] to drive the engine exactly as
 /// `Database::apply_remote_changes` does today.
@@ -51,9 +49,11 @@ impl<'a> SignatureApplyPolicy<'a> {
 
 impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
     fn preflight(&mut self, changes: &RemoteChanges) -> Result<()> {
-        self.provider.on_before_apply(changes)?;
-        verify_all_signatures(changes, self.provider)?;
-        Ok(())
+        self.provider.on_before_apply(changes)
+    }
+
+    fn verdicts(&mut self, changes: &RemoteChanges) -> Result<Vec<Verdict>> {
+        Ok(verify_all_signatures(changes, self.provider))
     }
 
     fn prepare_row(&mut self, _tx: &Transaction<'_>, row: RowInput<'_>) -> Result<RowDecision> {

@@ -42,7 +42,11 @@
 //!    `haex_crdt_configs_no_sync` — or seed it on first open — using the
 //!    UUID the bootstrap hook returned.
 //! 5. Ensure CRDT triggers are at the requested `trigger_version`.
-//! 6. Stamp rows written before the HLC existed — by the bootstrap hook or
+//! 6. Once per store, on the first open with signed changes (0.7): sign
+//!    every value the store holds under its HLC, queue it for resend, and
+//!    sign the changes of every held group. Resumes per table if
+//!    interrupted; an error fails the open.
+//! 7. Stamp rows written before the HLC existed — by the bootstrap hook or
 //!    a data-seeding migration — with one fresh HLC and a full column-HLC
 //!    map, and mark their tables dirty, so they sync like any other row.
 //!    The delete-log entries of rows they deleted from a synced table are
@@ -54,6 +58,7 @@ mod held;
 mod install;
 mod read;
 pub mod schema;
+mod sign_upgrade;
 mod stamp;
 mod write;
 
@@ -77,6 +82,7 @@ use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::{
     scan_dirty_tables, scan_table_for_local_changes, ColumnChange, ScanFilters,
 };
+use crate::crdt::sign::commit::sign_pending;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::open_and_init_db;
 use crate::db::error::DatabaseError;
@@ -84,6 +90,7 @@ use crate::db::init::{
     ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
 };
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
+use crate::db::migrations::run_migrations_with;
 use crate::db::migrations::{run_migrations, MigrationReport};
 use crate::error::{Error, Result};
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -146,6 +153,7 @@ impl Database {
             config.key.as_str(),
             config.create_if_missing,
             hlc.clone(),
+            Arc::clone(&config.signature_provider),
             ctx.clone(),
         )?;
 
@@ -183,7 +191,10 @@ impl Database {
         }
         ensure_triggers_for_all_tables(&mut conn)?;
 
-        stamp::stamp_unstamped_rows(&mut conn, &hlc)?;
+        // Before the stamp pass: rows it stamps are writes of this open,
+        // which ship anyway and need no resend.
+        sign_upgrade::sign_existing_values(&mut conn, &hlc, config.signature_provider.as_ref())?;
+        stamp::stamp_unstamped_rows(&mut conn, &hlc, config.signature_provider.as_ref())?;
 
         // Migrations may have created what held changes wait for.
         let last_retry = {
@@ -253,13 +264,25 @@ impl Database {
     /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
-            let mut report = run_migrations(conn, self.inner.migration_source.as_ref())?;
+            // Rows a migration writes are signed before each migration
+            // commits (spec 003).
+            let mut report = {
+                let _signing = self.inner.context.defer_signing();
+                let provider = self.inner.signature_provider.as_ref();
+                run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
+                    sign_pending(tx, &self.inner.context, provider)
+                })?
+            };
             if report.crate_applied + report.consumer_applied > 0 {
                 refresh_triggers_for_all_tables(conn)?;
             } else {
                 ensure_triggers_for_all_tables(conn)?;
             }
-            stamp::stamp_unstamped_rows(conn, &self.inner.hlc)?;
+            stamp::stamp_unstamped_rows(
+                conn,
+                &self.inner.hlc,
+                self.inner.signature_provider.as_ref(),
+            )?;
             report.retry = self.retry_after_schema_change(conn);
             Ok(report)
         })

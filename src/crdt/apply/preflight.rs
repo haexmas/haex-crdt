@@ -13,13 +13,18 @@
 //!    further than [`MAX_REMOTE_HLC_DRIFT`] beyond local now.
 //! 3. **[`crate::crdt::apply::ApplyPolicy::preflight`]** — the policy's own
 //!    whole-batch check, with no transaction open yet.
-//!    [`crate::crdt::apply::SignatureApplyPolicy`] reproduces today's
-//!    `SignatureProvider`-based sequence exactly:
-//!    [`SignatureProvider::on_before_apply`] then [`verify_all_signatures`].
+//!    [`crate::crdt::apply::SignatureApplyPolicy`] runs
+//!    [`SignatureProvider::on_before_apply`] here.
+//!
+//! Signatures are not a whole-batch check: the engine then asks
+//! [`crate::crdt::apply::ApplyPolicy::verdicts`] for a [`Verdict`] per
+//! change, still before the transaction opens, and refuses or holds only
+//! the transaction groups whose changes do not verify (spec 003, FR-005 to
+//! FR-009).
 //!
 //! # What a consumer may rely on
 //!
-//! An `Err` from any of the four means **nothing was written** — not
+//! An `Err` from any of the three means **nothing was written** — not
 //! "written, then rolled back". No transaction exists yet at that point, so
 //! there is no partial state to reconcile, no rollback to depend on, and no
 //! window in which a crash could expose a half-applied batch. That is what
@@ -40,10 +45,9 @@
 //! trace-based side effect a real provider might emit would refer to a
 //! partly-applied state that never lands.
 //!
-//! Verifying up front also lets
-//! [`crate::error::Error::SignatureVerificationFailed`] name the offending
-//! change by index without the caller having to correlate against an
-//! interleaved apply log.
+//! Verifying up front also lets a refusal name the offending change by its
+//! batch index ([`crate::RefusalReason::Signature`]) without the caller
+//! having to correlate against an interleaved apply log.
 
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::preimage::{column_sig_preimage, legacy_column_sig_preimage};
@@ -52,7 +56,7 @@ use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::is_safe_identifier;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
-use crate::signature::{RemoteChanges, SignatureProvider};
+use crate::signature::{RemoteChanges, SignatureProvider, Verdict};
 use std::str::FromStr;
 use uhlc::Timestamp;
 
@@ -92,86 +96,96 @@ fn check_identifiers_and_drift(changes: &[ColumnChange]) -> Result<()> {
             }
             .into());
         }
-        // A complete HLC must pass uhlc's parser before it can reach the
-        // write loop. The numeric comparator intentionally has a forgiving
-        // fallback for malformed strings, but that fallback can rank a
-        // malformed full timestamp as newest while `advance_past_remote`
-        // rejects it after the transaction commits. Both parts must also be
-        // plain ASCII digits: uhlc's integer parsers accept a leading `+`,
-        // which the comparator reads as malformed (zero), so one string
-        // would mean two different instants.
-        if let Some((time, node)) = change.hlc_timestamp.split_once('/') {
-            let plain = |part: &str, digit: fn(&u8) -> bool| {
-                !part.is_empty() && part.bytes().all(|b| digit(&b))
-            };
-            let error = if !plain(time, u8::is_ascii_digit) || !plain(node, u8::is_ascii_hexdigit) {
-                Some("a part is not plain digits".to_string())
-            } else {
-                Timestamp::from_str(&change.hlc_timestamp)
-                    .err()
-                    .map(|error| format!("{error:?}"))
-            };
-            if let Some(error) = error {
+        check_hlc(&change.hlc_timestamp)?;
+        // The delivery stamp decides the origin a group is held and
+        // progressed under, so it must name one (spec 003, R6).
+        if let Some(delivered_at) = &change.delivered_at {
+            if !delivered_at.contains('/') {
                 return Err(Error::Hlc(format!(
-                    "Invalid remote HLC timestamp '{}': {error}",
-                    change.hlc_timestamp
+                    "Invalid delivery HLC '{delivered_at}': it names no origin"
                 )));
             }
-        }
-
-        // Clock-drift gate. Beyond the tolerance an HLC is not a reading of
-        // anybody's clock, so the batch's LWW ordering is meaningless and
-        // there is nothing in it worth salvaging — refuse the whole call
-        // rather than skip the change. Refusing from here, before the
-        // transaction is opened, is also what stops the post-commit
-        // `advance_past_remote` in the engine from being a drift risk:
-        // every HLC that reaches it has already cleared this gate against
-        // the same clock.
-        //
-        // Strings without the full `<time>/<node>` shape are deliberately not
-        // refused here. Drift is undefined for them; row selection treats
-        // them as ancient and skips them before the clock-folding path.
-        if let Some(drift) = remote_hlc_drift(&change.hlc_timestamp) {
-            if drift > MAX_REMOTE_HLC_DRIFT {
-                return Err(Error::RemoteHlcDriftTooLarge {
-                    hlc: change.hlc_timestamp.clone(),
-                    drift,
-                    limit: MAX_REMOTE_HLC_DRIFT,
-                });
-            }
+            check_hlc(delivered_at)?;
         }
     }
     Ok(())
 }
 
-/// Verify every `sig`-carrying change in `changes` against the provider,
-/// in list order. Returns the index of the first change whose sig fails
-/// (mapped into [`Error::SignatureVerificationFailed`]) or `Ok(())` if all
-/// signed changes verify.
-///
-/// Changes with `sig: None` are skipped — verify policy for absent
-/// signatures is entirely the provider's business. `NoopSignatureProvider`
-/// accepts absent sigs; a strict provider would raise on absence in
-/// [`SignatureProvider::on_before_apply`] before this pass runs.
-pub fn verify_all_signatures(
-    changes: &[ColumnChange],
-    provider: &dyn SignatureProvider,
-) -> Result<()> {
-    for (idx, change) in changes.iter().enumerate() {
-        let Some(sig) = &change.sig else {
-            continue;
+/// Refuses an HLC that is malformed or drifts too far from the local clock.
+fn check_hlc(hlc: &str) -> Result<()> {
+    // A complete HLC must pass uhlc's parser before it can reach the
+    // write loop. The numeric comparator intentionally has a forgiving
+    // fallback for malformed strings, but that fallback can rank a
+    // malformed full timestamp as newest while `advance_past_remote`
+    // rejects it after the transaction commits. Both parts must also be
+    // plain ASCII digits: uhlc's integer parsers accept a leading `+`,
+    // which the comparator reads as malformed (zero), so one string
+    // would mean two different instants.
+    if let Some((time, node)) = hlc.split_once('/') {
+        let plain = |part: &str, digit: fn(&u8) -> bool| {
+            !part.is_empty() && part.bytes().all(|b| digit(&b))
         };
-        let preimage = column_sig_preimage(change);
-        let verified = provider.verify_column(&preimage, sig).is_ok()
-            || legacy_column_sig_preimage(change)
-                .is_some_and(|legacy| provider.verify_column(&legacy, sig).is_ok());
-        if !verified {
-            return Err(Error::SignatureVerificationFailed {
-                first_failed_change: idx,
+        let error = if !plain(time, u8::is_ascii_digit) || !plain(node, u8::is_ascii_hexdigit) {
+            Some("a part is not plain digits".to_string())
+        } else {
+            Timestamp::from_str(hlc)
+                .err()
+                .map(|error| format!("{error:?}"))
+        };
+        if let Some(error) = error {
+            return Err(Error::Hlc(format!(
+                "Invalid remote HLC timestamp '{hlc}': {error}"
+            )));
+        }
+    }
+
+    // Clock-drift gate. Beyond the tolerance an HLC is not a reading of
+    // anybody's clock, so the batch's LWW ordering is meaningless and
+    // there is nothing in it worth salvaging — refuse the whole call
+    // rather than skip the change. Refusing from here, before the
+    // transaction is opened, is also what stops the post-commit
+    // `advance_past_remote` in the engine from being a drift risk:
+    // every HLC that reaches it has already cleared this gate against
+    // the same clock.
+    //
+    // Strings without the full `<time>/<node>` shape are deliberately not
+    // refused here. Drift is undefined for them; row selection treats
+    // them as ancient and skips them before the clock-folding path.
+    if let Some(drift) = remote_hlc_drift(hlc) {
+        if drift > MAX_REMOTE_HLC_DRIFT {
+            return Err(Error::RemoteHlcDriftTooLarge {
+                hlc: hlc.to_string(),
+                drift,
+                limit: MAX_REMOTE_HLC_DRIFT,
             });
         }
     }
     Ok(())
+}
+
+/// The [`Verdict`] for every change, in batch order: a change without a
+/// signature (or with a JSON `null`) is [`Verdict::Invalid`] without asking
+/// the provider; one with a signature is checked over its signed data, and
+/// over the one older format the crate still accepts before it counts as
+/// invalid.
+pub fn verify_all_signatures(
+    changes: &[ColumnChange],
+    provider: &dyn SignatureProvider,
+) -> Vec<Verdict> {
+    changes
+        .iter()
+        .map(|change| {
+            let Some(sig) = change.sig.as_ref().filter(|sig| !sig.is_null()) else {
+                return Verdict::Invalid;
+            };
+            match provider.verify_column(&column_sig_preimage(change), sig) {
+                Verdict::Invalid => legacy_column_sig_preimage(change)
+                    .map(|legacy| provider.verify_column(&legacy, sig))
+                    .unwrap_or(Verdict::Invalid),
+                verdict => verdict,
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]

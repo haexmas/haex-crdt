@@ -33,8 +33,10 @@ use sqlparser::ast::{
 };
 
 use crate::crdt::apply::toggle_triggers;
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::trigger::{drop_triggers_for_table, setup_triggers_for_table};
+use crate::crdt::columns::{
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME,
+};
+use crate::crdt::trigger::{drop_triggers_for_table, get_table_schema, setup_triggers_for_table};
 use crate::db::core::execute::is_crdt_meta_column;
 use crate::db::error::DatabaseError;
 use crate::db::init::CONFIG_KEY_TRIGGERS_ENABLED;
@@ -188,10 +190,21 @@ pub(crate) fn rollback(tx: &Transaction) {
 const NEW_COLUMN_BASELINE_HLC: &str = "0/01";
 
 /// Gives every existing row of `table` the baseline HLC for the columns an
-/// `ALTER TABLE ... ADD COLUMN` added. Without an entry the scanner falls back
-/// to the row HLC, which would stamp the default with a time newer than a
-/// peer's real edit of that column.
+/// `ALTER TABLE ... ADD COLUMN` added, and signs the default under it (in a
+/// transaction the crate opened, before it commits). Without an entry the
+/// scanner falls back to the row HLC, which would stamp the default with a
+/// time newer than a peer's real edit of that column.
 fn baseline_added_columns(tx: &Transaction, table: &str, added: &[String]) -> Result<()> {
+    let pks: Vec<String> = get_table_schema(tx, table)
+        .map_err(DatabaseError::from)?
+        .into_iter()
+        .filter(|c| c.is_pk)
+        .map(|c| c.name)
+        .collect();
+    let pk_args: String = pks
+        .iter()
+        .map(|pk| format!(", '{}', \"{pk}\"", pk.replace('\'', "''")))
+        .collect();
     for column in added {
         if column.ends_with(NO_SYNC_SUFFIX) {
             continue;
@@ -199,10 +212,12 @@ fn baseline_added_columns(tx: &Transaction, table: &str, added: &[String]) -> Re
         tx.execute(
             &format!(
                 "UPDATE \"{table}\" SET {COLUMN_HLCS_COLUMN} = \
-                 json_set({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"', ?2) \
+                 json_set({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"', ?2), \
+                 {COLUMN_SIGS_COLUMN} = json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), \
+                 json_object(?1, {SIGN_FUNCTION_NAME}(?3, ?1, ?2, \"{column}\"{pk_args}))) \
                  WHERE json_extract({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"') IS NULL"
             ),
-            [column.as_str(), NEW_COLUMN_BASELINE_HLC],
+            [column.as_str(), NEW_COLUMN_BASELINE_HLC, table],
         )
         .map_err(DatabaseError::from)?;
     }

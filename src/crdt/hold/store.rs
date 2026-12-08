@@ -271,6 +271,23 @@ pub(crate) fn put(
     Ok(id)
 }
 
+/// Replaces the stored changes of held group `id` with `changes`, which
+/// write the same rows (the signature upgrade re-signs them). Its reason,
+/// marks and age stay.
+pub(crate) fn rewrite_changes(conn: &Connection, id: i64, changes: &[ColumnChange]) -> Result<()> {
+    let encoded =
+        serde_json::to_vec(changes).map_err(|source| DatabaseError::SerializationError {
+            context: "held changes".to_string(),
+            source,
+        })?;
+    let bytes = i64::try_from(group_bytes(changes)).unwrap_or(i64::MAX);
+    conn.execute(
+        &format!("UPDATE {TABLE_HELD_GROUPS} SET changes = ?1, bytes = ?2 WHERE id = ?3"),
+        params![encoded, bytes, id],
+    )?;
+    Ok(())
+}
+
 /// Removes a held group and its rows.
 pub(crate) fn delete(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(

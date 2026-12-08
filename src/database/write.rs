@@ -11,6 +11,7 @@
 //! [`SqlGuard`] around each statement; see [`super::guard`] and, for schema
 //! changes, [`super::schema`]. The read path lives in [`super::read`].
 
+use crate::crdt::sign::commit::sign_pending;
 use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
 use sqlparser::ast::{Statement, TableFactor, TableObject};
@@ -295,6 +296,9 @@ impl Database {
         options: GuardedWriteOptions,
         f: impl FnOnce(&mut CrdtTransaction<'_>) -> Result<R>,
     ) -> Result<R> {
+        // The triggers record what they stamp; it is signed below, before
+        // COMMIT (spec 003).
+        let _signing = self.inner.context.defer_signing();
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(DatabaseError::from)?;
@@ -317,6 +321,11 @@ impl Database {
         if let Some(before) = &orphans_before {
             foreign_key_check(&crdt_tx.tx, before)?;
         }
+        sign_pending(
+            &crdt_tx.tx,
+            &self.inner.context,
+            self.inner.signature_provider.as_ref(),
+        )?;
         crdt_tx.tx.commit().map_err(DatabaseError::from)?;
         Ok(value)
     }

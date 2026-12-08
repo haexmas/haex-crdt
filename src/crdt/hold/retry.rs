@@ -20,7 +20,7 @@ pub(crate) fn retry_all(
     if !store::any(conn)? {
         return Ok(GroupOutcome::default());
     }
-    Ok(run_batch(conn, Vec::new(), hlc, policy, options, Retry::All)?.groups)
+    Ok(run_batch(conn, Vec::new(), &[], hlc, policy, options, Retry::All)?.groups)
 }
 
 /// The retry after a migration or a schema-mode write, with its error as

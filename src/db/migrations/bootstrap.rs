@@ -48,4 +48,6 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
         "0004_origin_progress",
         include_str!("sql/0004_origin_progress.sql"),
     ),
+    // Columns to send again under a new delivery HLC (spec 003).
+    ("0005_resend", include_str!("sql/0005_resend.sql")),
 ];

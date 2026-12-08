@@ -13,7 +13,7 @@ use crate::crdt::hlc_order;
 use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{Candidate, Held};
 use crate::crdt::hold::store::{self, NewHeld};
-use crate::crdt::hold::{GroupRef, Refused};
+use crate::crdt::hold::{GroupRef, RefusalReason, Refused};
 use crate::crdt::progress::{self, ProgressVector};
 use crate::error::Result;
 
@@ -86,12 +86,26 @@ pub(crate) fn settle(
             reason: reason.clone(),
         });
     }
+    for (candidate, change) in &budget.refused_signature {
+        // Held before, now invalid (a revoked signer): out of the store.
+        if let Some((id, _)) = &candidate.stored {
+            store::delete(conn, *id)?;
+        }
+        outcome.report.refused_signature += candidate.changes.len();
+        outcome.groups.refused.push(Refused {
+            origin: candidate.origin,
+            hlc: candidate.hlc.clone(),
+            scope: candidate.scope.clone(),
+            reason: RefusalReason::Signature { change: *change },
+        });
+    }
     for candidate in &budget.refused {
         outcome.report.refused += candidate.changes.len();
         outcome.groups.refused.push(Refused {
             origin: candidate.origin,
             hlc: candidate.hlc.clone(),
             scope: candidate.scope.clone(),
+            reason: RefusalReason::Limit,
         });
     }
     // Floors first: progress stops below a refused group (R5).
@@ -100,14 +114,24 @@ pub(crate) fn settle(
             progress::set_floor(conn, *origin, hlc)?;
         }
     }
-    progress::advance(conn, &batch_progress(written, held))
+    let signature_refused = budget.refused_signature.iter().map(|(c, _)| c);
+    progress::advance(conn, &batch_progress(written, held, signature_refused))
 }
 
-/// Per origin, the newest HLC of the batch's groups that were written or
-/// held. Retried groups were counted when they were first held.
-fn batch_progress(written: &[Candidate], held: &[Held]) -> ProgressVector {
+/// Per origin, the newest HLC of the batch's groups that were written,
+/// held, or refused for a signature (which no later pull can repair, so
+/// progress passes it). Retried groups were counted when they were first
+/// held.
+fn batch_progress<'a>(
+    written: &'a [Candidate],
+    held: &'a [Held],
+    signature_refused: impl Iterator<Item = &'a Candidate>,
+) -> ProgressVector {
     let mut vector = ProgressVector::new();
-    let groups = written.iter().chain(held.iter().map(|h| &h.candidate));
+    let groups = written
+        .iter()
+        .chain(held.iter().map(|h| &h.candidate))
+        .chain(signature_refused);
     for candidate in groups.filter(|c| c.in_batch && c.origin != Uuid::nil()) {
         let newer = vector
             .get(&candidate.origin)
