@@ -397,7 +397,11 @@ pub(crate) fn foreign_key_violations(
             foreign_key_columns.insert(cache_key.clone(), mapping);
         }
         let mapping = foreign_key_columns[&cache_key].clone();
-        *violations.entry((table, parent, mapping)).or_default() += count;
+        let violation_count = violations.entry((table, parent, mapping)).or_default();
+        // SQLite reports the same orphan once per matching foreign key. Two
+        // constraints with the same column mapping have the same orphan set,
+        // so count that set once even if a rebuild adds a duplicate constraint.
+        *violation_count = (*violation_count).max(count);
     }
     Ok(violations)
 }
