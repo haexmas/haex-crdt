@@ -17,9 +17,26 @@ pub struct ApplyReport {
 
 Breaking for code that builds `ApplyReport` with a struct literal and no
 `..Default::default()`; ships as `feat(apply)!:` in the next 0.x minor
-release. No function signature, trait or config field changes.
-`ApplyPolicy::on_constraint` keeps its signature; it is called for fewer
-`UNIQUE` refusals.
+release. `ApplyPolicy::on_constraint` keeps its signature; it is called
+for fewer `UNIQUE` refusals.
+
+After spec 003, one provided trait method:
+
+```rust
+pub trait ApplyPolicy {
+    // … existing methods unchanged …
+
+    /// The provider that signs the one write the core makes as this store
+    /// during the call: the clear of a `UNIQUE` collision. Default: `None`,
+    /// no clear; the collision goes to `on_constraint`.
+    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+        None
+    }
+}
+```
+
+`SignatureApplyPolicy` returns its provider. Not breaking: a custom policy
+keeps compiling and keeps its behaviour before this feature.
 
 ## Behaviour
 
@@ -33,8 +50,9 @@ migration):
    index (see [data-model.md](../data-model.md)). If its own row holds the
    newer claim and the index has a nullable column, the write is made with
    those columns `NULL` and the rest of the group lands. The cleared cells
-   are stamped with a fresh local HLC, their signatures are removed (they
-   ship unsigned until spec 003), and their table is marked dirty.
+   are stamped with an HLC of this store just after the newest claim,
+   signed with the policy's `local_signer`, and their table is marked
+   dirty. A policy without a local signer gets no clear: step 3.
 3. Otherwise the refusal reaches `on_constraint` with
    `ConstraintKind::Unique` as before; `SignatureApplyPolicy` holds the
    group.
@@ -45,6 +63,6 @@ migration):
 
 - After an apply with `unique_cleared > 0` the store has local changes; a
   consumer that pushes only after local writes should push after applies
-  too (it already must for resurrection restamps).
+  too (it already must for the resends of spec 003).
 - A consumer that wants to keep both values renames on its own before
   syncing; the crate never invents a value.

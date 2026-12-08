@@ -94,6 +94,25 @@ sets (default, `raw-connection`); a phase ends with the whole suite green.
 
 ---
 
+## Phase 6: Signed clear after spec 003
+
+**Purpose**: spec 003 landed on `main` first (#88). It removed
+`restamp_row`, signs every local write before `COMMIT` and makes every peer
+refuse an unsigned change, so the unsigned clear of T001 to T018 would never
+converge. Rebase onto it and sign the clear (FR-003 as revised, research
+R5).
+
+- [X] T019 Rebase `004-unique-lww` onto `origin/main`, dropping the sync-model test commit #86 merged; resolve `src/crdt/apply/report.rs` (keep `refused_signature` and `unique_cleared`) and `tests/proptest-regressions/main.txt` (keep both seeds).
+- [X] T020 [P] Add `HlcService::timestamp_after_and_persist(tx, remote)` in `src/crdt/hlc.rs`: the stamp just after `remote` unless the store persisted a newer one, as the helper spec 003 removed.
+- [X] T021 [P] Add `ApplyPolicy::local_signer(&self) -> Option<&dyn SignatureProvider>` with default `None` in `src/crdt/apply/policy.rs`, documented with the trust contract; `SignatureApplyPolicy` returns its provider in `src/crdt/apply/signature_policy.rs`.
+- [X] T022 [P] Add `src/crdt/apply/tests/unique_signer.rs`: the clear is stamped by this store just after the newer claim and its signature verifies; a policy without a local signer holds the collision and clears nothing. Both seen failing without T023.
+- [X] T023 In `src/crdt/apply/unique.rs`, replace `restamp_row` in `stamp_cleared`/`clear_and_stamp` with the stamp of T020, the HLC map and row HLC update, the dirty mark and `sign_stored_columns` over the cleared columns with the canonical row key; in `resolve_unique` in `src/crdt/apply/phase.rs`, return the refusal unchanged when the policy has no local signer (depends on T020, T021).
+- [X] T024 Teach the sync model that a store's clears are writes it made: `Replica::clears` in `tests/sync_model/replica.rs`, recorded after every apply and retry in `tests/sync_model/world.rs`; the "signed and written" property otherwise flags the clear as invented.
+- [X] T025 Docs: FR-003 and the assumption in `spec.md`, plan, research R5, data-model, contracts, `README.md` (UNIQUE paragraph, 0.7 upgrade note, signature trust contract).
+- [ ] T026 Run the quickstart checks of T018 again, with `test-support` as CI does, and the sync model at `PROPTEST_CASES=1000` (SC-001).
+
+---
+
 ## Dependencies & execution order
 
 - T001 first: nothing else builds without it.

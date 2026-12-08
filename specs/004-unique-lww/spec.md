@@ -171,10 +171,12 @@ whose reason names the `UNIQUE` constraint.
   as received, and stamp the cleared columns as its own local write, newer
   than both claims.
 - **FR-003**: The clear MUST be offered by the next scan like any local
-  write and mark its table dirty. Its cells are stamped the way the crate
-  stamps a column it keeps against a delete: their old signatures are
-  removed and they ship unsigned today; once spec 003 lands they are signed
-  at write time like every local write.
+  write and mark its table dirty. Its cells MUST be stamped with an HLC of
+  this store just after the newest claim, and signed at write time by this
+  store's signature provider like every local write (spec 003), so every
+  peer verifies them. A store whose apply policy offers no signer for its
+  own writes MUST NOT write a clear; the collision goes to the policy as in
+  FR-004.
 - **FR-004**: If the incoming claim is the newer one, the store MUST NOT
   write a clear; the group MUST be handed to the apply policy as in spec
   002.
@@ -222,6 +224,8 @@ whose reason names the `UNIQUE` constraint.
   write cannot collide, SQLite refuses it), so a collision only arises
   between stores.
 - Spec 003 (signed changes) changes how a local write is signed, not when a
-  clear is written; the clear follows whatever signs a local write.
+  clear is written; the clear follows whatever signs a local write. Since
+  spec 003 a peer refuses an unsigned change, so an unsigned clear would
+  never converge: the clear is signed or not written.
 - Primary keys are not covered: two stores inserting the same primary key
   write the same row, which per-cell LWW already merges.

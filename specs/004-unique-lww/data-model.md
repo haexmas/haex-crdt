@@ -38,8 +38,8 @@ than nothing: the incoming claim is held, not cleared (research R3).
 |---|---|
 | columns | the union of the nullable columns of every index resolved for the row |
 | newest seen | the newest claim HLC on either side of every resolved collision |
-| stamp | one fresh HLC from `restamp_timestamp_and_persist(newest seen)`, written into `haex_column_hlcs_no_sync` for each cleared column and as the row HLC if newer |
-| signature | removed for each cleared column; the clear ships unsigned until spec 003 |
+| stamp | one HLC of this store from `timestamp_after_and_persist(newest seen)`, written into `haex_column_hlcs_no_sync` for each cleared column and as the row HLC if newer |
+| signature | each cleared column signed by `ApplyPolicy::local_signer` over its `NULL` and its stamp; no signer, no clear |
 | effect | the table is marked dirty; the next scan ships the cleared columns as local changes |
 
 ## State transitions of a refused write
