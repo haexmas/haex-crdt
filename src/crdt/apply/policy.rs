@@ -155,6 +155,18 @@ pub trait ApplyPolicy {
     /// violation reaches the hook at once. The hook runs once per row and
     /// attempt.
     ///
+    /// A UNIQUE violation that still fails is first resolved by LWW where
+    /// the core can: if another local row holds the value with a newer
+    /// claim (the newest HLC among the index's columns) and the index has a
+    /// nullable column, the row is written with those columns `NULL` and
+    /// the clear is stamped as a local write and signed with
+    /// [`Self::local_signer`], counted in
+    /// [`ApplyReport::unique_cleared`](super::ApplyReport::unique_cleared);
+    /// the hook is not called. It is called for the rest: the incoming
+    /// claim is the newer one (the value may be about to be released), the
+    /// holder carries no HLC, the index is partial, an expression index or
+    /// has only `NOT NULL` columns, or the policy has no local signer.
+    ///
     /// [`ConstraintDecision::Hold`] keeps every transaction group with a
     /// change in the row for a later retry: the engine rolls back what the
     /// batch wrote so far and runs it again without those groups. Every
