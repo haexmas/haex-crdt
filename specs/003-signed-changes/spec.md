@@ -353,7 +353,10 @@ a test build can.
   stamp, or one equal to its HLC; delivery and progress behave for it as in
   0.6.
 - **FR-021**: A replay of the same delete MUST NOT schedule a resend of a
-  column that was already resent.
+  column that was already resent. A newer delete the row is kept against
+  MUST schedule it again, also when an earlier resend of it is still
+  queued: the deleting store may have received that one before it deleted
+  the row.
 - **FR-022**: The restamp of #82 and #85 MUST be removed.
 
 **Provider**

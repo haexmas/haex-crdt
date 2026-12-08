@@ -19,7 +19,7 @@ use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{compare_hlc_strings, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, HlcService};
 use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
@@ -233,16 +233,24 @@ pub fn propagate_deleted_rows_to_target_tables(
             report.skipped_delete_target_newer += 1;
             let resend_columns = columns_to_resend(&columns, &shipped, &delete_hlc);
             if !resend_columns.is_empty() {
-                // One delivery HLC for every row this apply keeps.
-                let delivered_at = match &delivery {
-                    Some(hlc) => hlc,
-                    None => delivery.insert(
+                // One delivery HLC for the rows this apply keeps, newer than
+                // each delete they were kept against, so a replay of that
+                // delete finds its entries newer (see `queue_after_delete`).
+                let stale = delivery
+                    .as_deref()
+                    .is_none_or(|hlc| !hlc_is_newer(hlc, &delete_hlc));
+                if stale {
+                    hlc_service
+                        .advance_past_remote(&delete_hlc)
+                        .map_err(DatabaseError::from)?;
+                    delivery = Some(
                         hlc_service
                             .new_timestamp_and_persist(tx)
                             .map_err(DatabaseError::from)?
                             .to_string(),
-                    ),
-                };
+                    );
+                }
+                let delivered_at = delivery.as_deref().unwrap_or_default();
                 for column in resend_columns {
                     resend::queue_kept_against(
                         tx,
