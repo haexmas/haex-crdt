@@ -29,7 +29,6 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
-use super::policy::ApplyPolicy;
 use super::report::{ApplyOutcome, ApplyReport, SkipReason};
 use super::resurrect::{
     columns_to_restamp, newest_shipped_hlc, restamp_row, shipped_columns, shipped_hlcs, RestampSpec,
@@ -141,7 +140,6 @@ pub fn insert_suppressed_by_deletes(
 pub fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
-    policy: &mut dyn ApplyPolicy,
     delete_log_ids: &HashSet<String>,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
@@ -233,11 +231,9 @@ pub fn propagate_deleted_rows_to_target_tables(
                 let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
                 restamp_row(
                     tx,
-                    policy,
                     hlc_service,
                     RestampSpec {
                         table_name: &target_table,
-                        row_pks_json: &row_pks_json,
                         columns: &restamp_columns,
                         where_clause: &where_clause,
                         pk_params: &param_refs,

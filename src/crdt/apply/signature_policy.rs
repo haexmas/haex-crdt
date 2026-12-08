@@ -27,12 +27,11 @@
 
 use rusqlite::Transaction;
 
-use crate::crdt::apply::policy::{ApplyPolicy, RestampColumn};
+use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{
     ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
 };
 use crate::crdt::apply::preflight::verify_all_signatures;
-use crate::crdt::apply::preimage::column_sig_preimage_from_parts;
 use crate::crdt::apply::report::ConstraintViolation;
 use crate::db::core::ValueConverter;
 use crate::error::Result;
@@ -81,25 +80,5 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         _error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
         Ok(ConstraintDecision::Hold)
-    }
-
-    fn restamp_signature(
-        &mut self,
-        _tx: &Transaction<'_>,
-        column: RestampColumn<'_>,
-    ) -> Result<Option<serde_json::Value>> {
-        let Some(existing_signature) = column.existing_signature else {
-            return Ok(None);
-        };
-        let preimage = column_sig_preimage_from_parts(
-            column.table_name,
-            column.row_pks,
-            column.column_name,
-            column.hlc_timestamp,
-            column.value,
-        );
-        self.provider
-            .resign_column(&preimage, existing_signature)
-            .map(Some)
     }
 }
