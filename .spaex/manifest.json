@@ -8,6 +8,7 @@
         "com.github.haexmas.atoms.general-coding",
         "com.github.haexmas.atoms.git-workflow",
         "com.github.haexmas.atoms.graphify-first-authoring",
+        "com.github.haexmas.atoms.haex-crdt",
         "com.github.haexmas.atoms.harness-governance",
         "com.github.haexmas.atoms.nix-devshell-base",
         "com.github.haexmas.atoms.nix-rust",
@@ -17,7 +18,7 @@
         "com.github.haexmas.atoms.spaex-constitution",
         "com.github.haexmas.atoms.speckit"
       ],
-      "revision": "8a575d77aaaed9e2cdd09fa13d950a3f20e5c345",
+      "revision": "895137d9a733e19ef4249a09389188b61111756f",
       "source": "https://github.com/haexmas/atoms"
     }
   ],
