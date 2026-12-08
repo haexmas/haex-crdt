@@ -12,6 +12,7 @@ mod blob;
 mod constraint_retry;
 mod corrupt_meta;
 mod delete;
+mod delivery_clock;
 mod drift;
 mod lww;
 mod no_wedge;

@@ -32,8 +32,10 @@ pub(crate) fn queue(
     queue_kept_against(conn, table, row_key, column, delivered_at, None)
 }
 
-/// Queues a resend caused by keeping a row against a delete. A later delete
-/// must move the entry to a delivery the deleting store has not passed.
+/// Queues a resend caused by keeping a row against a delete. The last delete
+/// HLC is recorded so a replay does not queue it again, while a later delete
+/// moves it to a new delivery stamp. That stamp is newer than the delete, so
+/// the deleting store can receive the row again.
 pub(crate) fn queue_kept_against(
     conn: &Connection,
     table: &str,

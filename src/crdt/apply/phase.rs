@@ -31,6 +31,7 @@ use crate::crdt::apply::row::StagedColumn;
 use crate::crdt::apply::write::{
     classify_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
 };
+use crate::crdt::hold::classify::Candidate;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::ColumnInfo;
 use crate::error::{Error, Result};
@@ -227,6 +228,30 @@ fn written_columns<'a>(staged: &'a [StagedColumn<'a>]) -> Vec<WrittenColumn<'a>>
             value: &s.value,
         })
         .collect()
+}
+
+/// Folds the delivery stamp of every resend in `ready` the store took in,
+/// written or lost to LWW, into `max_accepted_hlc`. A delete this store
+/// makes later must order after every resend it has seen, or the store that
+/// kept the row reads the delete as older than its queued resend and does
+/// not ship the row again (FR-021). A refused change moves the clock no
+/// more than it does for its own HLC.
+pub(super) fn fold_resend_deliveries(
+    ready: &[Candidate],
+    outcome: &ApplyOutcome,
+    max_accepted_hlc: &mut Option<String>,
+) {
+    let refused = outcome.refused_indices();
+    for (index, change) in ready.iter().flat_map(Candidate::indexed) {
+        let Some(delivered_at) = &change.delivered_at else {
+            continue;
+        };
+        // Preflight has parsed every delivery stamp; a held group retried
+        // here was preflighted when it arrived.
+        if !refused.contains(&index) && Timestamp::from_str(delivered_at).is_ok() {
+            fold_max_accepted_hlc(max_accepted_hlc, delivered_at);
+        }
+    }
 }
 
 fn fold_max_accepted_hlc(max_accepted_hlc: &mut Option<String>, hlc: &str) {
