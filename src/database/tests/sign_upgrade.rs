@@ -234,6 +234,24 @@ fn a_new_store_queues_nothing() {
     assert!(queued(&raw(&fx)).is_empty());
 }
 
+#[test]
+fn a_new_store_resends_nothing_its_migrations_seeded() {
+    let seed = (
+        "0002_seed",
+        "INSERT INTO items (id, title) VALUES ('s', 'seed');",
+    );
+    let fx = Fixture::with_source(source(&[ITEMS, seed]));
+
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    let changes = all_changes(&db);
+    assert!(!changes.is_empty(), "the seed ships as a write");
+    assert!(changes.iter().all(|c| c.delivered_at.is_none()));
+    assert!(changes.iter().all(verifies));
+    drop(db);
+    assert!(queued(&raw(&fx)).is_empty());
+}
+
 /// SC-004 at scale: 10,000 rows of 10 columns, signed and queued once.
 #[test]
 #[ignore = "SC-004 at 100,000 values; run in release"]
