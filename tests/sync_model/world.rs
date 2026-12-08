@@ -23,6 +23,8 @@ pub struct World {
     log: Vec<(usize, ColumnChange)>,
     push_cursor: Vec<Option<String>>,
     pull_cursor: Vec<usize>,
+    /// The HLC of every value a local write made, recorded after each write.
+    pub written: HashSet<String>,
 }
 
 impl World {
@@ -32,12 +34,21 @@ impl World {
             log: Vec::new(),
             push_cursor: vec![None; replicas],
             pull_cursor: vec![0; replicas],
+            written: HashSet::new(),
         }
     }
 
     pub fn run(&mut self, step: &Step) {
         match step {
-            Step::Write { replica, ops } => self.replicas[*replica].write(ops),
+            Step::Write { replica, ops } => {
+                self.replicas[*replica].write(ops);
+                let own = self.replicas[*replica].changes(None, true);
+                self.written.extend(
+                    own.into_iter()
+                        .filter(|c| c.delivered_at.is_none())
+                        .map(|c| c.hlc_timestamp),
+                );
+            }
             Step::Push { replica } => self.push(*replica),
             Step::Pull {
                 replica,

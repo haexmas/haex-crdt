@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 
 use haex_crdt::crdt::columns::DELETED_ROWS_TABLE;
 use haex_crdt::{
-    compare_hlc_strings, ColumnChange, Database, DatabaseConfig, HeldReason, MigrationName,
-    MigrationSource, ScanFilters, SqlCipherKey, StaticDeviceId, TestSigner,
-    DEFAULT_TRIGGER_VERSION,
+    column_sig_preimage, compare_hlc_strings, ColumnChange, Database, DatabaseConfig, HeldReason,
+    MigrationName, MigrationSource, ScanFilters, SignatureProvider, SqlCipherKey, StaticDeviceId,
+    TestSigner, Verdict, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -229,6 +229,11 @@ fn run(seed: u64) -> BTreeSet<&'static str> {
     build_history(&mut rng, &b, &source_b);
 
     let mut delivery = groups(&b);
+    let written: BTreeSet<String> = delivery
+        .iter()
+        .flatten()
+        .map(|c| c.hlc_timestamp.clone())
+        .collect();
     for i in (1..delivery.len()).rev() {
         delivery.swap(i, rng.below(i + 1));
     }
@@ -265,6 +270,18 @@ fn run(seed: u64) -> BTreeSet<&'static str> {
         "SELECT id, label FROM tags ORDER BY id",
     ] {
         assert_eq!(rows(&a, sql), rows(&b, sql), "{sql}");
+    }
+    // SC-003, SC-006: every value on A verifies, under an HLC B's writes made.
+    let signer = TestSigner::new("vault");
+    for change in groups(&a).into_iter().flatten() {
+        let preimage = column_sig_preimage(&change);
+        let sig = change.sig.as_ref().expect("a shipped change is signed");
+        assert_eq!(signer.verify_column(&preimage, sig), Verdict::Valid);
+        assert!(
+            written.contains(&change.hlc_timestamp),
+            "{} carries an HLC no write made",
+            change.column_name
+        );
     }
     reasons
 }

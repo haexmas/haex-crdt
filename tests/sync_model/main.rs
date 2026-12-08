@@ -1,11 +1,14 @@
 //! Model-based sync tests: random local writes, restarts and sync steps
 //! between two or three replicas, over a relay and peer to peer.
 //!
-//! Two properties are checked for every generated scenario:
+//! Three properties are checked for every generated scenario:
 //!
 //! - **Convergence.** Once every replica has received everything, all
 //!   replicas hold the same rows, however the writes overlapped and in
 //!   whatever order and page size the batches arrived.
+//! - **Signed and written.** Every value every replica offers verifies,
+//!   and carries an HLC one of the scenario's writes made: nothing is
+//!   stamped or signed anew on the way.
 //! - **Sequential equivalence.** When every replica catches up before it
 //!   writes, so no two writes are concurrent, the replicas end with exactly
 //!   the rows a plain SQLite store holds after running the same writes in
@@ -59,8 +62,24 @@ fn check_nothing_held(world: &World) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Every value on every replica verifies and carries an HLC a write made
+/// (spec 003, SC-003, SC-006).
+fn check_signed_and_written(world: &World) -> Result<(), TestCaseError> {
+    for (index, replica) in world.replicas.iter().enumerate() {
+        let bad = replica.unsigned_or_invented(&world.written);
+        prop_assert!(
+            bad.is_empty(),
+            "replica {} offers changes that do not verify or no write made: {:?}",
+            index,
+            bad
+        );
+    }
+    Ok(())
+}
+
 fn check_converged(world: &World) -> Result<(), TestCaseError> {
     check_nothing_held(world)?;
+    check_signed_and_written(world)?;
     let first = world.replicas[0].state();
     for (index, replica) in world.replicas.iter().enumerate().skip(1) {
         prop_assert_eq!(
@@ -109,6 +128,7 @@ fn sequential_run(scenario: &Scenario, relay: bool) -> Result<(), TestCaseError>
     }
     settle(&mut world, relay);
     check_nothing_held(&world)?;
+    check_signed_and_written(&world)?;
     let expected = reference.state();
     for (index, replica) in world.replicas.iter().enumerate() {
         prop_assert_eq!(

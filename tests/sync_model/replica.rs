@@ -2,14 +2,15 @@
 //! place on a restart, with the operations a sync transport needs.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
-    ColumnChange, Database, DatabaseConfig, MigrationName, ScanFilters, SkipReason, SqlCipherKey,
-    StaticDeviceId, StaticMigrationSource, TestSigner, DEFAULT_TRIGGER_VERSION,
+    column_sig_preimage, ColumnChange, Database, DatabaseConfig, MigrationName, ScanFilters,
+    SignatureProvider, SkipReason, SqlCipherKey, StaticDeviceId, StaticMigrationSource, TestSigner,
+    Verdict, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -128,6 +129,22 @@ impl Replica {
             .map(|skipped| batch[skipped.input_index].clone())
             .collect();
         self.held.replace(held);
+    }
+
+    /// Every change this replica offers whose signature does not verify for
+    /// the vault, or whose HLC is not in `written`: neither may exist
+    /// (spec 003, SC-003, SC-006).
+    pub fn unsigned_or_invented(&self, written: &HashSet<String>) -> Vec<ColumnChange> {
+        let signer = TestSigner::new("vault");
+        self.changes(None, false)
+            .into_iter()
+            .filter(|change| {
+                let verifies = change.sig.as_ref().is_some_and(|sig| {
+                    signer.verify_column(&column_sig_preimage(change), sig) == Verdict::Valid
+                });
+                !verifies || !written.contains(&change.hlc_timestamp)
+            })
+            .collect()
     }
 
     /// True while a change waits for the rest of its row.
