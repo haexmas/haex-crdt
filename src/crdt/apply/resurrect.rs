@@ -13,10 +13,11 @@
 //! no peer offers them again, since a scan with a cursor or an origin filter
 //! passes over them. It would hold the row with those columns empty, or
 //! refuse it for a NOT NULL column. The peer that keeps the row therefore
-//! stamps every known shipped column anew ([`restamp_row`]), so those values
-//! ship as writes of this store, newer than the delete. Columns absent from a
-//! non-empty HLC map stay absent, and a replay of the same delete leaves the
-//! row alone.
+//! stamps every known shipped column that is not already newer than the
+//! delete ([`restamp_row`]), so older values ship as writes of this store.
+//! Newer columns keep their original HLC, allowing later source writes to
+//! win. Columns absent from a non-empty HLC map stay absent, and a replay of
+//! the same delete leaves the row alone.
 
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;

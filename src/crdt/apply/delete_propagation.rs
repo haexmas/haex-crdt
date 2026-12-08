@@ -21,7 +21,7 @@ use serde_json::Value as JsonValue;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
-use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::core::ValueConverter;
@@ -232,7 +232,10 @@ pub fn propagate_deleted_rows_to_target_tables(
                 let restamp_columns: Vec<String> = columns
                     .iter()
                     .zip(&shipped)
-                    .filter_map(|(column, hlc)| hlc.map(|_| (*column).to_string()))
+                    .filter_map(|(column, hlc)| {
+                        hlc.filter(|hlc| !hlc_is_newer(hlc, &delete_hlc))
+                            .map(|_| (*column).to_string())
+                    })
                     .collect();
                 let has_sigs_column = schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN);
                 restamp_row(
