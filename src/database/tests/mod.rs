@@ -1,6 +1,7 @@
 //! `Database` test suite. Split into submodules to stay under the crate's
 //! 500-LoC per-file budget:
 //!
+//! - [`open_errors`] — open failures: wrong key, missing file, missing directory
 //! - [`open`] — open lifecycle, reopen, concurrent-open (lock), non-UTF-8,
 //!   migration idempotence
 //! - [`install_crdt`] — `install_crdt` semantics: empty, backfill, sig
@@ -45,6 +46,7 @@ mod migration_triggers;
 mod no_sync_edit;
 mod nocase_edit;
 mod open;
+mod open_errors;
 mod pk_update;
 mod reinsert;
 mod stamp;
