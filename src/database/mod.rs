@@ -281,6 +281,8 @@ impl Database {
                 run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
                     let current_schema = schema::synced_table_columns(tx)?;
                     let previous = previous_schema.borrow().clone();
+                    let renamed =
+                        sign_upgrade::resign_renamed_tables(tx, &self.inner.hlc, provider)?;
                     for (table, columns) in &current_schema {
                         match previous.get(table) {
                             Some(old_columns) => {
@@ -293,7 +295,9 @@ impl Database {
                                     schema::baseline_added_columns(tx, table, &added)?;
                                 }
                             }
-                            None => {
+                            // A new table, perhaps filled with rows and
+                            // signatures copied from another one.
+                            None if !renamed.contains(table) => {
                                 sign_upgrade::resign_table_identity(
                                     tx,
                                     table,
@@ -301,6 +305,7 @@ impl Database {
                                     provider,
                                 )?;
                             }
+                            None => {}
                         }
                     }
                     self.inner.context.remove_pending_for_missing_tables(tx)?;

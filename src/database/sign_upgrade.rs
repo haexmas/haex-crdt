@@ -170,42 +170,53 @@ fn sign_table(
 
 /// Signs and queues every shipped column of `table` after a rename: a
 /// signature covers the table's name, so the ones made under the old name
-/// no longer verify. Triggers the rename carried along are replaced by
-/// triggers for the new name first, so later writes sign under it too.
+/// no longer verify.
 pub(crate) fn resign_table_identity(
     tx: &Transaction<'_>,
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
-    if drop_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
-        setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
-    }
     sign_table(tx, table, hlc, provider)
 }
 
-/// [`resign_table_identity`] for every synced table that carries triggers
-/// made for another table: a migration renamed it. The triggers stay in
-/// place until its values are signed, so an open that fails before signs
-/// them on the next open. Returns the number of values signed.
+/// The synced tables a rename left with CRDT triggers made for another
+/// table, given triggers of their own and [`resign_table_identity`]. Every
+/// such trigger is dropped before any table gets its own: setting up a
+/// table's triggers replaces those of its name wherever they are, which,
+/// after two tables swapped names, are the mark of the other one.
+pub(crate) fn resign_renamed_tables(
+    tx: &Transaction<'_>,
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+) -> Result<Vec<String>> {
+    let mut renamed = Vec::new();
+    for table in discover_crdt_tables(tx)? {
+        if drop_misplaced_triggers(tx, &table).map_err(DatabaseError::from)? {
+            renamed.push(table);
+        }
+    }
+    for table in &renamed {
+        setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
+        resign_table_identity(tx, table, hlc, provider)?;
+    }
+    Ok(renamed)
+}
+
+/// [`resign_renamed_tables`] on open, in a transaction of its own. The
+/// carried triggers stay until the values are signed, so an open that
+/// fails before leaves the work to the next. Returns the number of tables.
 pub(super) fn sign_renamed_tables(
     conn: &mut Connection,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
-    let mut signed = 0;
-    for table in discover_crdt_tables(conn)? {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(DatabaseError::from)?;
-        if !drop_misplaced_triggers(&tx, &table).map_err(DatabaseError::from)? {
-            continue;
-        }
-        setup_triggers_for_table(&tx, &table, true).map_err(DatabaseError::from)?;
-        signed += sign_table(&tx, &table, hlc, provider)?;
-        tx.commit().map_err(DatabaseError::from)?;
-    }
-    Ok(signed)
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(DatabaseError::from)?;
+    let renamed = resign_renamed_tables(&tx, hlc, provider)?;
+    tx.commit().map_err(DatabaseError::from)?;
+    Ok(renamed.len())
 }
 
 /// Every row of `table` with the columns a scan ships, by the scanner's

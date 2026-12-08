@@ -198,3 +198,56 @@ fn a_table_apply_migrations_renamed_takes_writes_under_its_new_name() {
     write(&db, "UPDATE things SET title = 'new' WHERE id = 'a'");
     assert_all_verify(&db, "things");
 }
+
+#[test]
+fn two_tables_that_swap_names_are_both_signed_again() {
+    const NOTES: (&str, &str) = (
+        "0002_notes",
+        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    const SWAP: (&str, &str) = (
+        "0003_swap",
+        "ALTER TABLE items RENAME TO spare;\n--> statement-breakpoint\n\
+         ALTER TABLE notes RENAME TO items;\n--> statement-breakpoint\n\
+         ALTER TABLE spare RENAME TO notes;",
+    );
+    let mut fx = store_with_one_item(&[NOTES]);
+    {
+        let db = Database::open(fx.config.clone()).unwrap();
+        write(
+            &db,
+            "INSERT INTO notes (id, title, body) VALUES ('n', 't', 'b')",
+        );
+    }
+    fx.config.migration_source = source(&[ITEMS, NOTES, SWAP]);
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    for table in ["items", "notes"] {
+        assert_eq!(shipped(&db, table).len(), 4, "{table}");
+        assert_all_verify(&db, table);
+    }
+}
+
+#[test]
+fn apply_migrations_signs_a_table_renamed_to_a_name_that_was_in_use() {
+    const ARCHIVE: (&str, &str) = (
+        "0002_archive",
+        "CREATE TABLE archive (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    let growing = GrowingSource::with(&[ITEMS, ARCHIVE]);
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(
+        &db,
+        "INSERT INTO items (id, title, body) VALUES ('a', 't', 'b')",
+    );
+
+    growing.add(
+        "0003_replace",
+        "DROP TABLE archive;\n--> statement-breakpoint\nALTER TABLE items RENAME TO archive;",
+    );
+    db.apply_migrations().unwrap();
+
+    assert_eq!(shipped(&db, "archive").len(), 4);
+    assert_all_verify(&db, "archive");
+}
