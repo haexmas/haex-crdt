@@ -12,6 +12,8 @@
 
 use crate::crdt::hlc::{HlcError, HlcService};
 use crate::crdt::sign::pending::{PendingRow, SigningState};
+use crate::db::error::DatabaseError;
+use rusqlite::Connection;
 use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -179,6 +181,32 @@ impl ConnectionContext {
             Ok(mut state) => state.take(),
             Err(poisoned) => poisoned.into_inner().take(),
         }
+    }
+
+    pub(crate) fn rename_pending_table(&self, old: &str, new: &str) {
+        match self.signing.lock() {
+            Ok(mut state) => state.rename_table(old, new),
+            Err(poisoned) => poisoned.into_inner().rename_table(old, new),
+        }
+    }
+
+    pub(crate) fn remove_pending_for_missing_tables(
+        &self,
+        conn: &Connection,
+    ) -> Result<(), DatabaseError> {
+        let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
+        let tables: BTreeSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(|table| table.to_ascii_lowercase())
+            .collect();
+        let mut state = match self.signing.lock() {
+            Ok(state) => state,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.retain_tables(|table| tables.contains(&table.to_ascii_lowercase()));
+        Ok(())
     }
 
     /// Whether a stamped column is still unsigned. Called from the

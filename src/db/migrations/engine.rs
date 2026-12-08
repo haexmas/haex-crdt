@@ -81,7 +81,7 @@ pub fn run_migrations(
 /// What runs inside each migration's transaction just before it commits:
 /// [`crate::Database::apply_migrations`] signs the columns the migration
 /// stamped.
-pub(crate) type BeforeCommit<'a> = dyn Fn(&Connection) -> Result<()> + 'a;
+pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>) -> Result<()> + 'a;
 
 /// [`run_migrations`] with `before_commit` run before every migration
 /// commits.

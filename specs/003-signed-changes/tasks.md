@@ -138,7 +138,7 @@ builds on. No change in behaviour yet.
     - `HeldReason::UnknownSigner` and
       `HeldReason::AwaitingNewerWrite { table }`, with storage forms
       `unknown_signer` and `awaiting_newer_write`;
-    - `pub enum RefusalReason { Limit, Signature { change: usize } }`;
+    - `pub enum RefusalReason { Limit, Signature { change: Option<usize> } }`;
     - `Refused.reason`, where the existing refusals set `Limit`;
   - `ApplyReport.refused_signature` in `src/crdt/apply/report.rs`.
 
@@ -339,7 +339,8 @@ Implementation notes:
   the batch's verdicts, retried held groups from a fresh `policy.verdicts`.
 - Signature refusals live in `Budget.refused_signature`, apart from the
   `Limit` refusals, so they set no floor and do not refuse later groups of
-  their origin; `batch_progress` passes them.
+  their origin. A batch with a signature refusal does not advance that
+  delivery origin.
 - `Error::SignatureVerificationFailed` is removed (for T050).
 - The apply tests' `change()` helper signs with `TestSigner::new("local")`;
   `resign()` signs an edited change again.

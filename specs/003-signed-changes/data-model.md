@@ -84,7 +84,7 @@ change; decides delivery and progress only (R6).
 
 ## Outcome
 
-- `Refused.reason: RefusalReason` = `Limit` | `Signature { change }`.
+- `Refused.reason: RefusalReason` = `Limit` | `Signature { change: Option<usize> }`.
 - `ApplyReport.refused_signature: usize`, the changes of groups refused for
   their signature.
 - `Verdict` = `Valid` | `UnknownSigner` | `Invalid`.
@@ -92,7 +92,7 @@ change; decides delivery and progress only (R6).
 ## State transitions of a remote group
 
 ```text
-received ──verdicts──┬─ any Invalid ─────────────► refused (Signature), progress passes
+received ──verdicts──┬─ any Invalid ─────────────► refused (Signature), origin progress unchanged
                      ├─ any UnknownSigner ───────► held (unknown_signer) ──retry──┐
                      └─ all Valid ──► 0.6 classification (applied / held / refused Limit)
                                          ◄────────────────────────────────────────┘

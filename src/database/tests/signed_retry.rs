@@ -102,7 +102,7 @@ fn a_revoked_signer_is_refused_in_a_new_batch() {
 
     assert_eq!(
         outcome.groups.refused[0].reason,
-        RefusalReason::Signature { change: 0 }
+        RefusalReason::Signature { change: Some(0) }
     );
     assert!(db.held_groups().unwrap().is_empty());
     assert_eq!(rows(&db), 0);

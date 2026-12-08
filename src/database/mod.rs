@@ -70,6 +70,7 @@ pub use held::RetryResult;
 pub use read::ReadOnlyConnection;
 pub use write::{serialized_parameter_bytes, CrdtTransaction};
 
+use std::cell::RefCell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
@@ -269,8 +270,36 @@ impl Database {
             let mut report = {
                 let _signing = self.inner.context.defer_signing();
                 let provider = self.inner.signature_provider.as_ref();
+                let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
                 run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
-                    sign_pending(tx, &self.inner.context, provider)
+                    let current_schema = schema::synced_table_columns(tx)?;
+                    let previous = previous_schema.borrow().clone();
+                    for (table, columns) in &current_schema {
+                        match previous.get(table) {
+                            Some(old_columns) => {
+                                let added: Vec<String> = columns
+                                    .iter()
+                                    .filter(|column| !old_columns.contains(column))
+                                    .cloned()
+                                    .collect();
+                                if !added.is_empty() {
+                                    schema::baseline_added_columns(tx, table, &added)?;
+                                }
+                            }
+                            None => {
+                                sign_upgrade::resign_table_identity(
+                                    tx,
+                                    table,
+                                    &self.inner.hlc,
+                                    provider,
+                                )?;
+                            }
+                        }
+                    }
+                    self.inner.context.remove_pending_for_missing_tables(tx)?;
+                    sign_pending(tx, &self.inner.context, provider).map(|_| {
+                        *previous_schema.borrow_mut() = current_schema;
+                    })
                 })?
             };
             if report.crate_applied + report.consumer_applied > 0 {

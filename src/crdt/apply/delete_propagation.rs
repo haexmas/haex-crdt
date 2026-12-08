@@ -244,7 +244,14 @@ pub fn propagate_deleted_rows_to_target_tables(
                     ),
                 };
                 for column in resend_columns {
-                    resend::queue(tx, &target_table, &row_key, column, delivered_at)?;
+                    resend::queue_kept_against(
+                        tx,
+                        &target_table,
+                        &row_key,
+                        column,
+                        delivered_at,
+                        Some(&delete_hlc),
+                    )?;
                 }
             }
             continue;

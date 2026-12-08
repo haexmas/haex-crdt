@@ -23,7 +23,7 @@ pub(crate) struct Budget {
     pub refused: Vec<Candidate>,
     /// Groups refused for a change without a valid signature, each with the
     /// index of its first such change. They set no floor (spec 003, R7).
-    pub refused_signature: Vec<(Candidate, usize)>,
+    pub refused_signature: Vec<(Candidate, Option<usize>)>,
 }
 
 impl Budget {
@@ -89,7 +89,7 @@ impl Budget {
     /// Refuses `candidate` for its change `change`, which has no valid
     /// signature. Progress passes it: nothing will make it valid, so asking
     /// for it again would stall the origin for good.
-    pub fn refuse_signature(&mut self, candidate: Candidate, change: usize) {
+    pub fn refuse_signature(&mut self, candidate: Candidate, change: Option<usize>) {
         self.refused_signature.push((candidate, change));
     }
 

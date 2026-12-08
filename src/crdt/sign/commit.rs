@@ -110,8 +110,8 @@ fn read_row(
         table,
         row_key,
         pk,
-        hlc,
         columns,
+        ..
     } = pending;
     let (where_clause, pk_params) = match pk {
         Some(pk) => {
@@ -125,9 +125,7 @@ fn read_row(
         None => row_key_filter(&table, &row_key)?,
     };
     let mut selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-    if hlc.is_none() {
-        selected.push(quote(COLUMN_HLCS_COLUMN));
-    }
+    selected.push(quote(COLUMN_HLCS_COLUMN));
     let select = format!(
         "SELECT {} FROM {} WHERE {where_clause}",
         selected.join(", "),
@@ -140,27 +138,22 @@ fn read_row(
     let Some(row) = found.next().map_err(DatabaseError::from)? else {
         return Ok(None);
     };
-    let hlcs: Map<String, JsonValue> = match hlc {
-        Some(_) => Map::new(),
-        None => {
-            let raw: Option<String> = row.get(columns.len()).map_err(DatabaseError::from)?;
-            match raw {
-                Some(raw) => serde_json::from_str(&raw).map_err(|source| {
-                    DatabaseError::SerializationError {
-                        context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table}'"),
-                        source,
-                    }
-                })?,
-                None => Map::new(),
-            }
+    let raw: Option<String> = row.get(columns.len()).map_err(DatabaseError::from)?;
+    let hlcs: Map<String, JsonValue> = match raw {
+        Some(raw) => {
+            serde_json::from_str(&raw).map_err(|source| DatabaseError::SerializationError {
+                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table}'"),
+                source,
+            })?
         }
+        None => Map::new(),
     };
     for (i, column) in columns.iter().enumerate() {
         let value = convert_value_ref_to_json(row.get_ref(i).map_err(DatabaseError::from)?)?;
-        let stamped = match &hlc {
-            Some(hlc) => Some(hlc.as_str()),
-            None => hlcs.get(column).and_then(JsonValue::as_str),
-        };
+        // A statement can fail after its trigger recorded a pending HLC.
+        // SQLite rolls the row back but not this in-memory record, so always
+        // sign against the HLC that actually persisted with the row.
+        let stamped = hlcs.get(column).and_then(JsonValue::as_str);
         let Some(stamped) = stamped else {
             return Err(DatabaseError::ValidationError {
                 reason: format!("column '{table}'.'{column}' was stamped without an HLC"),

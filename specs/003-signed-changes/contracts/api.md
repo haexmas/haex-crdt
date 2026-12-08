@@ -93,9 +93,10 @@ pub enum RefusalReason {
     /// The group's hold scope is full (0.6). Progress stays below it.
     Limit,
     /// A change of the group has no valid signature: a security event.
-    /// `change` is the index of the first invalid change in the batch.
-    /// Progress passes the group.
-    Signature { change: usize },
+    /// `change` is the first invalid batch index, or `None` for a stored
+    /// group retried without a batch copy. Rejected delivery metadata does
+    /// not advance its origin's progress.
+    Signature { change: Option<usize> },
 }
 
 pub struct Refused {

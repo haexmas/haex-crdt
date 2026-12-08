@@ -40,8 +40,8 @@ fn a_policy_without_verdicts_refuses_every_group() {
     assert_eq!(
         reasons,
         vec![
-            RefusalReason::Signature { change: 0 },
-            RefusalReason::Signature { change: 1 }
+            RefusalReason::Signature { change: Some(0) },
+            RefusalReason::Signature { change: Some(1) }
         ]
     );
     let rows: i64 = conn

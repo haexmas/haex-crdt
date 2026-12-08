@@ -26,11 +26,12 @@
 //! stamped anew and concurrent changes from other devices keep winning or
 //! losing exactly as before.
 
-use rusqlite::{OptionalExtension, Transaction};
+use rusqlite::{Connection, OptionalExtension, Transaction};
 use sqlparser::ast::{
     AlterTableOperation, Expr, Ident, ObjectName, RenameTableNameKind, SelectItem, SetExpr,
     Statement, TableFactor, TableObject,
 };
+use std::collections::BTreeMap;
 
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{
@@ -45,6 +46,21 @@ use crate::table_names::TABLE_CRDT_CONFIGS;
 
 const SAVEPOINT: &str = "haex_crdt_schema_change";
 const NO_SYNC_SUFFIX: &str = "_no_sync";
+
+/// Shipped columns of every table that currently carries CRDT metadata.
+pub(crate) fn synced_table_columns(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut tables = BTreeMap::new();
+    for table in crate::db::init::discover_crdt_tables(conn)? {
+        let columns = get_table_schema(conn, &table)
+            .map_err(DatabaseError::from)?
+            .into_iter()
+            .filter(|column| !is_crdt_meta_column(&column.name))
+            .map(|column| column.name)
+            .collect();
+        tables.insert(table, columns);
+    }
+    Ok(tables)
+}
 
 /// A statement that changes the schema of a synced table.
 #[derive(Debug)]
@@ -187,14 +203,18 @@ pub(crate) fn rollback(tx: &Transaction) {
 /// older than any real write, so a value another device wrote to the column
 /// wins over the default every existing row received, while the default
 /// still ships and fills the column on a device that never wrote it.
-const NEW_COLUMN_BASELINE_HLC: &str = "0/01";
+const NEW_COLUMN_BASELINE_HLC: &str = "0/1";
 
 /// Gives every existing row of `table` the baseline HLC for the columns an
 /// `ALTER TABLE ... ADD COLUMN` added, and signs the default under it (in a
 /// transaction the crate opened, before it commits). Without an entry the
 /// scanner falls back to the row HLC, which would stamp the default with a
 /// time newer than a peer's real edit of that column.
-fn baseline_added_columns(tx: &Transaction, table: &str, added: &[String]) -> Result<()> {
+pub(crate) fn baseline_added_columns(
+    tx: &Transaction,
+    table: &str,
+    added: &[String],
+) -> Result<()> {
     let pks: Vec<String> = get_table_schema(tx, table)
         .map_err(DatabaseError::from)?
         .into_iter()

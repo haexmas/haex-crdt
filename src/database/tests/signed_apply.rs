@@ -86,8 +86,8 @@ fn only_the_groups_that_do_not_verify_are_refused_or_held() {
     assert_eq!(
         refused,
         vec![
-            (hlc[2].clone(), RefusalReason::Signature { change: 2 }),
-            (hlc[3].clone(), RefusalReason::Signature { change: 3 }),
+            (hlc[2].clone(), RefusalReason::Signature { change: Some(2) }),
+            (hlc[3].clone(), RefusalReason::Signature { change: Some(3) }),
         ]
     );
     assert_eq!(outcome.report.refused_signature, 2);
@@ -97,7 +97,7 @@ fn only_the_groups_that_do_not_verify_are_refused_or_held() {
     assert_eq!(held.len(), 1);
     assert_eq!(held[0].hlc, hlc[1]);
     assert_eq!(held[0].reason, HeldReason::UnknownSigner);
-    // US2-6: progress passes the refused groups; nothing asks for them again.
-    assert_eq!(db.progress().unwrap()[&origin], hlc[3]);
-    assert_eq!(db.begin_pull().unwrap()[&origin], hlc[3]);
+    // US2-6: refused signatures cannot authenticate a delivery frontier.
+    assert!(!db.progress().unwrap().contains_key(&origin));
+    assert!(!db.begin_pull().unwrap().contains_key(&origin));
 }

@@ -149,7 +149,7 @@ fn an_invalid_signature_refuses_only_its_group() {
     assert_eq!(outcome.groups.refused[0].hlc, HLC2);
     assert_eq!(
         outcome.groups.refused[0].reason,
-        RefusalReason::Signature { change: 1 }
+        RefusalReason::Signature { change: Some(1) }
     );
     let ids: Vec<String> = conn
         .prepare("SELECT id FROM items")
@@ -180,7 +180,7 @@ fn a_change_without_a_signature_refuses_its_group() {
     assert_eq!(outcome.report.applied, 0);
     assert_eq!(
         outcome.groups.refused[0].reason,
-        RefusalReason::Signature { change: 0 }
+        RefusalReason::Signature { change: Some(0) }
     );
 }
 

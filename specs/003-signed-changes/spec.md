@@ -133,9 +133,10 @@ after the provider learns the signer and the store retries.
 5. **Given** that held group, **When** the provider learns the signer and
    the store retries its held groups, **Then** the group applies.
 6. **Given** a group refused for its signature, **When** the call
-   commits, **Then** the origin's progress passes it, so the same invalid
-   group is not fetched again on every pull; an honest copy can still
-   arrive as a resend.
+   commits, **Then** progress for that delivery origin does not advance from
+   the batch, because the rejected signature cannot authenticate its
+   delivery frontier; a retry may refuse the group again until an honest
+   copy arrives as a resend.
 
 ---
 
@@ -305,12 +306,10 @@ a test build can.
   change, MUST be held with that reason and retried by the store's existing
   retries; the consumer MUST be able to trigger a retry when its provider
   learns new signers.
-- **FR-010**: A group refused for its signature MUST NOT hold its origin's
-  progress back: it is invalid on every delivery, so a floor below it would
-  make every pull fetch it again forever. Its honest copy arrives by resend
-  (FR-015, FR-018) under a new delivery stamp. Groups refused for a full
-  hold scope keep the floor of 0.6. (Corrected during planning, research
-  R7.)
+- **FR-010**: A batch containing a group refused for its signature MUST NOT
+  advance progress for that delivery origin. `delivered_at` is not signed,
+  so a rejected group cannot authenticate the frontier. Groups refused for
+  a full hold scope keep the floor of 0.6.
 - **FR-011**: The checks MUST run before the apply transaction opens, as
   today, so a refusal writes nothing.
 
