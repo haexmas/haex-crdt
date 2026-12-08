@@ -402,9 +402,7 @@ pub fn paginate_changes<T: Paginable>(changes: Vec<T>, page_budget: usize) -> (V
     let mut has_more = false;
 
     for (idx, (_hlc, group)) in ordered.into_iter().enumerate() {
-        let group_size = serde_json::to_vec(&group)
-            .map(|v| v.len())
-            .unwrap_or(usize::MAX);
+        let group_size = group_bytes(&group);
         let fits = running.saturating_add(group_size) <= page_budget;
         if fits || idx == 0 {
             running = running.saturating_add(group_size);
@@ -416,6 +414,14 @@ pub fn paginate_changes<T: Paginable>(changes: Vec<T>, page_budget: usize) -> (V
     }
 
     (page, has_more)
+}
+
+/// The serialized size of one transaction group, the measure pages and hold
+/// limits use. A group that fails to serialize counts as `usize::MAX`.
+pub(crate) fn group_bytes<T: Serialize>(group: &[T]) -> usize {
+    serde_json::to_vec(group)
+        .map(|v| v.len())
+        .unwrap_or(usize::MAX)
 }
 
 // -----------------------------------------------------------------------
