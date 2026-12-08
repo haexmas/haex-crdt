@@ -148,27 +148,27 @@ fn read_row(
         }
         None => Map::new(),
     };
-    for (i, column) in columns.iter().enumerate() {
-        let value = convert_value_ref_to_json(row.get_ref(i).map_err(DatabaseError::from)?)?;
+    let mut signed = Vec::with_capacity(columns.len());
+    for (i, column) in columns.into_iter().enumerate() {
         // A statement can fail after its trigger recorded a pending HLC.
         // SQLite rolls the row back but not this in-memory record, so always
-        // sign against the HLC that actually persisted with the row.
-        let stamped = hlcs.get(column).and_then(JsonValue::as_str);
-        let Some(stamped) = stamped else {
-            return Err(DatabaseError::ValidationError {
-                reason: format!("column '{table}'.'{column}' was stamped without an HLC"),
-            }
-            .into());
+        // sign against the HLC that actually persisted with the row. A column
+        // with none was stamped only by such a statement: the scan does not
+        // ship it, and nothing is left to sign.
+        let Some(stamped) = hlcs.get(&column).and_then(JsonValue::as_str) else {
+            continue;
         };
+        let value = convert_value_ref_to_json(row.get_ref(i).map_err(DatabaseError::from)?)?;
         preimages.push(column_sig_preimage_from_parts(
-            &table, &row_key, column, stamped, &value,
+            &table, &row_key, &column, stamped, &value,
         ));
+        signed.push(column);
     }
     Ok(Some(RowToSign {
         table,
         where_clause,
         pk_params,
-        columns,
+        columns: signed,
     }))
 }
 

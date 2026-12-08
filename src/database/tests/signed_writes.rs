@@ -223,3 +223,45 @@ fn an_autocommit_statement_on_the_raw_connection_is_signed() {
     let changes = assert_all_signed(&db);
     assert!(changes.iter().any(|c| c.value == "raw"));
 }
+
+#[test]
+fn a_statement_that_fails_after_stamping_a_new_column_leaves_the_write_committable() {
+    const CHECKED: (&str, &str) = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT, \
+         body TEXT CHECK (length(body) <= 3));",
+    );
+    let fx = Fixture::with_source(source(&[CHECKED]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    // A row that arrived with its title only: no HLC for `body` yet.
+    let hlc = crate::crdt::hlc::HlcService::new_with_uuid(uuid::Uuid::new_v4())
+        .new_timestamp()
+        .unwrap()
+        .to_string();
+    let title = super::signed(ColumnChange {
+        table_name: "items".into(),
+        row_pks: r#"{"id":"a"}"#.into(),
+        column_name: "title".into(),
+        hlc_timestamp: hlc,
+        value: serde_json::json!("t"),
+        device_id: String::new(),
+        sig: None,
+        delivered_at: None,
+    });
+    db.apply_remote_changes(vec![title]).unwrap();
+    write(&db, "INSERT INTO items (id, title) VALUES ('b', 't')");
+
+    // The trigger stamps `a`'s body, then `b` fails its check and SQLite
+    // takes the statement back; the caller goes on and commits.
+    db.write(|tx| {
+        let failed = tx.execute(
+            "UPDATE items SET body = CASE id WHEN 'a' THEN 'ok' ELSE 'too long' END",
+            params![],
+        );
+        assert!(failed.is_err());
+        tx.execute("UPDATE items SET title = 'u' WHERE id = 'b'", params![])
+    })
+    .unwrap();
+
+    assert_all_signed(&db);
+}
