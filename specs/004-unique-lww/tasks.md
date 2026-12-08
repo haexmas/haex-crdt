@@ -109,7 +109,7 @@ R5).
 - [X] T023 In `src/crdt/apply/unique.rs`, replace `restamp_row` in `stamp_cleared`/`clear_and_stamp` with the stamp of T020, the HLC map and row HLC update, the dirty mark and `sign_stored_columns` over the cleared columns with the canonical row key; in `resolve_unique` in `src/crdt/apply/phase.rs`, return the refusal unchanged when the policy has no local signer (depends on T020, T021).
 - [X] T024 Teach the sync model that a store's clears are writes it made: `Replica::clears` in `tests/sync_model/replica.rs`, recorded after every apply and retry in `tests/sync_model/world.rs`; the "signed and written" property otherwise flags the clear as invented.
 - [X] T025 Docs: FR-003 and the assumption in `spec.md`, plan, research R5, data-model, contracts, `README.md` (UNIQUE paragraph, 0.7 upgrade note, signature trust contract).
-- [ ] T026 Run the quickstart checks of T018 again, with `test-support` as CI does, and the sync model at `PROPTEST_CASES=1000` (SC-001).
+- [X] T026 Run the quickstart checks of T018 again, with `test-support` as CI does, and the sync model at `PROPTEST_CASES=1000` (SC-001). The first deep run found claims held for a `UNIQUE` value the same batch frees by a delete, a spec 002 ordering fixed on `main` first (#92); its seed is kept in `tests/proptest-regressions/main.txt`.
 
 ---
 
