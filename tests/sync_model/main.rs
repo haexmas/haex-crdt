@@ -14,14 +14,17 @@
 //!   the rows a plain SQLite store holds after running the same writes in
 //!   the same order.
 //!
-//! Like a consumer must, each replica holds the received changes a
-//! constraint refused and offers them again with its next batch.
+//! The stores hold back what cannot apply yet (a row whose NOT NULL cells
+//! arrive in different batches, a UNIQUE value still taken) and retry it by
+//! themselves; once everything is delivered, nothing may still be held.
 //!
 //! A failing case is shrunk to a minimal scenario and printed. `PROPTEST_CASES`
 //! raises the number of scenarios per property (default 32) for a deeper run.
 
+mod ops;
 mod replica;
 mod scenario;
+mod schema;
 mod world;
 
 use proptest::prelude::*;
@@ -49,15 +52,12 @@ fn settle(world: &mut World, relay: bool) {
     }
 }
 
-/// Once everything is delivered, no replica may still wait for the rest of
-/// a row: every change a constraint refused found its row complete.
+/// Once everything is delivered, no store may still hold a group back:
+/// every row found its missing cells, every constraint cleared.
 fn check_nothing_held(world: &World) -> Result<(), TestCaseError> {
     for (index, replica) in world.replicas.iter().enumerate() {
-        prop_assert!(
-            !replica.holds_changes(),
-            "replica {} still holds changes no batch completed",
-            index
-        );
+        let held = replica.held();
+        prop_assert!(held.is_empty(), "replica {} still holds {:#?}", index, held);
     }
     Ok(())
 }

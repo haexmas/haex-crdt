@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use haex_crdt::{compare_hlc_strings, paginate_changes, ColumnChange};
 
 use crate::replica::Replica;
-use crate::scenario::{State, Step};
+use crate::scenario::Step;
+use crate::schema::State;
 
 /// Rounds a settle may take before the sync counts as never going quiet.
 const MAX_SETTLE_ROUNDS: usize = 6;
@@ -105,6 +106,9 @@ impl World {
     /// upload (a row kept against a delete is queued for resend); a sync that never
     /// goes quiet fails.
     pub fn settle_relay(&mut self) {
+        for replica in &self.replicas {
+            replica.retry_held();
+        }
         for _ in 0..MAX_SETTLE_ROUNDS {
             let before = self.log.len();
             for replica in 0..self.replicas.len() {
@@ -129,6 +133,9 @@ impl World {
     /// Delivers everything to everyone peer to peer, in all-pairs rounds
     /// until a round changes no replica's rows or offered changes.
     pub fn settle_peers(&mut self) {
+        for replica in &self.replicas {
+            replica.retry_held();
+        }
         let mut last = self.snapshot();
         for _ in 0..MAX_SETTLE_ROUNDS {
             for from in 0..self.replicas.len() {
