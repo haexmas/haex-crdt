@@ -34,12 +34,12 @@ sets. A phase ends with its tests and the whole suite green.
 
 ## Phase 1: Setup
 
-- [ ] T001 Bring the branch up to date with `main` including #85 (`eb2ee7e`).
+- [X] T001 Bring the branch up to date with `main` including #85 (`eb2ee7e`).
   - The operator chooses rebase or merge; an earlier rebase was blocked
     pending permission.
   - Check: `src/crdt/apply/resurrect.rs` holds `columns_to_restamp`, and
     `src/signature.rs` has no `resign_column`.
-- [ ] T002 Measure the baseline for SC-005 before any code change.
+- [X] T002 Measure the baseline for SC-005 before any code change.
   - Add `tests/sign_cost.rs`: an `#[ignore]` test, `raw-connection`, with a
     `[[test]]` entry in `Cargo.toml`.
   - It opens a store with one synced table of 10 TEXT columns, writes
