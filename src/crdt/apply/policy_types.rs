@@ -107,6 +107,9 @@ pub enum ConstraintDecision {
     /// Drop the row (recorded as [`super::SkipReason::Constraint`]) and
     /// continue with the rest of the batch.
     SkipRow,
+    /// Hold every transaction group with a change in this row, retry them
+    /// later and apply the rest of the batch without them (spec 002).
+    Hold,
     /// Abort the whole batch, surfacing the original SQL error.
     Abort,
 }

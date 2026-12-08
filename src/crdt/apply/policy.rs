@@ -140,7 +140,13 @@ pub trait ApplyPolicy {
     /// batch releases the value, so the core retries that write at the end
     /// of its phase and calls this hook only if it still fails. Other rows'
     /// `after_row` may therefore run before it. A NOT NULL or CHECK
-    /// violation reaches the hook at once. The hook runs once per row.
+    /// violation reaches the hook at once. The hook runs once per row and
+    /// attempt.
+    ///
+    /// [`ConstraintDecision::Hold`] keeps every transaction group with a
+    /// change in the row for a later retry: the engine rolls back what the
+    /// batch wrote so far and runs it again without those groups. Every
+    /// hook may therefore run more than once for the same row in one call.
     ///
     /// Default: [`ConstraintDecision::Abort`].
     fn on_constraint(

@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+use crate::crdt::hold::{HoldLimits, HoldPolicy};
 use crate::device_id::DatabaseBootstrap;
 use crate::migration::MigrationSource;
 use crate::signature::SignatureProvider;
@@ -113,6 +114,14 @@ pub struct DatabaseConfig {
     /// Defaults to [`MAX_VALUE_BYTES`]; SQLite caps it at its compile-time
     /// maximum.
     pub max_value_bytes: usize,
+    /// How much the store may hold of remote changes that cannot apply yet;
+    /// a group beyond it is refused and sent again later. Defaults to
+    /// [`HoldLimits::default`], 256 MiB per scope and for unscoped groups.
+    pub hold_limits: HoldLimits,
+    /// The consumer's scopes and reasons of its own to hold a remote group.
+    /// Asked on every apply, retry and the automatic retry after a
+    /// migration. Defaults to [`crate::NoHoldPolicy`].
+    pub hold_policy: Arc<dyn HoldPolicy>,
 }
 
 /// Options controlling [`super::Database::install_crdt`]. Defaults to a fresh

@@ -13,22 +13,17 @@
 //! core's generic write.
 //!
 //! Two inputs a peer can produce legitimately would otherwise abort every
-//! retry of the batch and wedge sync, so the row or column is skipped and
-//! recorded in [`crate::crdt::apply::ApplyOutcome::skipped`] instead:
+//! retry of the batch and wedge sync:
 //!
 //! - a value that does not decode (a malformed `{"$blob_hex":…}` tag) skips
 //!   that column ([`crate::crdt::apply::SkipReason::Policy`]);
-//! - a row whose INSERT or UPDATE violates a constraint skips that row
-//!   ([`crate::crdt::apply::SkipReason::Constraint`]). A NOT NULL INSERT
-//!   failure happens when a row arrives without all its NOT NULL columns:
-//!   their last writes came from different transactions and the batches
-//!   split them (as [`crate::paginate_changes`] does by transaction), or a
-//!   peer edited a row this device deleted and ships only the changed
-//!   columns until the rest follows. A UNIQUE UPDATE failure happens when
-//!   two devices claim the same value concurrently. The core already retries a UNIQUE
-//!   conflict that a later row of the same batch resolves. A skipped change
-//!   leaves no trace in local state, so a consumer that keeps it can apply
-//!   it again once the conflicting row has changed.
+//! - a row whose INSERT or UPDATE violates a constraint is held
+//!   ([`super::ConstraintDecision::Hold`]): every transaction group with a
+//!   change in that row is kept and retried, so nothing is lost. A NOT NULL
+//!   INSERT can fail when a row's columns arrive in separate groups; a
+//!   UNIQUE update can fail while another row's competing change has not
+//!   arrived yet. The core retries a UNIQUE conflict that a later row in
+//!   the same batch resolves.
 
 use rusqlite::Transaction;
 
@@ -85,7 +80,7 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         _violation: ConstraintViolation,
         _error: &rusqlite::Error,
     ) -> Result<ConstraintDecision> {
-        Ok(ConstraintDecision::SkipRow)
+        Ok(ConstraintDecision::Hold)
     }
 
     fn restamp_signature(
