@@ -378,6 +378,13 @@ pub fn hlc_min<'a>(iter: impl Iterator<Item = &'a str>) -> Option<&'a str> {
     iter.min_by(|a, b| compare_hlc_strings(a, b))
 }
 
+/// The HLC right before `hlc` of the same node, its time lowered by one at
+/// any width: a pull that starts from it brings `hlc` again. `None` when
+/// nothing of that node lies before it (time zero) or `hlc` is malformed.
+pub fn hlc_just_below(hlc: &str) -> Option<String> {
+    crate::crdt::hlc_order::just_below(hlc)
+}
+
 /// The device that wrote `hlc`: its node id read back as the UUID uhlc was
 /// built from. uhlc serialises the 16-byte id **little-endian** and strips
 /// leading zeros, so the node part is 1 to 32 hex digits and the least
