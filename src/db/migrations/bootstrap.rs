@@ -50,4 +50,8 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     // Columns to send again under a new delivery HLC (spec 003).
     ("0005_resend", include_str!("sql/0005_resend.sql")),
+    (
+        "0006_resend_kept_against",
+        include_str!("sql/0006_resend_kept_against.sql"),
+    ),
 ];

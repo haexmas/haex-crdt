@@ -50,7 +50,7 @@ fn ten_invalid_groups_among_a_thousand_refuse_only_themselves() {
         .groups
         .refused
         .iter()
-        .map(|r| match r.reason {
+        .filter_map(|r| match r.reason {
             crate::RefusalReason::Signature { change } => change,
             other => panic!("unexpected {other:?}"),
         })

@@ -13,7 +13,7 @@ mod store;
 
 #[cfg(test)]
 pub(crate) use store::Entry;
-pub(crate) use store::{due, prune, queue, remove_row};
+pub(crate) use store::{due, prune, queue, queue_kept_against, remove_row};
 
 #[cfg(test)]
 mod tests;

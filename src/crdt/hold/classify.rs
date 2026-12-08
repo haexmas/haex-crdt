@@ -224,13 +224,15 @@ pub(crate) fn classify(
             .iter()
             .position(|v| *v == Verdict::Invalid)
         {
-            let change = candidate.indices[position];
+            let change = candidate.in_batch.then(|| candidate.indices[position]);
             budget.refuse_signature(candidate, change);
             continue;
         }
         if candidate.verdicts.contains(&Verdict::UnknownSigner) {
             let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
-            let received = candidate.in_batch;
+            let received = candidate.in_batch
+                && (candidate.stored.is_none()
+                    || !candidate.verdicts.contains(&Verdict::UnknownSigner));
             budget.hold(
                 conn,
                 Held {

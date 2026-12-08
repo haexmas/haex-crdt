@@ -43,6 +43,8 @@ use crate::error::Result;
 /// with [`DatabaseError::TransactionAborted`].
 pub struct CrdtTransaction<'a> {
     tx: Transaction<'a>,
+    signing: &'a crate::db::connection_context::ConnectionContext,
+    signature_provider: &'a dyn crate::signature::SignatureProvider,
     hlc: &'a HlcService,
     written_bytes: usize,
     max_bytes: usize,
@@ -172,12 +174,34 @@ impl CrdtTransaction<'_> {
             }
         };
         let Some(change) = &prepared.schema else {
+            if result.is_ok() {
+                self.signing.remove_pending_for_missing_tables(&self.tx)?;
+            }
             return result;
         };
-        let result = result.and_then(|value| schema::complete(&self.tx, change).map(|_| value));
+        let result = result.and_then(|value| {
+            schema::complete(&self.tx, change)?;
+            if let SchemaChange::Altered {
+                table,
+                renamed_to: Some(new_table),
+                ..
+            } = change
+            {
+                self.signing.rename_pending_table(table, new_table);
+                super::sign_upgrade::resign_table_identity(
+                    &self.tx,
+                    new_table,
+                    self.hlc,
+                    self.signature_provider,
+                )?;
+            }
+            Ok(value)
+        });
         if result.is_err() {
             schema::rollback(&self.tx);
             self.note_rollback();
+        } else {
+            self.signing.remove_pending_for_missing_tables(&self.tx)?;
         }
         result
     }
@@ -309,6 +333,8 @@ impl Database {
         };
         let mut crdt_tx = CrdtTransaction {
             tx,
+            signing: &self.inner.context,
+            signature_provider: self.inner.signature_provider.as_ref(),
             hlc: &self.inner.hlc,
             written_bytes: 0,
             max_bytes: self.inner.max_transaction_bytes,

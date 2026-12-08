@@ -1,6 +1,6 @@
 //! Records what one call did with its groups: stores what it holds, removes
 //! what it released or discarded, reports what it refused, sets the floors
-//! of refused origins and advances progress (spec 002).
+//! of refused origins and advances authenticated batch progress (spec 002).
 
 use std::cmp::Ordering;
 use std::collections::HashSet;
@@ -66,18 +66,20 @@ pub(crate) fn settle(
     } in held
     {
         let changes = &candidate.changes;
-        store::put(
-            conn,
-            &NewHeld {
-                origin: candidate.origin,
-                hlc: &candidate.hlc,
-                scope: candidate.scope.as_deref(),
-                reason,
-                changes,
-            },
-            *refetch,
-            *received,
-        )?;
+        if *received || candidate.stored.is_none() {
+            store::put(
+                conn,
+                &NewHeld {
+                    origin: candidate.origin,
+                    hlc: &candidate.hlc,
+                    scope: candidate.scope.as_deref(),
+                    reason,
+                    changes,
+                },
+                *refetch,
+                *received,
+            )?;
+        }
         outcome.report.held += changes.len();
         outcome.groups.held.push(GroupRef {
             origin: candidate.origin,
@@ -88,8 +90,10 @@ pub(crate) fn settle(
     }
     for (candidate, change) in &budget.refused_signature {
         // Held before, now invalid (a revoked signer): out of the store.
-        if let Some((id, _)) = &candidate.stored {
-            store::delete(conn, *id)?;
+        if !candidate.in_batch {
+            if let Some((id, _)) = &candidate.stored {
+                store::delete(conn, *id)?;
+            }
         }
         outcome.report.refused_signature += candidate.changes.len();
         outcome.groups.refused.push(Refused {
@@ -114,25 +118,31 @@ pub(crate) fn settle(
             progress::set_floor(conn, *origin, hlc)?;
         }
     }
-    let signature_refused = budget.refused_signature.iter().map(|(c, _)| c);
-    progress::advance(conn, &batch_progress(written, held, signature_refused))
+    let signature_refused_origins: HashSet<Uuid> = budget
+        .refused_signature
+        .iter()
+        .filter(|(candidate, _)| candidate.in_batch)
+        .map(|(candidate, _)| candidate.origin)
+        .collect();
+    progress::advance(
+        conn,
+        &batch_progress(written, held, &signature_refused_origins),
+    )
 }
 
-/// Per origin, the newest HLC of the batch's groups that were written,
-/// held, or refused for a signature (which no later pull can repair, so
-/// progress passes it). Retried groups were counted when they were first
-/// held.
-fn batch_progress<'a>(
-    written: &'a [Candidate],
-    held: &'a [Held],
-    signature_refused: impl Iterator<Item = &'a Candidate>,
+/// Per origin, the newest HLC among written and held batch groups, excluding
+/// any origin whose batch contains an invalid signature. Retried groups were
+/// counted when they were first held.
+fn batch_progress(
+    written: &[Candidate],
+    held: &[Held],
+    signature_refused_origins: &HashSet<Uuid>,
 ) -> ProgressVector {
     let mut vector = ProgressVector::new();
-    let groups = written
-        .iter()
-        .chain(held.iter().map(|h| &h.candidate))
-        .chain(signature_refused);
-    for candidate in groups.filter(|c| c.in_batch && c.origin != Uuid::nil()) {
+    let groups = written.iter().chain(held.iter().map(|h| &h.candidate));
+    for candidate in groups.filter(|c| {
+        c.in_batch && c.origin != Uuid::nil() && !signature_refused_origins.contains(&c.origin)
+    }) {
         let newer = vector
             .get(&candidate.origin)
             .is_none_or(|current| hlc_order::compare(&candidate.hlc, current) == Ordering::Greater);

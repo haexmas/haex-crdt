@@ -22,7 +22,7 @@ python3 .code-checks/check.py
 | Provider fails to sign | the write returns an error, nothing is stored | US1-5, FR-003 |
 | A crate path that leaves a column unsigned (test-only hook) | the commit is vetoed | FR-001 |
 | Column with an entry in the HLC map but no signature (written behind the crate's back) | the scan returns an error naming it | FR-004 |
-| Batch: valid, stripped, altered, unknown-signer group | valid applies; stripped and altered refused as `Signature`; unknown signer held; progress passes the refused ones | US2, FR-005 to FR-010 |
+| Batch: valid, stripped, altered, unknown-signer group | valid applies; stripped and altered refused as `Signature`; unknown signer held; a signature refusal does not advance its delivery origin's progress | US2, FR-005 to FR-010 |
 | Provider learns the signer, `retry_held()` | the held group applies | US2-5, FR-009 |
 | Provider revokes the signer of a held group, `retry_held()` | the group is refused as `Signature` | edge case |
 | 1,000 groups, 10 invalid spread through | 990 apply, 10 reported, one call | SC-002 |

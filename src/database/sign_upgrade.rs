@@ -168,6 +168,15 @@ fn sign_table(
 
 /// Every row of `table` with the columns a scan ships, by the scanner's
 /// rule ([`shipped_hlc`]).
+pub(crate) fn resign_table_identity(
+    tx: &Transaction<'_>,
+    table: &str,
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+) -> Result<usize> {
+    sign_table(tx, table, hlc, provider)
+}
+
 fn read_rows(
     tx: &Transaction<'_>,
     table: &str,

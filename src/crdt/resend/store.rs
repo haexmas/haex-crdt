@@ -29,14 +29,50 @@ pub(crate) fn queue(
     column: &str,
     delivered_at: &str,
 ) -> Result<bool, DatabaseError> {
-    let added = conn.execute(
+    queue_kept_against(conn, table, row_key, column, delivered_at, None)
+}
+
+/// Queues a resend caused by keeping a row against a delete. A later delete
+/// must move the entry to a delivery the deleting store has not passed.
+pub(crate) fn queue_kept_against(
+    conn: &Connection,
+    table: &str,
+    row_key: &str,
+    column: &str,
+    delivered_at: &str,
+    kept_against: Option<&str>,
+) -> Result<bool, DatabaseError> {
+    use rusqlite::OptionalExtension;
+
+    if let Some(delete_hlc) = kept_against {
+        let earlier: Option<Option<String>> = conn
+            .query_row(
+                &format!(
+                    "SELECT kept_against FROM {TABLE_RESEND} \
+                     WHERE table_name = ?1 AND row_pks = ?2 AND column_name = ?3"
+                ),
+                params![table, row_key, column],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(Some(earlier)) = earlier {
+            if !hlc_is_newer(delete_hlc, &earlier) {
+                return Ok(false);
+            }
+        }
+    }
+    let scheduled = conn.execute(
         &format!(
-            "INSERT INTO {TABLE_RESEND} (table_name, row_pks, column_name, delivered_at) \
-             VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING"
+            "INSERT INTO {TABLE_RESEND} \
+                 (table_name, row_pks, column_name, delivered_at, kept_against) \
+             VALUES (?1, ?2, ?3, ?4, ?5) \
+             ON CONFLICT (table_name, row_pks, column_name) DO UPDATE SET \
+                 delivered_at = excluded.delivered_at, kept_against = excluded.kept_against \
+             WHERE excluded.kept_against IS NOT NULL"
         ),
-        params![table, row_key, column, delivered_at],
+        params![table, row_key, column, delivered_at, kept_against],
     )?;
-    if added > 0 {
+    if scheduled > 0 {
         conn.execute(
             &format!(
                 "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
@@ -46,7 +82,7 @@ pub(crate) fn queue(
             [table],
         )?;
     }
-    Ok(added > 0)
+    Ok(scheduled > 0)
 }
 
 /// The queued columns of `table` whose delivery HLC is newer than `after`

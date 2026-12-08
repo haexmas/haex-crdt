@@ -179,6 +179,12 @@ impl Database {
 /// recursive CTEs only.
 pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
     match context.action {
+        AuthAction::Function { function_name }
+            if function_name.eq_ignore_ascii_case(crate::crdt::columns::SIGN_FUNCTION_NAME)
+                && !context.accessor.is_some_and(is_crdt_trigger) =>
+        {
+            Authorization::Deny
+        }
         AuthAction::Read { .. }
         | AuthAction::Select
         | AuthAction::Function { .. }
@@ -192,6 +198,14 @@ pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
 /// triggers it fires may write them.
 fn crate_rule(context: &AuthContext<'_>) -> Authorization {
     let fired_by_crdt_trigger = context.accessor.is_some_and(is_crdt_trigger);
+    if matches!(
+        context.action,
+        AuthAction::Function { function_name }
+            if function_name.eq_ignore_ascii_case(crate::crdt::columns::SIGN_FUNCTION_NAME)
+                && !fired_by_crdt_trigger
+    ) {
+        return Authorization::Deny;
+    }
     let denied = match context.action {
         AuthAction::Insert { table_name }
         | AuthAction::Delete { table_name }

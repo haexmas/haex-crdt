@@ -174,4 +174,28 @@ impl SigningState {
         self.rows.clear();
         self.index.clear();
     }
+
+    /// Moves pending signature work after `ALTER TABLE ... RENAME TO`.
+    pub fn rename_table(&mut self, old: &str, new: &str) {
+        for row in &mut self.rows {
+            if row.table.eq_ignore_ascii_case(old) {
+                row.table = new.to_string();
+            }
+        }
+        self.index.clear();
+        for (index, row) in self.rows.iter().enumerate() {
+            self.index
+                .insert((row.table.clone(), row.row_key.clone()), index);
+        }
+    }
+
+    /// Drops work for tables removed in the current transaction.
+    pub fn retain_tables(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.rows.retain(|row| keep(&row.table));
+        self.index.clear();
+        for (index, row) in self.rows.iter().enumerate() {
+            self.index
+                .insert((row.table.clone(), row.row_key.clone()), index);
+        }
+    }
 }

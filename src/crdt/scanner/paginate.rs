@@ -64,12 +64,20 @@ pub fn paginate_changes<T: Paginable>(changes: Vec<T>, page_budget: usize) -> (V
         return (Vec::new(), false);
     }
 
-    let mut groups: HashMap<String, Vec<T>> = HashMap::new();
+    let mut groups: HashMap<(String, String), (String, Vec<T>)> = HashMap::new();
     for change in changes {
         let group_hlc = change.transaction_hlc().to_string();
-        groups.entry(group_hlc).or_default().push(change);
+        let key = (
+            crate::crdt::hlc_order::time_key(&group_hlc).to_string(),
+            crate::crdt::hlc_order::node_key(&group_hlc).to_ascii_lowercase(),
+        );
+        groups
+            .entry(key)
+            .or_insert_with(|| (group_hlc, Vec::new()))
+            .1
+            .push(change);
     }
-    let mut ordered: Vec<(String, Vec<T>)> = groups.into_iter().collect();
+    let mut ordered: Vec<(String, Vec<T>)> = groups.into_values().collect();
     ordered.sort_by(|a, b| crate::crdt::hlc::compare_hlc_strings(&a.0, &b.0));
 
     let mut page: Vec<T> = Vec::new();

@@ -103,8 +103,9 @@ a lenient mode, rejected (one forged change stops sync).
 ## R5. Refusal report
 
 **Decision**: `Refused` gains `reason: RefusalReason` with `Limit` (0.6's
-full scope) and `Signature { change: usize }`, the index of the first
-invalid change. `ApplyReport` counts signature refusals separately
+full scope) and `Signature { change: Option<usize> }`, the index of the first
+invalid batch change, or `None` for a held-group retry without a batch copy.
+`ApplyReport` counts signature refusals separately
 (`refused_signature`).
 
 **Rationale**: FR-008: a consumer must tell a security event apart from a
@@ -137,23 +138,18 @@ exception.
 make a peer skip or re-request a delivery, which whoever can alter
 traffic can do anyway by dropping it; it cannot change a value.
 
-## R7. Progress after a signature refusal (corrects FR-010)
+## R7. Progress after a signature refusal
 
-**Decision**: A group refused for its signature does **not** hold its
-origin's progress back. The store records the refusal in the outcome and
-progress passes it. Groups refused for a full hold scope keep 0.6's floor.
+**Decision**: A batch containing an invalid signature does not advance
+progress for that delivery origin. The refusal remains visible in the
+outcome, and a stored held group is removed only when its own stored payload
+is verified as invalid. A valid resend under a fresh delivery HLC can still
+be processed.
 
-**Rationale**: A floor makes the peer send the group again on every pull,
-and a group with an invalid signature is invalid on every pull: progress
-for that origin would stay below it forever. With the hard cut (Q1), every
-unsigned group a store sent before its upgrade would freeze its progress
-on every upgraded peer for good, since the relay keeps serving those old
-unsigned copies. The honest copy of such values arrives by resend under a
-new delivery HLC (R8, R9), which progress does not block.
-
-**Alternatives considered**: keep the floor (FR-010 as first written):
-permanent refetch loop as above; let the consumer acknowledge refusals to
-lift the floor: puts a security decision on every consumer for no gain.
+**Rationale**: `delivered_at` is not signed. Advancing a cursor from a
+delivery rejected for its signature would let an unauthenticated timestamp
+skip unseen changes from that origin. Re-requesting the refused delivery is
+safe; the provider continues to report it as invalid.
 
 ## R8. Upgrade (refines FR-015)
 
