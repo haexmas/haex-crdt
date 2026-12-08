@@ -117,3 +117,52 @@ fn a_full_scope_refuses_without_dropping_and_progress_waits_below() {
     assert_eq!(a.held().len(), 1);
     assert_eq!(a.db.progress().unwrap()[&origin_b], n2[0].hlc_timestamp);
 }
+
+/// A group the second pass refuses puts the later groups of its origin
+/// behind it, also those the first pass left to apply (R5). `m1` and `m2`
+/// each fail a check, one round apart, and go to the second pass; `m1` is
+/// held there, `m2` no longer fits, and `m3`, valid, waits below `m2`.
+#[test]
+fn a_refusal_in_the_second_pass_stops_the_later_groups_of_its_origin() {
+    let lax = (
+        "0001_nums",
+        "CREATE TABLE nums (id TEXT PRIMARY KEY NOT NULL, n INTEGER);",
+    );
+    let strict = (
+        "0001_nums",
+        "CREATE TABLE nums (id TEXT PRIMARY KEY NOT NULL, n INTEGER CHECK (n < 10));",
+    );
+    let b = store(GrowingSource::with(&[lax]));
+    b.write("INSERT INTO nums (id, n) VALUES ('m1', 41)");
+    b.write("INSERT INTO nums (id, n) VALUES ('m2', 42)");
+    b.write("INSERT INTO nums (id, n) VALUES ('m3', 1)");
+    let groups = b.groups(&["nums"]);
+
+    let limit = group_bytes(&groups[0]) + group_bytes(&groups[1]) - 1;
+    let a = store_with(GrowingSource::with(&[strict]), |config| {
+        config.hold_limits = HoldLimits {
+            per_scope_bytes: limit,
+            unscoped_bytes: limit,
+        };
+    });
+
+    let batch = flat(&groups);
+    let outcome = a.db.apply_remote_changes(batch.clone()).unwrap();
+
+    assert_accounted(&outcome, batch.len(), 0);
+    assert_eq!(a.held().len(), 1, "m1 is held");
+    let refused: Vec<&str> = outcome
+        .groups
+        .refused
+        .iter()
+        .map(|r| r.hlc.as_str())
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            groups[1][0].hlc_timestamp.as_str(),
+            groups[2][0].hlc_timestamp.as_str()
+        ]
+    );
+    assert_eq!(a.count("SELECT COUNT(*) FROM nums WHERE id = 'm3'"), 0);
+}

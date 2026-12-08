@@ -122,6 +122,10 @@ pub(crate) fn write_ready(
                 second.push(hold.candidate);
             }
         }
+        // A group refused in either pass puts the later groups of its origin
+        // behind it in both lists.
+        budget.enforce(ready, held);
+        budget.enforce(&mut second, held);
     }
 }
 
