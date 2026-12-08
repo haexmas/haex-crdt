@@ -356,7 +356,9 @@ a test build can.
   column that was already resent. A newer delete the row is kept against
   MUST schedule it again, also when an earlier resend of it is still
   queued: the deleting store may have received that one before it deleted
-  the row.
+  the row. To tell the two apart by HLC, a store's clock MUST move past
+  the delivery stamp of every resend it takes in, also one that changes
+  nothing there; a refused one MUST NOT move it.
 - **FR-022**: The restamp of #82 and #85 MUST be removed.
 
 **Provider**

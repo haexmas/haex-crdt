@@ -29,7 +29,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
-use super::report::{ApplyOutcome, ApplyReport, SkipReason};
+use super::report::{ApplyOutcome, ApplyReport};
 use super::resurrect::{columns_to_resend, newest_shipped_hlc, shipped_columns, shipped_hlcs};
 use super::row::fetch_existing_hlcs;
 
@@ -312,17 +312,7 @@ pub(super) fn collect_inbound_delete_log_ids<'a>(
     changes: impl IntoIterator<Item = (usize, &'a ColumnChange)>,
     outcome: &ApplyOutcome,
 ) -> HashSet<String> {
-    let rejected: HashSet<usize> = outcome
-        .skipped
-        .iter()
-        .filter(|skipped| {
-            !matches!(
-                skipped.reason,
-                SkipReason::Stale | SkipReason::SupersededInBatch
-            )
-        })
-        .map(|skipped| skipped.input_index)
-        .collect();
+    let rejected = outcome.refused_indices();
     let mut ids: HashSet<String> = HashSet::new();
     for (input_index, change) in changes {
         if change.table_name != DELETED_ROWS_TABLE || rejected.contains(&input_index) {

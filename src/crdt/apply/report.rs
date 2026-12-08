@@ -91,6 +91,24 @@ pub struct ApplyOutcome {
     pub groups: GroupOutcome,
 }
 
+impl ApplyOutcome {
+    /// The indices of the changes the policy or the core refused. A change
+    /// that only lost LWW (`Stale`, `SupersededInBatch`) is not among them:
+    /// the store has seen it and holds that state or a newer one.
+    pub(crate) fn refused_indices(&self) -> std::collections::HashSet<usize> {
+        self.skipped
+            .iter()
+            .filter(|skipped| {
+                !matches!(
+                    skipped.reason,
+                    SkipReason::Stale | SkipReason::SupersededInBatch
+                )
+            })
+            .map(|skipped| skipped.input_index)
+            .collect()
+    }
+}
+
 /// One skipped `ColumnChange`, named by its position in the original,
 /// unfiltered batch passed to `apply_remote_changes` — not the position
 /// after any internal reordering or filtering.
