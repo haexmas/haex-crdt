@@ -30,7 +30,8 @@ use serde_json::Value as JsonValue;
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::row::parse_column_hlcs;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
+use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
 use crate::crdt::sign::commit::sign_stored_columns;
@@ -93,6 +94,15 @@ pub(super) fn resolve(
             .claim_hlc
             .as_deref()
             .is_none_or(|held| hlc_is_newer(&claim.hlc, held));
+        if holder
+            .claim_hlc
+            .as_deref()
+            .is_some_and(|held| compare_hlc_strings(&claim.hlc, held).is_eq())
+        {
+            // Equal claims cannot be resolved symmetrically: both replicas
+            // would clear their own row. Let the policy hold the collision.
+            return Ok(false);
+        }
         if incoming_wins {
             return Ok(false);
         }
@@ -144,6 +154,19 @@ pub(super) fn stamp_cleared(
         .map_err(DatabaseError::from)?
         .to_string();
     clear_and_stamp(tx, plan, &cleared.columns, &stamp)?;
+    let delivery = hlc_service
+        .new_timestamp_and_persist(tx)
+        .map_err(DatabaseError::from)?
+        .to_string();
+    let row_key = row_key_json(
+        plan.schema
+            .iter()
+            .filter(|c| c.is_pk)
+            .filter_map(|c| Some((c.name.as_str(), plan.row_pks.get(&c.name)?))),
+    )?;
+    for column in &cleared.columns {
+        resend::queue_local_write(tx, plan.table_name, &row_key, column, &delivery)?;
+    }
     if plan.has_sigs_column {
         let row_key = row_key_json(
             plan.schema
@@ -197,7 +220,14 @@ fn incoming_claim(
                 hlcs.extend(hlc);
                 value
             }
-            None => SqlValue::Null,
+            None if plan.exists => unreachable!("existing unstaged columns are read above"),
+            None => match plan.row_pks.get(&column.name) {
+                Some(value) => ValueConverter::convert_params(std::slice::from_ref(value))?
+                    .into_iter()
+                    .next()
+                    .unwrap_or(SqlValue::Null),
+                None => SqlValue::Null,
+            },
         };
         if value == SqlValue::Null {
             return Ok(None);
@@ -319,7 +349,16 @@ fn clear_and_stamp(
     let pk_params = ValueConverter::convert_params(&plan.pk_values)?;
     let mut params: Vec<&dyn ToSql> = vec![&row_hlc, &stamp];
     params.extend(pk_params.iter().map(|v| v as &dyn ToSql));
-    tx.execute(&sql, params.as_slice())?;
+    let changed = tx.execute(&sql, params.as_slice())?;
+    if changed != 1 {
+        return Err(DatabaseError::ValidationError {
+            reason: format!(
+                "UNIQUE clear expected to update one row in '{}' but updated {changed}",
+                plan.table_name
+            ),
+        }
+        .into());
+    }
     tx.execute(
         &format!(
             "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
@@ -366,11 +405,14 @@ fn unique_indexes(tx: &Transaction<'_>, table_name: &str) -> Result<Vec<UniqueIn
         };
         let nullable = {
             let mut stmt =
-                tx.prepare("SELECT name FROM pragma_table_info(?1) WHERE \"notnull\" = 0")?;
-            let rows = stmt.query_map([table_name], |row| row.get::<_, String>(0))?;
+                tx.prepare("SELECT name, pk FROM pragma_table_info(?1) WHERE \"notnull\" = 0")?;
+            let rows = stmt.query_map([table_name], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? > 0))
+            })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
                 .into_iter()
-                .filter(|c| columns.iter().any(|column| &column.name == c))
+                .filter(|(c, is_pk)| !is_pk && columns.iter().any(|column| &column.name == c))
+                .map(|(column, _)| column)
                 .collect()
         };
         indexes.push(UniqueIndex { columns, nullable });

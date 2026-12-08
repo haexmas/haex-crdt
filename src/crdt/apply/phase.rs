@@ -143,7 +143,7 @@ fn resolve_unique<'g>(
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
 ) -> Result<Option<Refused<'g>>> {
-    if policy.local_signer().is_none() {
+    if policy.local_signer().is_none() || !refused.plan.has_sigs_column {
         return Ok(Some(refused));
     }
     let mut cleared = Cleared::default();

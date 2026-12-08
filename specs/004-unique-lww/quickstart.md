@@ -7,7 +7,7 @@ cargo test --features raw-connection unique_conflict
 cargo test --features raw-connection held
 cargo test --features raw-connection
 cargo test
-PROPTEST_CASES=1000 cargo test --release --test sync_model
+PROPTEST_CASES=1000 cargo test --release --features test-support --test sync_model
 cargo clippy --lib --tests --features raw-connection -- -D warnings
 cargo clippy --lib --tests -- -D warnings
 RUSTDOCFLAGS=-D\ warnings cargo doc --no-deps

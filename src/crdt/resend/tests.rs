@@ -48,6 +48,36 @@ fn a_column_queued_again_keeps_its_first_delivery_hlc() {
 }
 
 #[test]
+fn a_local_write_refreshes_delivery_without_losing_delete_replay_state() {
+    let conn = queue_db();
+    let row = r#"{"id":"r1"}"#;
+    queue_kept_against(
+        &conn,
+        "notes",
+        row,
+        "body",
+        &hlc(10, "a"),
+        Some(&hlc(5, "b")),
+    )
+    .unwrap();
+
+    assert!(queue_local_write(&conn, "notes", row, "body", &hlc(30, "a")).unwrap());
+
+    let due = due(&conn, "notes", Some(&hlc(20, "a"))).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].delivered_at, hlc(30, "a"));
+    assert!(!queue_kept_against(
+        &conn,
+        "notes",
+        row,
+        "body",
+        &hlc(40, "a"),
+        Some(&hlc(5, "b")),
+    )
+    .unwrap());
+}
+
+#[test]
 fn queueing_marks_the_table_dirty() {
     let conn = queue_db();
     queue(&conn, "notes", r#"{"id":"r1"}"#, "body", &hlc(10, "a")).unwrap();
