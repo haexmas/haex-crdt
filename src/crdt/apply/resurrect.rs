@@ -95,11 +95,8 @@ pub(super) fn restamp_row(
     hlc_service: &HlcService,
     restamp: RestampSpec<'_>,
 ) -> Result<()> {
-    hlc_service
-        .advance_past_remote(restamp.newest_seen)
-        .map_err(DatabaseError::from)?;
     let stamp = hlc_service
-        .new_timestamp_and_persist(tx)
+        .restamp_timestamp_and_persist(tx, restamp.newest_seen)
         .map_err(DatabaseError::from)?
         .to_string();
 
