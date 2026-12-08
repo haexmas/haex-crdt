@@ -275,8 +275,10 @@ impl Database {
     /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
-            // Rows a migration writes are signed before each migration
-            // commits (spec 003).
+            // Rows a migration writes are signed before that migration
+            // commits (spec 003): in one provider call while signing is
+            // deferred, which ends with the first commit, and in their
+            // triggers after that.
             let mut report = {
                 let _signing = self.inner.context.defer_signing();
                 let provider = self.inner.signature_provider.as_ref();
