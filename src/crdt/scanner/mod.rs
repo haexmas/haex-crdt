@@ -30,6 +30,7 @@
 //! nesting vs a consumer that stores `{col: sig}` flat.
 
 mod emit;
+pub(crate) mod row_key;
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::emit::emit_row_changes;

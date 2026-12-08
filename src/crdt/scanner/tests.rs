@@ -18,6 +18,7 @@ use uuid::Uuid;
 mod corrupt_meta;
 mod filters;
 mod pagination;
+mod row_key;
 mod wide_time;
 
 // -----------------------------------------------------------------------

@@ -2,10 +2,12 @@
 //!
 //! Split out of `mod.rs` to keep both files inside the repo's file-size
 //! cap; it holds the row-level half of the scan — value decoding, the
-//! canonical PK JSON encoding, and the per-column HLC comparison.
+//! canonical row key ([`super::row_key`]), and the per-column HLC
+//! comparison.
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_from_node, hlc_is_newer};
+use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::ColumnInfo;
 use crate::db::core::convert_value_ref_to_json;
@@ -40,38 +42,11 @@ pub(super) fn emit_row_changes(
         row_map.insert(col_name, json_val);
     }
 
-    // Canonical PK JSON in schema-declaration order. We cannot use
-    // `serde_json::Map` here — without the `preserve_order` feature it is
-    // a `BTreeMap` and sorts keys alphabetically, which silently breaks
-    // composite-PK equality against register-side JSON built in schema
-    // order. Construct the JSON string explicitly instead.
-    let mut pk_json = String::from("{");
-    let mut first = true;
-    for pk in pk_columns {
-        let val = row_map
-            .get(pk.name.as_str())
-            .cloned()
-            .unwrap_or(JsonValue::Null);
-        if !first {
-            pk_json.push(',');
-        }
-        first = false;
-        let key_json = serde_json::to_string(&pk.name).map_err(|source| {
-            DatabaseError::SerializationError {
-                context: format!("pk column name '{}'", pk.name),
-                source,
-            }
-        })?;
-        let val_json =
-            serde_json::to_string(&val).map_err(|source| DatabaseError::SerializationError {
-                context: format!("pk column value for '{}'", pk.name),
-                source,
-            })?;
-        pk_json.push_str(&key_json);
-        pk_json.push(':');
-        pk_json.push_str(&val_json);
-    }
-    pk_json.push('}');
+    let null = JsonValue::Null;
+    let pk_json = row_key_json(pk_columns.iter().map(|pk| {
+        let value = row_map.get(pk.name.as_str()).unwrap_or(&null);
+        (pk.name.as_str(), value)
+    }))?;
 
     if let Some(wanted) = row_pks_filter {
         if !wanted.contains(&pk_json) {

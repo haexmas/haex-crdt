@@ -55,7 +55,7 @@ sets. A phase ends with its tests and the whole suite green.
 **Purpose**: the shared code, the new API types and the storage every story
 builds on. No change in behaviour yet.
 
-- [ ] T003 [P] Draw the canonical primary-key JSON of
+- [X] T003 [P] Draw the canonical primary-key JSON of
   `src/crdt/scanner/emit.rs` (lines ~27-58) out into
   `pub(crate) fn canonical_row_key(pk_columns, values) -> Result<String>` in
   a new `src/crdt/scanner/row_key.rs`, and have `emit.rs` call it.
