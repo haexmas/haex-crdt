@@ -183,6 +183,24 @@ impl ConnectionContext {
         }
     }
 
+    /// Captures the pending-signature set so a failed SQLite statement can
+    /// discard trigger records rolled back with that statement.
+    pub(crate) fn snapshot_signing(&self) -> SigningState {
+        match self.signing.lock() {
+            Ok(state) => state.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
+    /// Restores the transaction's pending-signature state after a statement
+    /// or schema savepoint rolls back.
+    pub(crate) fn restore_signing(&self, snapshot: SigningState) {
+        match self.signing.lock() {
+            Ok(mut state) => *state = snapshot,
+            Err(poisoned) => *poisoned.into_inner() = snapshot,
+        }
+    }
+
     pub(crate) fn rename_pending_table(&self, old: &str, new: &str) {
         match self.signing.lock() {
             Ok(mut state) => state.rename_table(old, new),

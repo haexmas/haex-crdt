@@ -67,7 +67,11 @@ pub(crate) fn settle(
     {
         let changes = &candidate.changes;
         let preserve_stored_payload = candidate.in_batch && candidate.stored.is_some() && !received;
-        if !preserve_stored_payload {
+        if preserve_stored_payload {
+            if let Some((id, _)) = &candidate.stored {
+                store::mark_received(conn, *id)?;
+            }
+        } else {
             store::put(
                 conn,
                 &NewHeld {

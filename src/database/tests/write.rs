@@ -320,6 +320,40 @@ fn a_constraint_violation_keeps_its_sqlite_error_code() {
     );
 }
 
+#[test]
+fn a_failed_multirow_statement_does_not_leave_rolled_back_pending_stamps() {
+    let fx = Fixture::with_source(source(&[(
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, body TEXT, slug TEXT UNIQUE);",
+    )]));
+    let db = Database::open(fx.config).unwrap();
+
+    let result = db.write(|tx| {
+        tx.execute("INSERT INTO items (id) VALUES ('a')", &[])?;
+        tx.execute("INSERT INTO items (id, slug) VALUES ('b', 'free')", &[])?;
+        tx.execute("INSERT INTO items (id, slug) VALUES ('c', 'taken')", &[])?;
+
+        let err = tx
+            .execute(
+                "UPDATE items SET body = 'rolled back', slug = CASE WHEN id = 'b' THEN 'taken' ELSE slug END WHERE id IN ('a', 'b')",
+                &[],
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.sqlite_error().and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::ConstraintViolation)
+        );
+
+        tx.execute("UPDATE items SET body = 'kept' WHERE id = 'c'", &[])?;
+        Ok(())
+    });
+
+    assert!(
+        result.is_ok(),
+        "a rolled-back statement left stale signing work: {result:?}"
+    );
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("consumer failure {0}")]
 struct ConsumerFailure(u8);

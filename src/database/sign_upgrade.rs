@@ -25,7 +25,8 @@ use crate::crdt::scanner::row_key::{row_key_filter, row_key_json};
 use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 use crate::crdt::trigger::{
-    drop_misplaced_triggers, get_table_schema, is_safe_identifier, setup_triggers_for_table,
+    drop_misplaced_triggers, get_table_schema, has_misplaced_triggers, is_safe_identifier,
+    setup_triggers_for_table,
 };
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::core::value::encode_hex;
@@ -193,18 +194,25 @@ pub(super) fn sign_renamed_tables(
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
-    let mut signed = 0;
+    let mut renamed = Vec::new();
     for table in discover_crdt_tables(conn)? {
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(DatabaseError::from)?;
-        if !drop_misplaced_triggers(&tx, &table).map_err(DatabaseError::from)? {
-            continue;
+        if has_misplaced_triggers(conn, &table).map_err(DatabaseError::from)? {
+            renamed.push(table);
         }
+    }
+    if renamed.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(DatabaseError::from)?;
+    let mut signed = 0;
+    for table in renamed {
+        drop_misplaced_triggers(&tx, &table).map_err(DatabaseError::from)?;
         setup_triggers_for_table(&tx, &table, true).map_err(DatabaseError::from)?;
         signed += sign_table(&tx, &table, hlc, provider)?;
-        tx.commit().map_err(DatabaseError::from)?;
     }
+    tx.commit().map_err(DatabaseError::from)?;
     Ok(signed)
 }
 

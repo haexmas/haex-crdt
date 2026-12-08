@@ -171,8 +171,8 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 }
 
 /// Recreates the triggers of the changed table (under its new name after a
-/// rename) and releases the savepoint. On `Err` the caller calls
-/// [`rollback`].
+/// rename) and baselines added columns. The caller releases the savepoint
+/// only after any table-identity re-signing also succeeds.
 pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
     let (table, added) = match change {
         SchemaChange::Created { table } => (table, &[][..]),
@@ -189,9 +189,11 @@ pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
         setup_triggers_for_table(tx, &actual, true).map_err(DatabaseError::from)?;
         baseline_added_columns(tx, &actual, added)?;
     }
-    release(tx)
+    Ok(())
 }
 
+/// Releases a schema change savepoint after all schema-dependent work has
+/// succeeded.
 /// Rolls back to the savepoint and releases it. A transaction SQLite has
 /// already rolled back has no savepoint left; the caller notices that
 /// through `is_autocommit`.
@@ -244,7 +246,7 @@ pub(crate) fn baseline_added_columns(
     Ok(())
 }
 
-fn release(tx: &Transaction) -> Result<()> {
+pub(crate) fn release(tx: &Transaction) -> Result<()> {
     tx.execute_batch(&format!("RELEASE {SAVEPOINT}"))
         .map_err(DatabaseError::from)?;
     Ok(())

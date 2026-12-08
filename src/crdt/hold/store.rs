@@ -288,6 +288,15 @@ pub(crate) fn rewrite_changes(conn: &Connection, id: i64, changes: &[ColumnChang
     Ok(())
 }
 
+/// Records that a copy arrived while preserving the original held payload.
+pub(crate) fn mark_received(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute(
+        &format!("UPDATE {TABLE_HELD_GROUPS} SET received = 1 WHERE id = ?1"),
+        [id],
+    )?;
+    Ok(())
+}
+
 /// Removes a held group and its rows.
 pub(crate) fn delete(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(

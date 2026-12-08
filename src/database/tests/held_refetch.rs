@@ -10,6 +10,7 @@ use rusqlite::Connection;
 use super::held_support::{flat, store, store_with, GrowingSource, Store};
 use crate::crdt::hlc::hlc_origin;
 use crate::crdt::scanner::ColumnChange;
+use crate::table_names::TABLE_HELD_GROUPS;
 use crate::{hlc_just_below, GroupView, HeldReason, Hold, HoldPolicy, ProgressVector};
 
 const ITEMS: (&str, &str) = (
@@ -133,4 +134,47 @@ fn a_pull_that_passes_the_group_without_a_copy_drops_it() {
     a.db.finish_pull(&ProgressVector::from([(origin, hlc)]))
         .unwrap();
     assert!(a.held().is_empty());
+}
+
+#[test]
+fn a_same_hlc_stranger_copy_preserves_the_refetch_marked_payload_and_receipt() {
+    let (group, a, _renamed) = marked();
+    let hlc = group[0].hlc_timestamp.clone();
+    let origin = hlc_origin(&hlc).unwrap();
+    a.db.begin_pull().unwrap();
+
+    let stranger: Vec<_> = group
+        .iter()
+        .cloned()
+        .map(|mut change| {
+            if change.column_name == "title" {
+                change.value = serde_json::json!("untrusted replacement");
+                change = super::signed_apply::signed_by("stranger", change);
+            }
+            change
+        })
+        .collect();
+    let outcome = a.db.apply_remote_changes(stranger).unwrap();
+    assert_eq!(outcome.report.held, group.len());
+    let (stored, received): (Vec<u8>, i64) =
+        a.db.with_locked_conn(|conn| {
+            conn.query_row(
+                &format!("SELECT changes, received FROM {TABLE_HELD_GROUPS}"),
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(crate::db::error::DatabaseError::from)
+            .map_err(Into::into)
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Vec<ColumnChange>>(&stored).unwrap(),
+        group
+    );
+    assert_eq!(received, 1);
+
+    a.db.finish_pull(&ProgressVector::from([(origin, hlc)]))
+        .unwrap();
+    assert_eq!(a.held().len(), 1);
+    assert!(a.held()[0].refetch);
 }
