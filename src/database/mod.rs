@@ -88,8 +88,7 @@ use crate::db::connection_context::ConnectionContext;
 use crate::db::core::open_and_init_db;
 use crate::db::error::DatabaseError;
 use crate::db::init::{
-    discover_crdt_tables, ensure_triggers_for_all_tables, ensure_triggers_initialized,
-    refresh_triggers_for_all_tables,
+    ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
 };
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
 use crate::db::migrations::run_migrations_with;
@@ -165,7 +164,6 @@ impl Database {
         )
         .map_err(DatabaseError::from)?;
 
-        let tables_before_migrations = discover_crdt_tables(&conn)?;
         let migrations = run_migrations(&mut conn, config.migration_source.as_ref())?;
         let migrations_applied = migrations.crate_applied + migrations.consumer_applied > 0;
 
@@ -187,6 +185,11 @@ impl Database {
         hlc.initialize_in_place(&conn, device_uuid)
             .map_err(DatabaseError::from)?;
 
+        // A table a migration renamed still carries the triggers and the
+        // signatures made for its old name. Before the triggers are set up:
+        // the old ones would pass for those of a new table of that name.
+        sign_upgrade::sign_renamed_tables(&mut conn, &hlc, config.signature_provider.as_ref())?;
+
         let triggers_already_current =
             ensure_triggers_initialized(&mut conn, config.trigger_version)?;
         if migrations_applied && triggers_already_current {
@@ -194,14 +197,6 @@ impl Database {
         }
         ensure_triggers_for_all_tables(&mut conn)?;
 
-        // A table a migration of this open renamed still carries signatures
-        // made under its old name.
-        sign_upgrade::sign_renamed_tables(
-            &mut conn,
-            &tables_before_migrations,
-            &hlc,
-            config.signature_provider.as_ref(),
-        )?;
         // Before the stamp pass: rows it stamps are writes of this open,
         // which ship anyway and need no resend.
         sign_upgrade::sign_existing_values(&mut conn, &hlc, config.signature_provider.as_ref())?;

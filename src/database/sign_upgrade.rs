@@ -24,7 +24,9 @@ use crate::crdt::resend;
 use crate::crdt::scanner::row_key::{row_key_filter, row_key_json};
 use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
-use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
+use crate::crdt::trigger::{
+    drop_misplaced_triggers, get_table_schema, is_safe_identifier, setup_triggers_for_table,
+};
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::core::value::encode_hex;
 use crate::db::error::DatabaseError;
@@ -168,35 +170,39 @@ fn sign_table(
 
 /// Signs and queues every shipped column of `table` after a rename: a
 /// signature covers the table's name, so the ones made under the old name
-/// no longer verify.
+/// no longer verify. Triggers the rename carried along are replaced by
+/// triggers for the new name first, so later writes sign under it too.
 pub(crate) fn resign_table_identity(
     tx: &Transaction<'_>,
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
+    if drop_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
+        setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
+    }
     sign_table(tx, table, hlc, provider)
 }
 
-/// [`resign_table_identity`] for every synced table that is not among
-/// `known`, the synced tables before this open ran its migrations: one of
-/// them renamed it. A table a migration created holds no stamped value yet,
-/// so nothing of it is signed here. Returns the number of values signed.
+/// [`resign_table_identity`] for every synced table that carries triggers
+/// made for another table: a migration renamed it. The triggers stay in
+/// place until its values are signed, so an open that fails before signs
+/// them on the next open. Returns the number of values signed.
 pub(super) fn sign_renamed_tables(
     conn: &mut Connection,
-    known: &[String],
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
     let mut signed = 0;
     for table in discover_crdt_tables(conn)? {
-        if known.contains(&table) {
-            continue;
-        }
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(DatabaseError::from)?;
-        signed += resign_table_identity(&tx, &table, hlc, provider)?;
+        if !drop_misplaced_triggers(&tx, &table).map_err(DatabaseError::from)? {
+            continue;
+        }
+        setup_triggers_for_table(&tx, &table, true).map_err(DatabaseError::from)?;
+        signed += sign_table(&tx, &table, hlc, provider)?;
         tx.commit().map_err(DatabaseError::from)?;
     }
     Ok(signed)

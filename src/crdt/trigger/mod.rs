@@ -225,6 +225,29 @@ pub fn drop_triggers_for_table(tx: &Transaction, table_name: &str) -> Result<(),
     Ok(())
 }
 
+/// Drops the CRDT triggers on `table_name` that were made for another table:
+/// a rename carried them along, and they still sign and log their writes
+/// under the old name. Returns whether there were any.
+pub(crate) fn drop_misplaced_triggers(
+    tx: &Transaction,
+    table_name: &str,
+) -> rusqlite::Result<bool> {
+    let own = [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
+        .map(|template| template.replace("{TABLE_NAME}", table_name));
+    let misplaced: Vec<String> = tx
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
+        .query_map([table_name], |row| row.get::<_, String>(0))?
+        .filter(|name| {
+            name.as_ref()
+                .map_or(true, |name| is_crdt_trigger(name) && !own.contains(name))
+        })
+        .collect::<rusqlite::Result<_>>()?;
+    for trigger in &misplaced {
+        tx.execute_batch(&drop_trigger_sql(trigger))?;
+    }
+    Ok(!misplaced.is_empty())
+}
+
 /// Adds the three CRDT metadata columns to `table_name` if any are missing.
 /// Returns `true` when a column was added.
 pub fn ensure_crdt_columns(tx: &Transaction, table_name: &str) -> Result<bool, CrdtSetupError> {
