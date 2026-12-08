@@ -199,14 +199,18 @@ the old value and B's update, wins on every store.
 **Acceptance Scenarios**:
 
 1. **Given** B keeps a row against A's older delete, **When** B applies the
-   delete, **Then** B schedules a resend of every column of the row that is
-   not newer than the delete, and gives no column a new HLC.
+   delete, **Then** B schedules a resend of every column of the row it
+   ships, the ones newer than the delete included, because one of them is
+   not newer, and gives no column a new HLC.
 2. **Given** A holds the row brought back by B's newer column, **When** the
    resent columns arrive, **Then** A applies them under their original HLC,
    by the normal rule of the newer value winning.
-3. **Given** the resent columns arrive before the newer column, **When** A
-   applies them, **Then** A holds them instead of dropping them as shadowed
-   by the delete, and applies them once the newer column brings the row back.
+3. **Given** the resent columns arrive before B's newer write, **When** A
+   applies them, **Then** the resend brings the row back whole on its own,
+   since it carries the newer column too; nothing is dropped as shadowed by
+   the delete. *(Amended during implementation, see research R10: a hold
+   until a newer write arrives would never end for a row whose delete wins
+   for good.)*
 4. **Given** A's progress for an origin is already past the original HLC of
    a resent column, **When** A syncs with B or through a relay, **Then** the
    resent column still reaches A.
@@ -332,11 +336,13 @@ a test build can.
 - **FR-017**: A store that keeps a row against an older delete MUST NOT
   give any column a new HLC and MUST NOT sign any value for it.
 - **FR-018**: It MUST resend every column of the row that is not newer than
-  the delete, with its original HLC, value and signature.
+  the delete, with its original HLC, value and signature, together with
+  the row's columns that are newer than the delete, in one delivery.
 - **FR-019**: A store MUST accept a column older than its delete of the row
-  when the row exists again because a newer column brought it back, and
-  MUST hold such a column when the row does not exist yet, until a newer
-  column brings it back or the delete wins for good.
+  when the row exists again, or when a newer column in the same apply
+  brings it back. A column that does neither is shadowed by the delete as
+  in 0.6: the delete wins for good. *(Amended during implementation, see
+  research R10.)*
 - **FR-020**: Resent columns MUST reach a store whose progress for their
   original origin is already past their HLC, over a relay and between
   peers. They travel as a delivery of the resending store: each carries a

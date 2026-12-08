@@ -22,7 +22,6 @@ pub(crate) struct Entry {
 /// delivery HLC, so a replay of the same delete schedules nothing new
 /// (FR-021). A new entry marks `table` dirty, as a write would: the scanner
 /// ships it with the table's changes. Returns whether an entry was added.
-#[allow(dead_code)] // the delete fan-out queues from the next commit on
 pub(crate) fn queue(
     conn: &Connection,
     table: &str,

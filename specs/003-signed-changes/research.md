@@ -202,18 +202,32 @@ table names, the held-groups table only inbound groups.
 
 ## R10. Accepting columns older than a delete
 
-**Decision**: The delete-shadow check exempts a row that is being brought
-back: the row exists in the table, or the same apply writes a column of it
-that is newer than the delete. Such a row's older columns go through LWW
-against the stored column HLCs. A resent change (`delivered_at` set) for a
-row that is neither present nor being brought back is held with
-`HeldReason::AwaitingNewerWrite`; a change without `delivered_at` is
-shadowed as in 0.6. Held groups of that reason are retried by the store's
-existing retries once a change of the same row applies.
+**Decision** (amended during implementation): The delete-shadow check
+exempts a row that is being brought back: the row exists in the table, or
+the same apply writes a column of it that is newer than the delete. Such a
+row's older columns go through LWW against the stored column HLCs. The
+engine already decided this way per row group (`insert_shadowed` compares
+the newest staged HLC and is skipped for an existing row), so no code
+changes here.
 
-**Rationale**: FR-019 and User Story 4 scenario 3. The delivery stamp tells
-a resend apart from a stale insert, which 0.6 rightly skips; the hold covers
-a resend that overtakes the newer write.
+The fan-out queues **every** column the kept row ships, the ones newer than
+the delete included, once one of them is not newer (R9). The resend
+therefore always carries the column that keeps the row, and brings the row
+back by itself wherever it lands, before or after the newer write. A column
+for a row that neither exists nor comes back in the same apply is shadowed
+as in 0.6, resent or not. No `HeldReason::AwaitingNewerWrite`.
+
+**Rationale**: FR-019 and User Story 4 scenario 3. The first design held a
+resent change for an absent row until a newer write brought the row back.
+That hold never ends when the delete wins for good: the upgrade (R8)
+resends every value, including rows other stores deleted after the last
+write, and a group is a whole delivery, so one such row would hold the
+whole table's delivery forever. Shipping the newer column with the resend
+gives the receiver everything it needs to decide in one apply, the same way
+whatever the order. The cost is that the newer columns ship once more,
+which changes nothing on a store that has them (same HLC and value).
+A delivery that still lacks a required cell is held as an incomplete row,
+as in 0.6 (US4-5).
 
 ## R11. The no-op provider
 

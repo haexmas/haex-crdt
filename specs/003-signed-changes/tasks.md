@@ -476,7 +476,7 @@ overtakes the newer write.
 
 **Independent test**: T045 to T048.
 
-- [ ] T045 [P] [US4] `src/database/tests/resend_conflict.rs`, replacing the
+- [X] T045 [P] [US4] `src/database/tests/resend_conflict.rs`, replacing the
   restamp expectations of `src/database/tests/delete_conflict.rs`. A
   deletes, B updates one column later, and they sync through a relay that
   pulls by per-origin progress. Afterwards:
@@ -487,20 +487,20 @@ overtakes the newer write.
     FR-017, FR-018, FR-020).
 
   The same must hold with NOT NULL columns.
-- [ ] T046 [P] [US4] `src/database/tests/resend_order.rs`:
+- [X] T046 [P] [US4] `src/database/tests/resend_order.rs`:
   - resends delivered to A before B's newer column are held as
     `AwaitingNewerWrite` and applied in the call that brings the newer
     column (US4-3, FR-019);
   - a resend with a missing required cell keeps the row held, listed in
     `held_groups()` (US4-5).
-- [ ] T047 [P] [US4] `src/database/tests/resend_concurrent.rs`: a third
+- [X] T047 [P] [US4] `src/database/tests/resend_concurrent.rs`: a third
   store edits another column of the row with an HLC between the old value
   and B's update, and its edit wins on every store (US4 independent test).
-- [ ] T048 [P] [US4] `src/database/tests/resend_replay.rs`:
+- [X] T048 [P] [US4] `src/database/tests/resend_replay.rs`:
   - a replay of the delete on B adds no resend entry (US4-7, FR-021);
   - two stores that kept the row resend the same columns, and A applies
     them once (US4-6).
-- [ ] T049 [US4] Fan-out (`src/crdt/apply/delete_propagation.rs:229`):
+- [X] T049 [US4] Fan-out (`src/crdt/apply/delete_propagation.rs:229`):
   - when it keeps a row, queue every shipped column not newer than the
     delete, under the apply transaction's HLC of this store;
   - remove `restamp_row`, `RestampSpec`, `columns_to_restamp` and the
@@ -508,23 +508,46 @@ overtakes the newer write.
     keep-or-delete decision helpers;
   - drop `HlcService::restamp_timestamp_and_persist` (`src/crdt/hlc.rs`)
     if nothing else uses it (FR-017, FR-022).
-- [ ] T050 [US4] Shadow exemption, in `load_delete_shadow_map`,
+- [X] T050 [US4] Shadow exemption, in `load_delete_shadow_map`,
   `insert_suppressed_by_deletes` and the apply phases
   (`src/crdt/apply/attempt.rs`):
   - a row that exists, or that the same apply writes a column of newer
     than its delete, is not shadowed;
   - its older columns go through LWW (FR-019).
-- [ ] T051 [US4] `classify`:
+- [X] T051 [US4] `classify`:
   - a resent change (`delivered_at` set) for a row that is neither present
     nor brought back in the call is held as `AwaitingNewerWrite`;
   - a change without `delivered_at` is shadowed as before;
   - held groups of that reason are retried with every apply that writes
     their row.
-- [ ] T052 [US4] Update `src/database/tests/delete_conflict.rs` and the
+- [X] T052 [US4] Update `src/database/tests/delete_conflict.rs` and the
   sync-model checks that assumed a restamp, e.g. the `exchange` helper's
   second round.
 
 **Checkpoint**: T045 to T048 pass. The whole suite is green.
+
+**Implementation notes (Phase 7)**:
+
+- Design change against R10 as first written (research R10, spec FR-018,
+  FR-019 and US4-3 amended): the fan-out queues every column the kept row
+  ships, the newer ones included, so a resend brings the row back by
+  itself in any order. `HeldReason::AwaitingNewerWrite` is dropped: a hold
+  until a newer write would never end for a row whose delete wins for good,
+  and with the upgrade's one delivery per table it would hold the whole
+  delivery. T046 tests the order case and the held incomplete row; T051
+  needs no code.
+- T050 needed no code: `insert_shadowed` already compares the newest
+  staged HLC of the row group and is skipped for an existing row. The
+  tests of T045 to T048 cover it.
+- One delivery HLC per apply call, taken from this store's clock when the
+  first kept row is queued.
+- Shared test helpers, including a relay that pushes by delivery cursor,
+  are in `src/database/tests/resend_support.rs`.
+- The eight tests ignored in Phase 3 run again: `delete_conflict` (the
+  restamp signature test became
+  `a_kept_row_ships_again_under_its_original_hlcs_and_signatures`),
+  `convergence` and both `sync_model` convergence tests. The sync model's
+  relay pushes and pages by delivery HLC.
 
 ---
 

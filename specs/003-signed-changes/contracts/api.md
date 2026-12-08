@@ -108,7 +108,6 @@ pub struct Refused {
 pub enum HeldReason {
     // … 0.6 variants …
     UnknownSigner,
-    AwaitingNewerWrite { table: String },
 }
 
 pub struct ApplyReport {

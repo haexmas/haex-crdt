@@ -11,24 +11,20 @@
 //! Keeping the row is not enough on its own. The deleting peer receives only
 //! the columns written after the delete; the older ones it has deleted, and
 //! no peer offers them again, since a scan with a cursor or an origin filter
-//! passes over them. It would hold the row with those columns empty, or
-//! refuse it for a NOT NULL column. The peer that keeps the row therefore
-//! stamps every known shipped column that is not already newer than the
-//! delete ([`restamp_row`]), so older values ship as writes of this store.
-//! Newer columns keep their original HLC, allowing later source writes to
-//! win. Columns absent from a non-empty HLC map stay absent, and a replay of
-//! the same delete leaves the row alone.
+//! passes over them. The peer that keeps the row therefore queues its
+//! shipped columns for resend ([`columns_to_resend`], spec 003, R9): they
+//! ship again unchanged, with their own HLCs and signatures, as a delivery
+//! of this store. The delivery carries the columns newer than the delete
+//! too, so whichever store receives it brings the row back in the same
+//! apply, whatever else has arrived there yet. Columns absent from a
+//! non-empty HLC map stay absent, and a replay of the same delete queues
+//! nothing new.
 
-use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{hlc_is_newer, hlc_max, HlcService};
+use crate::crdt::hlc::{hlc_is_newer, hlc_max};
 use crate::crdt::scanner::{partition_columns, shipped_hlc};
 use crate::crdt::trigger::ColumnInfo;
-use crate::db::error::DatabaseError;
-use crate::error::Result;
-use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 /// The columns a scan emits, by the scanner's own rule.
 pub(super) fn shipped_columns(schema: &[ColumnInfo]) -> Vec<&str> {
@@ -67,89 +63,29 @@ pub(super) fn newest_shipped_hlc<'a>(
     hlc_max(shipped.iter().flatten().copied())
 }
 
-/// The shipped columns whose HLC is not newer than the delete: the deleting
-/// peer has lost them and cannot get them back without a new stamp. A column
-/// that ships no HLC (absent from a non-empty column-HLC map) is not among
-/// them, since this store has no write of it to ship either. Empty when
-/// every column the row ships is already newer, so a replay of the same
-/// delete stamps nothing.
-pub(super) fn columns_to_restamp(
-    columns: &[&str],
+/// The columns to queue for resend when a row is kept against the delete
+/// at `delete_hlc`: every column it ships, when at least one of them is not
+/// newer than the delete, since the deleting peer has lost that one.
+/// Empty when every shipped column is newer: those all reach the deleting
+/// peer by their own writes. A column that ships no HLC (absent from a
+/// non-empty column-HLC map) is never among them, since this store has no
+/// write of it to ship.
+pub(super) fn columns_to_resend<'a>(
+    columns: &[&'a str],
     shipped: &[Option<&str>],
     delete_hlc: &str,
-) -> Vec<String> {
+) -> Vec<&'a str> {
+    let lost = shipped
+        .iter()
+        .flatten()
+        .any(|hlc| !hlc_is_newer(hlc, delete_hlc));
+    if !lost {
+        return Vec::new();
+    }
     columns
         .iter()
         .zip(shipped)
-        .filter(|(_, hlc)| hlc.is_some_and(|hlc| !hlc_is_newer(hlc, delete_hlc)))
-        .map(|(column, _)| (*column).to_string())
+        .filter(|(_, hlc)| hlc.is_some())
+        .map(|(column, _)| *column)
         .collect()
-}
-
-/// The row a delete lost to and the columns of it to stamp anew.
-pub(super) struct RestampSpec<'a> {
-    pub table_name: &'a str,
-    pub columns: &'a [String],
-    pub where_clause: &'a str,
-    pub pk_params: &'a [&'a dyn ToSql],
-    pub newest_seen: &'a str,
-    pub has_sigs_column: bool,
-}
-
-/// Stamps `columns` and the row with a fresh HLC of this store just after
-/// `newest_seen`, and marks the table dirty so a scan offers them again.
-///
-/// A column signature covers the column's HLC, so the old signatures of the
-/// stamped columns no longer match: they are removed, and the stamped
-/// columns ship unsigned, like any other value this crate stamps without a
-/// signature of its own. Signatures of the other columns stay.
-pub(super) fn restamp_row(
-    tx: &Transaction<'_>,
-    hlc_service: &HlcService,
-    restamp: RestampSpec<'_>,
-) -> Result<()> {
-    let stamp = hlc_service
-        .restamp_timestamp_and_persist(tx, restamp.newest_seen)
-        .map_err(DatabaseError::from)?
-        .to_string();
-
-    // `?1` is the stamp; the bare `?` of the WHERE clause number on from 2.
-    let paths: String = restamp
-        .columns
-        .iter()
-        .map(|column| format!(", '$.{column}', ?1"))
-        .collect();
-    let removed: String = restamp
-        .columns
-        .iter()
-        .map(|column| format!(", '$.{column}'"))
-        .collect();
-    let signature_assignment = if restamp.has_sigs_column {
-        format!(
-            "{COLUMN_SIGS_COLUMN} = CASE WHEN json_valid({COLUMN_SIGS_COLUMN}) \
-             THEN json_remove({COLUMN_SIGS_COLUMN}{removed}) \
-             ELSE {COLUMN_SIGS_COLUMN} END, "
-        )
-    } else {
-        String::new()
-    };
-    let sql = format!(
-        "UPDATE \"{}\" SET {HLC_TIMESTAMP_COLUMN} = ?1, {signature_assignment}\
-         {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'){paths}) \
-         WHERE {}",
-        restamp.table_name, restamp.where_clause
-    );
-    let mut params: Vec<&dyn ToSql> = vec![&stamp];
-    params.extend_from_slice(restamp.pk_params);
-    tx.execute(&sql, params.as_slice())?;
-
-    tx.execute(
-        &format!(
-            "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
-             VALUES (?1, datetime('now')) \
-             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified"
-        ),
-        [restamp.table_name],
-    )?;
-    Ok(())
 }

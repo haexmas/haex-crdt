@@ -30,7 +30,7 @@ python3 .code-checks/check.py
 | Upgrade interrupted after one table | next open finishes the rest; no scan in between | US3-3, FR-014 |
 | Old store sends unsigned changes to an upgraded one; old store upgrades | refused first; after the upgrade its values arrive as resends and apply | US3-6, FR-015, FR-016 |
 | A deletes, B updates later, sync over a relay that pulls by per-origin progress | both hold the whole row; A's older columns carry their original HLC and signature; no new HLC on B | US4-1, US4-2, US4-4, FR-017 to FR-020 |
-| Resend reaches A before B's newer column | held as `AwaitingNewerWrite`, applied with the newer column | US4-3, FR-019 |
+| Resend reaches A before B's newer write | the resend carries the newer column and brings the whole row back; a delivery lacking a required cell stays held as an incomplete row | US4-3, US4-5, FR-019 |
 | Third store edits another column concurrently | its edit wins everywhere | US4 independent test |
 | Replay of the delete on B | no new resend entries | US4-7, FR-021 |
 | Random sync model and convergence test with the test signer | converge in every scenario, every value verifies, no HLC without a write | SC-003, SC-006 |

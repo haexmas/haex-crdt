@@ -136,10 +136,6 @@ pub enum HeldReason {
     /// A change of the group is signed by a signer the provider does not
     /// know yet. [`crate::Database::retry_held`] verifies it again.
     UnknownSigner,
-    /// The group sends a row again that this store no longer has, and
-    /// lacks a cell the table requires. It waits for a newer write of the
-    /// row.
-    AwaitingNewerWrite { table: String },
 }
 
 impl HeldReason {
@@ -157,7 +153,6 @@ impl HeldReason {
             Self::Policy(reason) => ("policy", Some(reason.clone())),
             Self::Refetch => ("refetch", None),
             Self::UnknownSigner => ("unknown_signer", None),
-            Self::AwaitingNewerWrite { table } => ("awaiting_newer_write", Some(table.clone())),
         }
     }
 
@@ -175,7 +170,6 @@ impl HeldReason {
             "policy" => Self::Policy(detail()?),
             "refetch" => Self::Refetch,
             "unknown_signer" => Self::UnknownSigner,
-            "awaiting_newer_write" => Self::AwaitingNewerWrite { table: detail()? },
             other => Self::Constraint {
                 table: detail()?,
                 kind: constraint_kind(other)?,

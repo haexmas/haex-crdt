@@ -56,10 +56,10 @@ impl World {
         let changes = self.replicas[replica].changes(self.push_cursor[replica].as_deref(), true);
         if let Some(newest) = changes
             .iter()
-            .map(|change| &change.hlc_timestamp)
+            .map(ColumnChange::delivery_hlc)
             .max_by(|x, y| compare_hlc_strings(x, y))
         {
-            self.push_cursor[replica] = Some(newest.clone());
+            self.push_cursor[replica] = Some(newest.to_string());
         }
         self.log
             .extend(changes.into_iter().map(|change| (replica, change)));
@@ -75,8 +75,8 @@ impl World {
         while !pending.is_empty() {
             let (page, _) = paginate_changes(pending.clone(), page_budget);
             assert!(!page.is_empty(), "pagination must make progress");
-            let sent: HashSet<&str> = page.iter().map(|c| c.hlc_timestamp.as_str()).collect();
-            pending.retain(|change| !sent.contains(change.hlc_timestamp.as_str()));
+            let sent: HashSet<&str> = page.iter().map(ColumnChange::delivery_hlc).collect();
+            pending.retain(|change| !sent.contains(change.delivery_hlc()));
             self.replicas[replica].apply(page);
         }
     }
@@ -91,7 +91,7 @@ impl World {
 
     /// Delivers everything to everyone over the relay, in rounds until a
     /// round uploads nothing new. Applying a batch can leave a local write to
-    /// upload (a row kept against a delete is stamped anew); a sync that never
+    /// upload (a row kept against a delete is queued for resend); a sync that never
     /// goes quiet fails.
     pub fn settle_relay(&mut self) {
         for _ in 0..MAX_SETTLE_ROUNDS {

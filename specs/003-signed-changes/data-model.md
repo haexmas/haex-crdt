@@ -70,7 +70,8 @@ Removed per table when the pass completes.
 | Reason | Detail | Meaning |
 |---|---|---|
 | `unknown_signer` | signer as the provider names it, if any | held until the provider knows the signer (FR-009) |
-| `awaiting_newer_write` | table | a resent column whose row is not back yet (R10) |
+
+(`awaiting_newer_write` was dropped during implementation, see R10.)
 
 `origin` and `hlc` of a held group are its delivery origin and delivery
 HLC (R6). The stored `changes` keep `delivered_at`.
@@ -93,8 +94,6 @@ change; decides delivery and progress only (R6).
 ```text
 received ──verdicts──┬─ any Invalid ─────────────► refused (Signature), progress passes
                      ├─ any UnknownSigner ───────► held (unknown_signer) ──retry──┐
-                     └─ all Valid ──► 0.6 classification                          │
-                                      ├─ resend, row absent ─► held (awaiting_newer_write) ──retry──┐
-                                      └─ … as in 0.6 (applied / held / refused Limit)               │
-                                         ◄──────────────────────────────────────────────────────────┘
+                     └─ all Valid ──► 0.6 classification (applied / held / refused Limit)
+                                         ◄────────────────────────────────────────┘
 ```

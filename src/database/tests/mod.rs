@@ -22,6 +22,10 @@
 //! - [`resend_delivery`], [`resend_prune`] — queued columns ship, page,
 //!   apply and progress as a delivery of the resending store, and go with
 //!   retention and their row
+//! - [`resend_conflict`], [`resend_order`], [`resend_concurrent`],
+//!   [`resend_replay`] — a row kept against an older delete reaches the
+//!   deleting store whole, in any order, once ([`resend_support`] has the
+//!   relay)
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
 //! - [`guarded`] — `write_guarded` / `read_guarded`: authorizer window,
@@ -72,8 +76,13 @@ mod partial_row;
 mod pk_update;
 mod progress;
 mod reinsert;
+mod resend_concurrent;
+mod resend_conflict;
 mod resend_delivery;
+mod resend_order;
 mod resend_prune;
+mod resend_replay;
+mod resend_support;
 mod signed_apply;
 mod signed_batch;
 mod signed_retry;

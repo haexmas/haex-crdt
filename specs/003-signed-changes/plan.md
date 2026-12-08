@@ -27,7 +27,8 @@ under its existing HLC, and queues every value for resend.
 A row kept against an older delete is no longer restamped. Its lost columns
 go into a resend queue and ship unchanged under a delivery stamp of the
 resending store. The receiving store accepts older columns of a row that
-came back, and holds a resend that overtakes the newer write.
+came back. A resend carries the row's newer columns too, so it brings the
+row back by itself in any order (research R10).
 
 The no-op provider is only available to tests.
 
@@ -158,7 +159,6 @@ Re-check after Phase 1: no change.
   (`src/crdt/hold/classify.rs`).
   - Verdict check first.
   - Origin and HLC taken from the delivery HLC.
-  - `AwaitingNewerWrite` for resends.
   - Callers: the engine and retry.
 - **Hold and refusal reasons:** `HeldReason`, `Refused`
   (`src/crdt/hold/mod.rs:120`, `:206`).
@@ -298,7 +298,7 @@ lives beside the other open steps in `database/`.
 5. **Delivery stamp:** `ColumnChange.delivered_at`, scanner cursor and
    origin filter, pagination, classification origin, progress.
 6. **Resend:** queue, fan-out queues instead of restamping, scanner
-   emission, shadow exemption, `AwaitingNewerWrite`, cleanup. The restamp
+   emission, shadow exemption, cleanup. The restamp
    goes (it requires #85 merged, or this branch rebased on it).
 7. **Upgrade pass:** signing, resend queueing, resumable record.
 8. **Model and convergence tests, cost test, README and upgrade notes.**

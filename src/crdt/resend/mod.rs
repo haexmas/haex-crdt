@@ -11,9 +11,9 @@
 
 mod store;
 
-pub(crate) use store::{due, prune, remove_row};
-#[allow(unused_imports)] // the delete fan-out queues from the next commit on
-pub(crate) use store::{queue, Entry};
+#[cfg(test)]
+pub(crate) use store::Entry;
+pub(crate) use store::{due, prune, queue, remove_row};
 
 #[cfg(test)]
 mod tests;

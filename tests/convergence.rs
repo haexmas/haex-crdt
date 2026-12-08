@@ -108,8 +108,8 @@ fn shared_pair(seed: &str) -> (Replica, Replica) {
 }
 
 /// Exchanges both replicas' own changes twice: a replica that keeps a row
-/// against the other's delete stamps it anew, and that write ships in the
-/// second round.
+/// against the other's delete queues it for resend, and that delivery ships
+/// in the second round.
 fn exchange(a: &Replica, b: &Replica) {
     for _ in 0..2 {
         let from_a = a.local_changes();
@@ -226,7 +226,6 @@ fn a_delete_and_an_older_concurrent_edit_converge_on_no_row() {
 }
 
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
 fn a_delete_and_a_newer_concurrent_edit_converge() {
     let (a, b) = shared_pair("INSERT INTO notes (id, title, body) VALUES ('n1', 't', 'b')");
     a.write("DELETE FROM notes WHERE id = 'n1'");

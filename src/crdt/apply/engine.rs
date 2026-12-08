@@ -23,8 +23,8 @@
 //!             1. delete-log groups
 //!             2. groups updating a row this batch deletes
 //!             (then: propagate inbound delete-log entries into the
-//!              target tables, seeing phase 2's row HLCs; a row a delete
-//!              loses to is stamped anew so it ships whole, see `resurrect`)
+//!              target tables, seeing phase 2's row HLCs; the columns of a
+//!              row a delete loses to are queued for resend, see `resurrect`)
 //!             3. every other group
 //!         per row group:
 //!             core structural checks + eligibility classification

@@ -4,7 +4,7 @@
 
 use super::super::*;
 use super::{source, Fixture};
-use crate::crdt::columns::{COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::scanner::{ColumnChange, ScanFilters};
 
 const NULLABLE: (&str, &str) = (
@@ -67,7 +67,8 @@ fn exchange(a: &Database, b: &Database) {
     let (from_a, from_b) = (own_changes(a, None), own_changes(b, None));
     a.apply_remote_changes(from_b).unwrap();
     b.apply_remote_changes(from_a).unwrap();
-    // The store that kept the row stamped it anew; that write ships next.
+    // The store that kept the row queued it for resend; that delivery ships
+    // next.
     let (from_a, from_b) = (own_changes(a, None), own_changes(b, None));
     a.apply_remote_changes(from_b).unwrap();
     b.apply_remote_changes(from_a).unwrap();
@@ -78,7 +79,6 @@ fn full_row(title: &str) -> Vec<Row> {
 }
 
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
 fn a_newer_edit_keeps_the_whole_row_on_the_deleting_store() {
     let (a, b) = shared(NULLABLE);
     write(&a, "DELETE FROM items WHERE id = 'a'");
@@ -95,7 +95,6 @@ fn a_newer_edit_keeps_the_whole_row_on_the_deleting_store() {
 }
 
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
 fn a_newer_edit_keeps_a_row_with_not_null_columns_on_the_deleting_store() {
     let (a, b) = shared(NOT_NULL);
     write(&a, "DELETE FROM items WHERE id = 'a'");
@@ -120,15 +119,14 @@ fn an_update_changing_no_value_loses_to_an_older_delete_on_both_stores() {
 }
 
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
-fn a_replayed_delete_does_not_stamp_the_kept_row_again() {
+fn a_replayed_delete_does_not_queue_the_kept_row_again() {
     let (a, b) = shared(NULLABLE);
     write(&a, "DELETE FROM items WHERE id = 'a'");
     write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
     let delete = own_changes(&a, None);
     exchange(&a, &b);
     let settled = own_changes(&b, None);
-    let cursor = crate::hlc_max(settled.iter().map(|c| c.hlc_timestamp.as_str()))
+    let cursor = crate::hlc_max(settled.iter().map(|c| c.delivery_hlc()))
         .unwrap()
         .to_string();
 
@@ -142,7 +140,6 @@ fn a_replayed_delete_does_not_stamp_the_kept_row_again() {
 /// shipped. A later local write of one of them must not ship the others,
 /// which it never wrote, over the whole row the other store sends back.
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
 fn a_write_on_the_brought_back_row_does_not_ship_the_columns_it_lacks() {
     let (a, b) = shared(NULLABLE);
     let seeded = own_changes(&a, None);
@@ -173,8 +170,8 @@ fn row_text(db: &Database, column: &str) -> Option<String> {
 }
 
 /// A row with a column this store never wrote (absent from its column-HLC
-/// map) gives a replayed delete nothing to stamp, so the replay leaves the
-/// row as it is.
+/// map) queues only the columns it wrote, and a replay leaves the row as
+/// it is.
 #[test]
 fn a_replayed_delete_leaves_a_row_with_an_unwritten_column_alone() {
     let (a, b) = (open(NULLABLE), open(NULLABLE));
@@ -199,38 +196,32 @@ fn a_replayed_delete_leaves_a_row_with_an_unwritten_column_alone() {
     assert_eq!(rows(&b), vec![("a".into(), Some("edited".into()), None)]);
 }
 
-/// A signature covers the column's HLC: the columns the restamp gives a new
-/// HLC lose theirs, the columns it leaves alone keep theirs.
+/// The kept row is resent, not stamped anew: every column ships again
+/// with the HLC and signature of its write (FR-017, FR-020).
 #[test]
-#[ignore = "a restamp leaves columns unsigned; resend replaces it in spec 003 phase 7 (T045)"]
-fn a_restamp_removes_the_signatures_of_the_columns_it_stamps() {
-    let a = open(NULLABLE);
-    let mut fixture = Fixture::with_source(source(&[NULLABLE]));
-    fixture.config.signature_provider = std::sync::Arc::new(super::EchoSignatureProvider);
-    let b = Database::open(fixture.config).unwrap();
-    write(
-        &a,
-        "INSERT INTO items (id, title, body) VALUES ('a', 't', 'b')",
-    );
-    let signed: Vec<ColumnChange> = own_changes(&a, None)
-        .into_iter()
-        .map(|mut change| {
-            change.sig = Some(serde_json::json!(format!("{}-sig", change.column_name)));
-            change
-        })
-        .collect();
-    b.apply_remote_changes(signed).unwrap();
+fn a_kept_row_ships_again_under_its_original_hlcs_and_signatures() {
+    let (a, b) = shared(NULLABLE);
+    let written = own_changes(&a, None);
     write(&a, "DELETE FROM items WHERE id = 'a'");
     write(&b, "UPDATE items SET title = 'edited' WHERE id = 'a'");
+    let edit = own_changes(&b, None);
 
     b.apply_remote_changes(own_changes(&a, None)).unwrap();
 
-    let sigs: serde_json::Value =
-        serde_json::from_str(&row_text(&b, COLUMN_SIGS_COLUMN).unwrap()).unwrap();
+    let resent: Vec<ColumnChange> = own_changes(&b, None)
+        .into_iter()
+        .filter(|c| c.delivered_at.is_some())
+        .collect();
+    let body = resent.iter().find(|c| c.column_name == "body").unwrap();
+    let original = written.iter().find(|c| c.column_name == "body").unwrap();
+    assert_eq!(body.hlc_timestamp, original.hlc_timestamp);
+    assert_eq!(body.sig, original.sig);
+    // The newer column travels with the delivery, so it brings the row back
+    // wherever it lands first.
+    let title = resent.iter().find(|c| c.column_name == "title").unwrap();
+    assert_eq!(title.hlc_timestamp, edit[0].hlc_timestamp);
     assert_eq!(
-        sigs.get("body"),
-        None,
-        "the restamped column kept its signature"
+        row_text(&b, HLC_TIMESTAMP_COLUMN),
+        Some(edit[0].hlc_timestamp.clone())
     );
-    assert_eq!(sigs.get("title"), Some(&serde_json::json!("title-sig")));
 }
