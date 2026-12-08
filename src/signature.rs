@@ -2,7 +2,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::scanner::ColumnChange;
-use crate::error::{Error, Result};
+use crate::error::Result;
+
+/// A provider's answer for one column signature.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Verdict {
+    /// The signature matches its signed data, and its signer belongs to
+    /// the vault.
+    Valid,
+    /// The signature names a signer the provider does not know (yet).
+    UnknownSigner,
+    /// The signature does not match, cannot be read, or its signer was
+    /// revoked.
+    Invalid,
+}
 
 /// Opaque author identity a provider may attach to its own signed writes.
 /// Treated as an opaque string by this crate; the consumer decides the shape
@@ -61,18 +74,28 @@ pub trait SignatureProvider: Send + Sync {
     /// through the same provider's [`SignatureProvider::verify_column`] on the receiving side.
     fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>>;
 
-    /// Verify a column change's signature against its preimage. Called by
+    /// Sign several preimages at once, in order. The crate calls this once
+    /// per transaction for the columns the transaction stamped, so a
+    /// provider can unlock a key once or use a batch interface. The default
+    /// signs each preimage with [`SignatureProvider::sign_column`].
+    fn sign_columns(&self, preimages: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
+        preimages
+            .iter()
+            .map(|preimage| self.sign_column(preimage))
+            .collect()
+    }
+
+    /// Check a column change's signature against its preimage. Called by
     /// [`crate::crdt::apply::apply_remote_changes`] during the preflight
     /// pass — before any write, and before the apply transaction is opened.
     /// `sig` is the raw JSON the change carried through the wire (the same
     /// value that [`ColumnChange::sig`] would carry on the scanner side).
     ///
-    /// Called only for changes whose `sig` is `Some(_)`, in batch order, and
-    /// only until the first failure. Returning `Err` refuses the whole batch
-    /// as [`crate::error::Error::SignatureVerificationFailed`]; because no
-    /// transaction is open yet, nothing was written and nothing is rolled
-    /// back.
-    fn verify_column(&self, preimage: &[u8], sig: &JsonValue) -> Result<()>;
+    /// Answers [`Verdict::Valid`] for a matching signature of a signer that
+    /// belongs to the vault, [`Verdict::UnknownSigner`] for a signer the
+    /// provider does not know (yet), and [`Verdict::Invalid`] for anything
+    /// else, including a revoked signer or a signature it cannot read.
+    fn verify_column(&self, preimage: &[u8], sig: &JsonValue) -> Verdict;
 
     /// The identity the provider uses for its own signed writes. Independent
     /// of any peer's author — not passed to [`SignatureProvider::verify_column`].
@@ -110,15 +133,15 @@ impl SignatureProvider for NoopSignatureProvider {
         Ok(Vec::new())
     }
 
-    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Verdict {
         // The apply pipeline only calls `verify_column` for changes whose
         // `sig` field is `Some(_)`. Reaching this method with a JSON-null
         // means the peer explicitly sent a null-payload signature; treat it
         // the same as an absent one (accept). Anything else is rejected.
         if sig.is_null() {
-            Ok(())
+            Verdict::Valid
         } else {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         }
     }
 

@@ -35,7 +35,7 @@ use super::*;
 use crate::device_id::StaticDeviceId;
 use crate::error::Result;
 use crate::migration::{MigrationName, StaticMigrationSource};
-use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
+use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider, Verdict};
 
 mod clock;
 mod crate_objects;
@@ -124,8 +124,8 @@ impl SignatureProvider for EchoSignatureProvider {
         Ok(preimage.to_vec())
     }
 
-    fn verify_column(&self, _preimage: &[u8], _sig: &serde_json::Value) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &serde_json::Value) -> Verdict {
+        Verdict::Valid
     }
 
     fn author_id(&self) -> AuthorId {

@@ -77,7 +77,7 @@ builds on. No change in behaviour yet.
   - create `src/crdt/sign/mod.rs`, declare it in `src/crdt/mod.rs`, and
     make the install backfill call it;
   - backfill tests stay green.
-- [ ] T006 Provider API in `src/signature.rs`, per
+- [X] T006 Provider API in `src/signature.rs`, per
   [contracts/api.md](contracts/api.md):
   - add `pub enum Verdict { Valid, UnknownSigner, Invalid }` (`Copy`, `Eq`,
     exported from `src/lib.rs`);

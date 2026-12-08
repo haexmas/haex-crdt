@@ -17,7 +17,9 @@ use crate::crdt::apply::{
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::ColumnChange;
 use crate::error::{Error, Result};
-use crate::signature::{AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider};
+use crate::signature::{
+    AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider, Verdict,
+};
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -39,7 +41,7 @@ impl SignatureProvider for RejectAt {
     fn sign_column(&self, _p: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _p: &[u8], sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, _p: &[u8], sig: &JsonValue) -> Verdict {
         let n = self.calls.fetch_add(1, Ordering::Relaxed);
         let target = sig
             .as_object()
@@ -47,9 +49,9 @@ impl SignatureProvider for RejectAt {
             .and_then(|v| v.as_u64())
             .map(|n| n as usize);
         if target == Some(self.fail_at) || n == self.fail_at {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         } else {
-            Ok(())
+            Verdict::Valid
         }
     }
     fn author_id(&self) -> AuthorId {
@@ -67,8 +69,8 @@ impl SignatureProvider for HookProvider {
     fn sign_column(&self, _p: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _p: &[u8], _sig: &JsonValue) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _p: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
     }
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()
@@ -186,8 +188,8 @@ fn accepted_sig_lands_in_column_sigs_json_map() {
         fn sign_column(&self, _p: &[u8]) -> Result<Vec<u8>> {
             Ok(Vec::new())
         }
-        fn verify_column(&self, _p: &[u8], _sig: &JsonValue) -> Result<()> {
-            Ok(())
+        fn verify_column(&self, _p: &[u8], _sig: &JsonValue) -> Verdict {
+            Verdict::Valid
         }
         fn author_id(&self) -> AuthorId {
             AuthorId::anonymous()
@@ -267,11 +269,11 @@ impl SignatureProvider for LegacyBlobSignatureProvider {
         Ok(Vec::new())
     }
 
-    fn verify_column(&self, preimage: &[u8], _sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, preimage: &[u8], _sig: &JsonValue) -> Verdict {
         if preimage == self.legacy_preimage {
-            Ok(())
+            Verdict::Valid
         } else {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         }
     }
 

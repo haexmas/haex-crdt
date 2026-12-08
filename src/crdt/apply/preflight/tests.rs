@@ -1,6 +1,6 @@
 use super::*;
 use crate::crdt::apply::signature_policy::SignatureApplyPolicy;
-use crate::signature::{AuthorId, NoopSignatureProvider};
+use crate::signature::{AuthorId, NoopSignatureProvider, Verdict};
 use serde_json::{json, Value as JsonValue};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -22,8 +22,8 @@ impl SignatureProvider for AllowingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
     }
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()
@@ -37,7 +37,7 @@ impl SignatureProvider for RejectingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Result<()> {
+    fn verify_column(&self, _preimage: &[u8], sig: &JsonValue) -> Verdict {
         let idx: usize = sig
             .as_object()
             .and_then(|m| m.get("idx"))
@@ -45,9 +45,9 @@ impl SignatureProvider for RejectingProvider {
             .map(|n| n as usize)
             .unwrap_or(usize::MAX);
         if idx == self.fail_at {
-            Err(Error::UnexpectedSignatureUnderNoop)
+            Verdict::Invalid
         } else {
-            Ok(())
+            Verdict::Valid
         }
     }
     fn author_id(&self) -> AuthorId {
@@ -136,8 +136,8 @@ impl SignatureProvider for RecordingProvider {
     fn sign_column(&self, _preimage: &[u8]) -> Result<Vec<u8>> {
         Ok(Vec::new())
     }
-    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
     }
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()

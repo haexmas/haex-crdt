@@ -56,7 +56,7 @@ pub use uhlc;
 pub use device_id::{DatabaseBootstrap, StaticDeviceId};
 pub use error::{Error, MigrationJournal, Result};
 pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};
-pub use signature::{AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider};
+pub use signature::{AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider, Verdict};
 
 pub use crdt::apply::{
     apply_remote_changes, apply_remote_changes_with, column_sig_preimage,

@@ -52,7 +52,7 @@ use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::is_safe_identifier;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
-use crate::signature::{RemoteChanges, SignatureProvider};
+use crate::signature::{RemoteChanges, SignatureProvider, Verdict};
 use std::str::FromStr;
 use uhlc::Timestamp;
 
@@ -162,9 +162,9 @@ pub fn verify_all_signatures(
             continue;
         };
         let preimage = column_sig_preimage(change);
-        let verified = provider.verify_column(&preimage, sig).is_ok()
+        let verified = provider.verify_column(&preimage, sig) == Verdict::Valid
             || legacy_column_sig_preimage(change)
-                .is_some_and(|legacy| provider.verify_column(&legacy, sig).is_ok());
+                .is_some_and(|legacy| provider.verify_column(&legacy, sig) == Verdict::Valid);
         if !verified {
             return Err(Error::SignatureVerificationFailed {
                 first_failed_change: idx,
