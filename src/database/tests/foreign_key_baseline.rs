@@ -140,6 +140,37 @@ fn violations_of_distinct_foreign_keys_to_the_same_parent_do_not_offset() {
 }
 
 #[test]
+fn a_rebuild_that_adds_a_foreign_key_to_a_table_with_an_orphan_passes() {
+    let fx = store_with_an_orphan();
+
+    // SQLite numbers foreign keys by their place in the definition: the new
+    // one renumbers the foreign key the orphan violates.
+    let db = reopen_with(
+        &fx,
+        &[
+            ITEMS,
+            TAGS,
+            NOTES,
+            (
+                "0004_tag_notes",
+                "CREATE TABLE __new_tags (id TEXT PRIMARY KEY NOT NULL, \
+                 item_id TEXT REFERENCES items(id) ON DELETE CASCADE, label TEXT, \
+                 note_id TEXT REFERENCES notes(id));
+--> statement-breakpoint
+INSERT INTO __new_tags (id, item_id, label) SELECT id, item_id, label FROM tags;
+--> statement-breakpoint
+DROP TABLE tags;
+--> statement-breakpoint
+ALTER TABLE __new_tags RENAME TO tags;",
+            ),
+        ],
+    )
+    .expect("the rebuild applies");
+
+    assert_eq!(tags(&db), 1);
+}
+
+#[test]
 fn rebuilding_a_table_that_holds_an_orphan_passes() {
     let fx = store_with_an_orphan();
 
