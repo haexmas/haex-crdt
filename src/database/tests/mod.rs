@@ -15,6 +15,19 @@
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
+//! - [`signed_writes`] — every path that writes signs what it stamps
+//! - [`sign_upgrade`], [`sign_upgrade_resume`], [`sign_upgrade_errors`] — a
+//!   store written before signatures is signed once on its first open
+//! - [`signed_write_errors`] — a write the provider cannot sign fails
+//! - [`signed_apply`], [`signed_retry`], [`signed_batch`] — a change that
+//!   does not verify refuses or holds only its own group
+//! - [`resend_delivery`], [`resend_prune`] — queued columns ship, page,
+//!   apply and progress as a delivery of the resending store, and go with
+//!   retention and their row
+//! - [`resend_conflict`], [`resend_order`], [`resend_concurrent`],
+//!   [`resend_replay`] — a row kept against an older delete reaches the
+//!   deleting store whole, in any order, once ([`resend_support`] has the
+//!   relay)
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
 //! - [`guarded`] — `write_guarded` / `read_guarded`: authorizer window,
@@ -35,7 +48,7 @@ use super::*;
 use crate::device_id::StaticDeviceId;
 use crate::error::Result;
 use crate::migration::{MigrationName, StaticMigrationSource};
-use crate::signature::{AuthorId, NoopSignatureProvider, SignatureProvider};
+use crate::signature::{AuthorId, SignatureProvider, TestSigner, Verdict};
 
 mod clock;
 mod crate_objects;
@@ -65,6 +78,21 @@ mod partial_row;
 mod pk_update;
 mod progress;
 mod reinsert;
+mod resend_concurrent;
+mod resend_conflict;
+mod resend_delivery;
+mod resend_order;
+mod resend_prune;
+mod resend_replay;
+mod resend_support;
+mod sign_upgrade;
+mod sign_upgrade_errors;
+mod sign_upgrade_resume;
+mod signed_apply;
+mod signed_batch;
+mod signed_retry;
+mod signed_write_errors;
+mod signed_writes;
 mod stamp;
 mod tx_control;
 mod write;
@@ -94,7 +122,7 @@ impl Fixture {
             key: SqlCipherKey::new("test-key"),
             create_if_missing: true,
             bootstrap: Arc::new(StaticDeviceId(device)),
-            signature_provider: Arc::new(NoopSignatureProvider),
+            signature_provider: Arc::new(TestSigner::new("vault")),
             migration_source,
             trigger_version: DEFAULT_TRIGGER_VERSION,
             max_transaction_bytes: crate::MAX_CRDT_TRANSACTION_BYTES,
@@ -124,13 +152,22 @@ impl SignatureProvider for EchoSignatureProvider {
         Ok(preimage.to_vec())
     }
 
-    fn verify_column(&self, _preimage: &[u8], _sig: &serde_json::Value) -> Result<()> {
-        Ok(())
+    fn verify_column(&self, _preimage: &[u8], _sig: &serde_json::Value) -> Verdict {
+        Verdict::Valid
     }
 
     fn author_id(&self) -> AuthorId {
         AuthorId::anonymous()
     }
+}
+
+/// `change` signed by a member of the fixtures' vault, as a peer signs what
+/// it ships.
+pub(super) fn signed(mut change: crate::ColumnChange) -> crate::ColumnChange {
+    let preimage = crate::crdt::apply::column_sig_preimage(&change);
+    let sig = TestSigner::new("vault").sign_column(&preimage).unwrap();
+    change.sig = Some(serde_json::json!(hex(&sig)));
+    change
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {

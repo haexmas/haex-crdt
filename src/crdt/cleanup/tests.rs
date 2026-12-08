@@ -47,6 +47,8 @@ fn setup_cleanup_db() -> Connection {
          );"
     ))
     .unwrap();
+    conn.execute_batch(include_str!("../../db/migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
     conn
 }
 

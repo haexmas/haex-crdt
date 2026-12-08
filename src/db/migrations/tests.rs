@@ -7,6 +7,7 @@ use rusqlite::Connection;
 
 mod held_tables;
 mod legacy;
+mod resend_table;
 mod statements;
 
 use super::bootstrap::CRATE_MIGRATIONS;

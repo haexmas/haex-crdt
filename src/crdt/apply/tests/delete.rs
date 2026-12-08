@@ -11,7 +11,7 @@ use super::{change, create_crdt_table, make_fixture};
 use crate::crdt::apply::{apply_remote_changes, SignatureApplyPolicy};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hold::HeldReason;
-use crate::signature::NoopSignatureProvider;
+use crate::signature::TestSigner;
 
 const HLC1: &str = "0000000000000001/abcdef0000000000000000000000";
 const HLC2: &str = "0000000000000002/abcdef0000000000000000000000";
@@ -22,7 +22,7 @@ fn insert_target(conn: &mut rusqlite::Connection, hlc: &crate::crdt::hlc::HlcSer
         conn,
         vec![change("items", "r1", "body", HLC1, json!("original"))],
         hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 }
@@ -33,7 +33,7 @@ fn delete_log_change(
     col: &str,
     val: serde_json::Value,
 ) -> crate::crdt::scanner::ColumnChange {
-    crate::crdt::scanner::ColumnChange {
+    super::resign(crate::crdt::scanner::ColumnChange {
         table_name: DELETED_ROWS_TABLE.to_string(),
         row_pks: format!(r#"{{"id":"{delete_id}"}}"#),
         column_name: col.to_string(),
@@ -41,7 +41,8 @@ fn delete_log_change(
         value: val,
         device_id: String::new(),
         sig: None,
-    }
+        delivered_at: None,
+    })
 }
 
 // A haex_deleted_rows entry is one row with several columns: id (PK),
@@ -71,7 +72,7 @@ fn delete_log_entry_fans_out_to_target_row() {
         &mut conn,
         delete_log_batch("del-1", "items", "r1", HLC2),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -106,7 +107,7 @@ fn delete_log_does_not_propagate_when_target_row_is_strictly_newer() {
         &mut conn,
         vec![change("items", "r1", "body", HLC3, json!("kept"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -115,7 +116,7 @@ fn delete_log_does_not_propagate_when_target_row_is_strictly_newer() {
         &mut conn,
         delete_log_batch("del-1", "items", "r1", HLC2),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.skipped_delete_target_newer, 1);
@@ -141,7 +142,7 @@ fn insert_shadowed_by_prior_delete_is_suppressed_and_counted() {
         &mut conn,
         delete_log_batch("del-1", "items", "r1", HLC2),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -150,7 +151,7 @@ fn insert_shadowed_by_prior_delete_is_suppressed_and_counted() {
         &mut conn,
         vec![change("items", "r1", "body", HLC1, json!("resurrected"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(
@@ -178,7 +179,7 @@ fn insert_strictly_newer_than_all_deletes_wins_and_lands() {
         &mut conn,
         delete_log_batch("del-1", "items", "r1", HLC1),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -186,7 +187,7 @@ fn insert_strictly_newer_than_all_deletes_wins_and_lands() {
         &mut conn,
         vec![change("items", "r1", "body", HLC3, json!("legit-repost"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.applied, 1);
@@ -224,7 +225,7 @@ fn null_delete_hlc_is_skipped_without_aborting_apply() {
             json!("ignored"),
         )],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
     assert_eq!(report.report.held, 1);
@@ -262,7 +263,7 @@ fn target_delete_error_rolls_back_the_delete_log_apply() {
         &mut conn,
         delete_log_batch("del-rollback", "items", "r1", HLC2),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .is_err());
 
@@ -298,7 +299,7 @@ fn delete_target_without_crdt_metadata_is_skipped() {
         &mut conn,
         delete_log_batch("del-plain", "plain_items", "r1", HLC2),
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -320,7 +321,7 @@ fn delete_and_insert_reusing_a_unique_value_apply_in_one_batch() {
         &mut conn,
         vec![change("items", "r1", "code", HLC1, json!("X"))],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -330,7 +331,7 @@ fn delete_and_insert_reusing_a_unique_value_apply_in_one_batch() {
         &mut conn,
         batch,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -355,7 +356,7 @@ fn older_insert_and_newer_delete_in_one_batch_leave_no_row() {
         &mut conn,
         batch,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -377,7 +378,7 @@ fn newer_reinsert_survives_an_older_delete_in_one_batch() {
             change("items", "r1", "note", HLC1, json!("preserve me")),
         ],
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 
@@ -387,7 +388,7 @@ fn newer_reinsert_survives_an_older_delete_in_one_batch() {
         &mut conn,
         batch,
         &hlc,
-        &mut SignatureApplyPolicy::new(&NoopSignatureProvider),
+        &mut SignatureApplyPolicy::new(&TestSigner::new("local")),
     )
     .unwrap();
 

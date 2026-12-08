@@ -56,6 +56,8 @@ fn setup_bookkeeping(conn: &Connection) {
          );"
     ))
     .expect("bookkeeping tables");
+    conn.execute_batch(include_str!("../migrations/sql/0005_resend.sql"))
+        .expect("resend queue");
 }
 
 fn create_synced_table(conn: &Connection, name: &str) {
