@@ -1,168 +1,12 @@
-//! What the model generates: local writes over a few shared row ids, sync
-//! steps between replicas, and restarts; plus a plain SQLite store that runs
-//! the same writes one after another as the reference.
-//!
-//! Two tables: `notes` with nullable columns, and `tags`, whose NOT NULL
-//! `note_id` references a note with `ON DELETE CASCADE`, so a deleted note
-//! takes its tags along locally while a peer applies with foreign keys off.
+//! What the model generates: local writes ([`crate::ops`]), sync steps
+//! between replicas, and restarts; plus a plain SQLite store that runs the
+//! same writes one after another as the reference.
 
-use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::{params_from_iter, Connection};
 use proptest::prelude::*;
 
-/// The consumer migrations, one statement each.
-pub const MIGRATIONS: [(&str, &str); 2] = [
-    (
-        "0001_notes",
-        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, n INTEGER);",
-    ),
-    (
-        "0002_tags",
-        "CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL, \
-         note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, label TEXT NOT NULL);",
-    ),
-];
-pub const SELECT_NOTES: &str = "SELECT id, title, n FROM notes ORDER BY id";
-pub const SELECT_TAGS: &str = "SELECT id, note_id, label FROM tags ORDER BY id";
-
-pub type Row = (String, Option<String>, Option<i64>);
-pub type TagRow = (String, String, String);
-
-/// Everything a replica holds, compared across replicas.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct State {
-    pub notes: Vec<Row>,
-    pub tags: Vec<TagRow>,
-}
-
-impl State {
-    /// Builds the state from the raw rows of [`SELECT_NOTES`] and
-    /// [`SELECT_TAGS`], whichever store they were read from.
-    pub fn from_rows(
-        notes: Vec<(String, Value, Value)>,
-        tags: Vec<(String, Value, Value)>,
-    ) -> Self {
-        let text = |value: Value| match value {
-            Value::Text(text) => Some(text),
-            Value::Null => None,
-            other => panic!("expected TEXT or NULL, got {other:?}"),
-        };
-        let integer = |value: Value| match value {
-            Value::Integer(n) => Some(n),
-            Value::Null => None,
-            other => panic!("expected INTEGER or NULL, got {other:?}"),
-        };
-        State {
-            notes: notes
-                .into_iter()
-                .map(|(id, title, n)| (id, text(title), integer(n)))
-                .collect(),
-            tags: tags
-                .into_iter()
-                .map(|(id, note, label)| {
-                    (
-                        id,
-                        text(note).expect("note_id is NOT NULL"),
-                        text(label).expect("label is NOT NULL"),
-                    )
-                })
-                .collect(),
-        }
-    }
-}
-
-/// Few ids and values, so replicas keep writing the same cells.
-const IDS: [&str; 3] = ["r0", "r1", "r2"];
-const TITLES: [&str; 3] = ["a", "b", "c"];
-const TAG_IDS: [&str; 2] = ["t0", "t1"];
-const LABELS: [&str; 2] = ["x", "y"];
-
-#[derive(Debug, Clone)]
-pub enum Op {
-    /// `INSERT … ON CONFLICT DO NOTHING`: creates the row only if it is absent.
-    Insert {
-        id: usize,
-        title: Option<usize>,
-        n: Option<i64>,
-    },
-    /// `INSERT … ON CONFLICT DO UPDATE SET title`: an upsert of one column.
-    Upsert {
-        id: usize,
-        title: Option<usize>,
-    },
-    SetTitle {
-        id: usize,
-        title: Option<usize>,
-    },
-    SetN {
-        id: usize,
-        n: Option<i64>,
-    },
-    Delete {
-        id: usize,
-    },
-    /// Tags note `note` if the note exists here (the foreign key holds
-    /// locally) and the tag does not.
-    Tag {
-        id: usize,
-        note: usize,
-        label: usize,
-    },
-    Relabel {
-        id: usize,
-        label: usize,
-    },
-    Untag {
-        id: usize,
-    },
-}
-
-fn label(label: &usize) -> Value {
-    Value::Text(LABELS[*label].to_string())
-}
-
-impl Op {
-    pub fn sql(&self) -> (&'static str, Vec<Value>) {
-        let id = |id: &usize| Value::Text(IDS[*id].to_string());
-        let title =
-            |t: &Option<usize>| t.map_or(Value::Null, |t| Value::Text(TITLES[t].to_string()));
-        let n = |n: &Option<i64>| n.map_or(Value::Null, Value::Integer);
-        let tag = |t: &usize| Value::Text(TAG_IDS[*t].to_string());
-        match self {
-            Op::Insert {
-                id: i,
-                title: t,
-                n: v,
-            } => (
-                "INSERT INTO notes (id, title, n) VALUES (?1, ?2, ?3) ON CONFLICT(id) DO NOTHING",
-                vec![id(i), title(t), n(v)],
-            ),
-            Op::Upsert { id: i, title: t } => (
-                "INSERT INTO notes (id, title) VALUES (?1, ?2) \
-                 ON CONFLICT(id) DO UPDATE SET title = excluded.title",
-                vec![id(i), title(t)],
-            ),
-            Op::SetTitle { id: i, title: t } => (
-                "UPDATE notes SET title = ?2 WHERE id = ?1",
-                vec![id(i), title(t)],
-            ),
-            Op::SetN { id: i, n: v } => {
-                ("UPDATE notes SET n = ?2 WHERE id = ?1", vec![id(i), n(v)])
-            }
-            Op::Delete { id: i } => ("DELETE FROM notes WHERE id = ?1", vec![id(i)]),
-            Op::Tag { id: t, note, label } => (
-                "INSERT INTO tags (id, note_id, label) SELECT ?1, ?2, ?3 \
-                 WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?2) ON CONFLICT(id) DO NOTHING",
-                vec![tag(t), id(note), self::label(label)],
-            ),
-            Op::Relabel { id: t, label } => (
-                "UPDATE tags SET label = ?2 WHERE id = ?1",
-                vec![tag(t), self::label(label)],
-            ),
-            Op::Untag { id: t } => ("DELETE FROM tags WHERE id = ?1", vec![tag(t)]),
-        }
-    }
-}
+use crate::ops::{op, Op, BODIES, HASHES, IDS, TAG_IDS, TITLES};
+use crate::schema::{values, State, MIGRATIONS, TABLES};
 
 #[derive(Debug, Clone)]
 pub enum Step {
@@ -196,22 +40,6 @@ pub enum Step {
     },
 }
 
-fn op(n_ids: usize) -> impl Strategy<Value = Op> {
-    let id = 0..n_ids;
-    let title = proptest::option::of(0..TITLES.len());
-    let n = proptest::option::of(0i64..3);
-    prop_oneof![
-        3 => (id.clone(), title.clone(), n.clone()).prop_map(|(id, title, n)| Op::Insert { id, title, n }),
-        1 => (id.clone(), title.clone()).prop_map(|(id, title)| Op::Upsert { id, title }),
-        3 => (id.clone(), title).prop_map(|(id, title)| Op::SetTitle { id, title }),
-        2 => (id.clone(), n).prop_map(|(id, n)| Op::SetN { id, n }),
-        2 => id.clone().prop_map(|id| Op::Delete { id }),
-        2 => (0..TAG_IDS.len(), id, 0..LABELS.len()).prop_map(|(id, note, label)| Op::Tag { id, note, label }),
-        2 => (0..TAG_IDS.len(), 0..LABELS.len()).prop_map(|(id, label)| Op::Relabel { id, label }),
-        1 => (0..TAG_IDS.len()).prop_map(|id| Op::Untag { id }),
-    ]
-}
-
 /// A step for `replicas` replicas; `relay` picks push/pull over exchange.
 fn step(replicas: usize, relay: bool) -> impl Strategy<Value = Step> {
     let r = 0..replicas;
@@ -223,7 +51,7 @@ fn step(replicas: usize, relay: bool) -> impl Strategy<Value = Step> {
         proptest::option::of(0i64..3),
     )
         .prop_map(|(id, title, n)| vec![Op::Delete { id }, Op::Insert { id, title, n }]);
-    let ops = prop_oneof![4 => proptest::collection::vec(op(IDS.len()), 1..=3), 1 => recreate];
+    let ops = prop_oneof![4 => proptest::collection::vec(op(), 1..=3), 1 => recreate];
     let write = (r.clone(), ops).prop_map(|(replica, ops)| Step::Write { replica, ops });
     let restart = r.clone().prop_map(|replica| Step::Restart { replica });
     if relay {
@@ -266,7 +94,12 @@ pub fn seed() -> Vec<Op> {
         note: id,
         label: 0,
     });
-    notes.chain(tags).collect()
+    let attachments = (0..HASHES.len()).map(|hash| Op::Attach {
+        owner: 0,
+        hash,
+        body: Some(hash % BODIES.len()),
+    });
+    notes.chain(tags).chain(attachments).collect()
 }
 
 pub fn scenario(relay: bool) -> impl Strategy<Value = Scenario> {
@@ -304,13 +137,19 @@ impl Reference {
     }
 
     pub fn state(&self) -> State {
-        let select = |sql: &str| -> Vec<(String, Value, Value)> {
-            let mut stmt = self.0.prepare(sql).expect("reference select");
-            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                .expect("reference rows")
-                .collect::<Result<_, _>>()
-                .expect("reference row")
-        };
-        State::from_rows(select(SELECT_NOTES), select(SELECT_TAGS))
+        State(
+            TABLES
+                .iter()
+                .map(|(table, sql)| {
+                    let mut stmt = self.0.prepare(sql).expect("reference select");
+                    let rows = stmt
+                        .query_map([], values)
+                        .expect("reference rows")
+                        .collect::<Result<_, _>>()
+                        .expect("reference row");
+                    (*table, rows)
+                })
+                .collect(),
+        )
     }
 }

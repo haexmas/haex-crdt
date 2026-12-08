@@ -12,7 +12,8 @@ use std::collections::HashSet;
 use haex_crdt::{compare_hlc_strings, paginate_changes, ColumnChange};
 
 use crate::replica::Replica;
-use crate::scenario::{State, Step};
+use crate::scenario::Step;
+use crate::schema::State;
 
 /// Rounds a settle may take before the sync counts as never going quiet.
 const MAX_SETTLE_ROUNDS: usize = 6;

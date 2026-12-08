@@ -1,31 +1,25 @@
 //! One replica of the model: a SQLCipher store on its own file, reopened in
 //! place on a restart, with the operations a sync transport needs.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::ToSql;
 use haex_crdt::{
     ColumnChange, Database, DatabaseConfig, MigrationName, NoopSignatureProvider, ScanFilters,
-    SkipReason, SqlCipherKey, StaticDeviceId, StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
+    SqlCipherKey, StaticDeviceId, StaticMigrationSource, DEFAULT_TRIGGER_VERSION,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use crate::scenario::{Op, State, MIGRATIONS, SELECT_NOTES, SELECT_TAGS};
+use crate::ops::Op;
+use crate::schema::{values, State, MIGRATIONS, TABLES};
 
 pub struct Replica {
     _dir: TempDir,
     config: DatabaseConfig,
     db: Option<Database>,
     pub device: Uuid,
-    /// Received changes a constraint refused, offered again with the next
-    /// batch, as the apply contract asks of a consumer: a row whose NOT
-    /// NULL cells were last written in different transactions can arrive
-    /// across several pages, and only the batch holding them all creates it.
-    held: RefCell<Vec<ColumnChange>>,
 }
 
 impl Replica {
@@ -55,7 +49,6 @@ impl Replica {
             config,
             db: Some(db),
             device,
-            held: RefCell::default(),
         }
     }
 
@@ -91,8 +84,10 @@ impl Replica {
         let tables = if own_only {
             db.scan_dirty_tables().expect("scan dirty tables")
         } else {
-            ["notes", "tags", "haex_deleted_rows"]
-                .into_iter()
+            TABLES
+                .iter()
+                .map(|(table, _)| *table)
+                .chain(["haex_deleted_rows"])
                 .map(str::to_owned)
                 .collect()
         };
@@ -109,41 +104,43 @@ impl Replica {
             .collect()
     }
 
-    /// Applies `changes` together with the changes held from earlier
-    /// batches, and holds what a constraint refuses this time.
+    /// Applies `changes`. The store holds what cannot apply yet by itself
+    /// and retries it with every later batch; nothing is refused, since the
+    /// model stays far below the hold limits.
     pub fn apply(&self, changes: Vec<ColumnChange>) {
-        let mut batch = self.held.take();
-        batch.extend(changes);
-        if batch.is_empty() {
+        if changes.is_empty() {
             return;
         }
         let outcome = self
             .db()
-            .apply_remote_changes(batch.clone())
-            .unwrap_or_else(|err| panic!("applying {batch:#?} failed: {err}"));
-        let held = outcome
-            .skipped
-            .iter()
-            .filter(|skipped| matches!(skipped.reason, SkipReason::Constraint(_)))
-            .map(|skipped| batch[skipped.input_index].clone())
-            .collect();
-        self.held.replace(held);
+            .apply_remote_changes(changes.clone())
+            .unwrap_or_else(|err| panic!("applying {changes:#?} failed: {err}"));
+        assert_eq!(
+            outcome.report.refused, 0,
+            "a hold limit refused part of {changes:#?}"
+        );
     }
 
-    /// True while a change waits for the rest of its row.
-    pub fn holds_changes(&self) -> bool {
-        !self.held.borrow().is_empty()
+    /// The transaction groups the store still holds back.
+    pub fn held(&self) -> Vec<haex_crdt::HeldGroup> {
+        self.db().held_groups().expect("held groups")
     }
 
     pub fn state(&self) -> State {
-        let select = |sql: &str| -> Vec<(String, Value, Value)> {
-            self.db()
-                .read(|ro| {
-                    ro.query_map(sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-                        .map_err(haex_crdt::Error::from)
+        let db = self.db();
+        State(
+            TABLES
+                .iter()
+                .map(|(table, sql)| {
+                    let rows = db
+                        .read(|ro| {
+                            ro.query_map(sql, [], values)
+                                .map_err(haex_crdt::Error::from)
+                        })
+                        .expect("read rows");
+                    (*table, rows)
                 })
-                .expect("read rows")
-        };
-        State::from_rows(select(SELECT_NOTES), select(SELECT_TAGS))
+                .collect(),
+        )
     }
 }
