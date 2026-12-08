@@ -113,12 +113,23 @@ fn bulk_write_cost() {
     );
 }
 
+/// Switches signing back on when dropped, also by a panic, before the
+/// next measurement takes the lock.
+struct SigningBackOn;
+
+impl Drop for SigningBackOn {
+    fn drop(&mut self) {
+        disable_signing_for_cost_measurement(false);
+    }
+}
+
 /// SC-005: signing through a free provider against signing switched off,
 /// in alternating runs.
 #[test]
 #[ignore = "measurement; run in release mode with --ignored --nocapture"]
 fn signing_overhead() {
     let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _back_on = SigningBackOn;
     let mut signed = Vec::with_capacity(RUNS);
     let mut unsigned = Vec::with_capacity(RUNS);
     for _ in 0..RUNS {
