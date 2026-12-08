@@ -59,6 +59,11 @@ tempfile = "3"
 # `with_connection` for the local writes. Gated behind `raw-connection`
 # because the writes route through the raw `rusqlite::Connection`.
 [[test]]
+name = "apply_cost"
+path = "tests/apply_cost.rs"
+required-features = ["raw-connection"]
+
+[[test]]
 name = "end_to_end"
 path = "tests/end_to_end.rs"
 required-features = ["raw-connection"]
