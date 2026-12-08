@@ -21,6 +21,17 @@ store can take it:
 - **A constraint that may clear later.** A `UNIQUE` value still taken by a
   row whose change is on its way, or a `CHECK` a later migration relaxes.
 
+A transaction group always arrives whole; the gaps are between groups. The
+store keeps only the newest HLC of each cell, and the scanner ships every
+cell with that HLC. A group is therefore what is left of a transaction now,
+not the transaction as it happened: when a later transaction changed a cell
+of a row, that cell travels in the later group. The insert of one row can so
+be spread over several groups, each complete in itself. In one batch the
+crate merges them per row, but across batches (a page or chunk boundary, two
+pulls, or one of the groups held for another reason) the earlier group
+arrives without the cell. Schema reaches a store on its own path too: a
+migration can run after the data written against it arrives.
+
 Today the crate applies what it can and reports the rest as skipped. Since
 0.5 the default policy skips a row whose write fails a constraint instead of
 aborting the batch. A skipped change is gone: the sender has moved its own
