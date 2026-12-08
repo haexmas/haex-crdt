@@ -19,7 +19,7 @@ pub trait HoldPolicy: Send + Sync {
     /// Asked for every group when it is classified: on apply, on every
     /// retry, also the automatic one after a migration. Read-only view of
     /// the transaction.
-    fn hold(&self, conn: &rusqlite::Connection, group: &GroupView<'_>) -> Option<Hold> { None }
+    fn hold(&self, conn: &rusqlite::Connection, group: &GroupView<'_>) -> Result<Option<Hold>> { Ok(None) }
 }
 
 pub enum Hold {
@@ -55,13 +55,21 @@ impl Database {
     pub fn apply_remote_changes(&self, changes: RemoteChanges) -> Result<ApplyOutcome>;
 }
 
-/// Free function: gains `options`.
+/// Free function: unchanged signature, default `HoldOptions`.
 pub fn apply_remote_changes(
     conn: &mut Connection,
     changes: RemoteChanges,
     hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
-    options: HoldOptions<'_>,     // limits + hold policy
+) -> Result<ApplyOutcome>;
+
+/// New: the same with explicit options (limits + hold policy).
+pub fn apply_remote_changes_with(
+    conn: &mut Connection,
+    changes: RemoteChanges,
+    hlc_service: &HlcService,
+    policy: &mut dyn ApplyPolicy,
+    options: HoldOptions<'_>,
 ) -> Result<ApplyOutcome>;
 
 pub struct ApplyOutcome {

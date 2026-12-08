@@ -67,6 +67,7 @@ use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
+use crate::crdt::hold::HoldOptions;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::get_table_schema;
 use crate::db::core::ValueConverter;
@@ -75,15 +76,30 @@ use crate::error::{Error, Result};
 use crate::signature::RemoteChanges;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
-/// Apply a batch of remote column changes atomically. See the module docs
-/// for the sequence and the plan §4.2 trust contract, and `policy.rs` for
-/// the extension points and their usage contract.
+/// Apply a batch of remote column changes atomically, with the default
+/// [`HoldOptions`]: no hold policy, default limits. See
+/// [`apply_remote_changes_with`].
 pub fn apply_remote_changes(
     conn: &mut Connection,
     changes: RemoteChanges,
     hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
 ) -> Result<ApplyOutcome> {
+    apply_remote_changes_with(conn, changes, hlc_service, policy, HoldOptions::default())
+}
+
+/// Apply a batch of remote column changes atomically. See the module docs
+/// for the sequence and the plan §4.2 trust contract, and `policy.rs` for
+/// the extension points and their usage contract. `options` sets what the
+/// store may hold of groups that cannot apply yet (spec 002).
+pub fn apply_remote_changes_with(
+    conn: &mut Connection,
+    changes: RemoteChanges,
+    hlc_service: &HlcService,
+    policy: &mut dyn ApplyPolicy,
+    options: HoldOptions<'_>,
+) -> Result<ApplyOutcome> {
+    let _ = options;
     // Every check that can refuse this batch runs here, to completion,
     // before a transaction exists — so a refusal provably wrote nothing.
     preflight_batch(&changes, policy)?;

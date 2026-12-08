@@ -83,6 +83,8 @@ fn config(
         trigger_version: DEFAULT_TRIGGER_VERSION,
         max_transaction_bytes: haex_crdt::MAX_CRDT_TRANSACTION_BYTES,
         max_value_bytes: haex_crdt::MAX_VALUE_BYTES,
+        hold_limits: haex_crdt::HoldLimits::default(),
+        hold_policy: std::sync::Arc::new(haex_crdt::NoHoldPolicy),
     }
 }
 

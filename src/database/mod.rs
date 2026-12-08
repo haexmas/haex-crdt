@@ -69,7 +69,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 use uuid::Uuid;
 
-use crate::crdt::apply::{apply_remote_changes, ApplyOutcome, SignatureApplyPolicy};
+use crate::crdt::apply::{apply_remote_changes_with, ApplyOutcome, SignatureApplyPolicy};
 use crate::crdt::cleanup::{cleanup_deleted_rows, CleanupResult, RetentionPolicy};
 use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::{
@@ -101,6 +101,8 @@ struct DatabaseInner {
     device_uuid: Uuid,
     max_transaction_bytes: usize,
     max_value_bytes: usize,
+    hold_limits: HoldLimits,
+    hold_policy: Arc<dyn HoldPolicy>,
     /// Advisory file lock guarding the DB from cross-process concurrent
     /// mounts. Held for the lifetime of every clone of this `Database`;
     /// dropping the last clone releases the OS-level lock via `Drop`.
@@ -111,6 +113,7 @@ struct DatabaseInner {
 
 // Trait re-import to keep the `Arc<dyn ...>` field readable above without a
 // full path.
+use crate::crdt::hold::{HoldLimits, HoldOptions, HoldPolicy};
 use crate::migration::MigrationSource;
 
 impl Database {
@@ -180,6 +183,8 @@ impl Database {
                 device_uuid,
                 max_transaction_bytes: config.max_transaction_bytes,
                 max_value_bytes: config.max_value_bytes,
+                hold_limits: config.hold_limits,
+                hold_policy: config.hold_policy,
                 lock,
             }),
         })
@@ -285,7 +290,11 @@ impl Database {
         let provider = Arc::clone(&self.inner.signature_provider);
         self.with_locked_conn(|conn| {
             let mut policy = SignatureApplyPolicy::new(provider.as_ref());
-            apply_remote_changes(conn, changes, &self.inner.hlc, &mut policy)
+            let options = HoldOptions {
+                limits: self.inner.hold_limits,
+                policy: self.inner.hold_policy.as_ref(),
+            };
+            apply_remote_changes_with(conn, changes, &self.inner.hlc, &mut policy, options)
         })
     }
 

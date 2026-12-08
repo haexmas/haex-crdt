@@ -184,5 +184,6 @@ then drops its tables.
 `ApplyReport::skipped_unknown_table` and `skipped_unknown_column`,
 `SkipReason::MissingTable` and `UnknownColumn` go: those changes are held
 now. `ConstraintDecision` gains `Hold`, which `SignatureApplyPolicy`
-returns. `apply_remote_changes` (the free function) takes the hold options.
+returns. The free function `apply_remote_changes` keeps its signature with
+default hold options; `apply_remote_changes_with` takes them explicitly.
 `DatabaseConfig` gains two fields. The release is `0.6.0`.

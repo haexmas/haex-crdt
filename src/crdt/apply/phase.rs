@@ -177,7 +177,9 @@ fn report_refused(
     };
     let columns = written_columns(&plan.staged);
     match policy.on_constraint(tx, row_write(plan, &columns), violation, &error)? {
-        ConstraintDecision::SkipRow => {
+        // Until the restart of spec 002 lands, a hold drops the row as a
+        // skip does.
+        ConstraintDecision::SkipRow | ConstraintDecision::Hold => {
             outcome.report.skipped_constraint += plan.staged.len();
             for s in &plan.staged {
                 outcome.skipped.push(SkippedChange {

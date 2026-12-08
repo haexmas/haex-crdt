@@ -13,6 +13,8 @@
 //! needs to correlate a skip back to its own bookkeeping (e.g. a recovery
 //! marker keyed by row identity).
 
+use crate::crdt::hold::GroupOutcome;
+
 /// Per-call apply outcome. All fields count individual `ColumnChange` records
 /// unless noted otherwise.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,6 +70,18 @@ pub struct ApplyReport {
     /// [`Self::skipped_stale`], which counts a loss against the value already
     /// persisted from a previous call.
     pub skipped_superseded_in_batch: usize,
+    /// Changes of transaction groups held after the call: new ones, and
+    /// retried ones still blocked (see [`ApplyOutcome::groups`]).
+    pub held: usize,
+    /// Changes of groups held before and applied by this call. Their
+    /// writes are also counted in [`Self::applied`] and the skip counters.
+    pub released: usize,
+    /// Changes of held groups discarded because every row they write was
+    /// deleted.
+    pub discarded: usize,
+    /// Changes of groups refused because their hold scope is full: neither
+    /// applied nor held, sent again by a later pull.
+    pub refused: usize,
 }
 
 /// [`ApplyReport`] plus the indexed detail a consumer needs to correlate a
@@ -78,6 +92,9 @@ pub struct ApplyReport {
 pub struct ApplyOutcome {
     pub report: ApplyReport,
     pub skipped: Vec<SkippedChange>,
+    /// The transaction groups this call held, released, discarded or
+    /// refused (spec 002).
+    pub groups: GroupOutcome,
 }
 
 /// One skipped `ColumnChange`, named by its position in the original,

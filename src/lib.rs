@@ -59,10 +59,11 @@ pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};
 pub use signature::{AuthorId, NoopSignatureProvider, RemoteChanges, SignatureProvider};
 
 pub use crdt::apply::{
-    apply_remote_changes, column_sig_preimage, column_sig_preimage_from_parts,
-    delete_shadows_insert, should_propagate_delete, ApplyOutcome, ApplyPolicy, ApplyReport,
-    ColumnDecision, ConstraintDecision, IndexedChange, RowDecision, RowInput, RowWrite,
-    SignatureApplyPolicy, SignatureWrite, SkipReason, SkippedChange, WrittenColumn,
+    apply_remote_changes, apply_remote_changes_with, column_sig_preimage,
+    column_sig_preimage_from_parts, delete_shadows_insert, should_propagate_delete, ApplyOutcome,
+    ApplyPolicy, ApplyReport, ColumnDecision, ConstraintDecision, IndexedChange, RowDecision,
+    RowInput, RowWrite, SignatureApplyPolicy, SignatureWrite, SkipReason, SkippedChange,
+    WrittenColumn,
 };
 pub use crdt::cleanup::{
     cleanup_deleted_rows, compute_cutoff, get_crdt_stats, with_fk_disabled, CleanupResult,
@@ -71,6 +72,10 @@ pub use crdt::cleanup::{
 pub use crdt::hlc::{
     compare_hlc_strings, hlc_is_from_node, hlc_is_newer, hlc_just_below, hlc_max, hlc_min,
     hlc_origin, remote_hlc_drift, HlcError, HlcService, MAX_REMOTE_HLC_DRIFT,
+};
+pub use crdt::hold::{
+    GroupOutcome, GroupRef, GroupView, HeldGroup, HeldReason, Hold, HoldLimits, HoldOptions,
+    HoldPolicy, NoHoldPolicy, Refused, DEFAULT_HOLD_LIMIT_BYTES,
 };
 pub use crdt::scanner::{
     paginate_changes, scan_dirty_tables, scan_table_for_local_changes, ColumnChange, Paginable,
