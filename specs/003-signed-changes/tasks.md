@@ -68,7 +68,7 @@ builds on. No change in behaviour yet.
   `src/crdt/scanner/paginate.rs`, unchanged.
   - Keep the re-exports.
   - Existing tests stay green.
-- [ ] T005 [P] Draw `build_column_sigs_json`
+- [X] T005 [P] Draw `build_column_sigs_json`
   (`src/database/install.rs:293`) out into a new `src/crdt/sign/json.rs`:
   - `pub(crate) fn sign_columns_json(provider, table, row_key, columns: &[(name, hlc, value)]) -> Result<Map>`;
   - it calls `SignatureProvider::sign_columns` once, encodes each signature
