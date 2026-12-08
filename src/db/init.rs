@@ -144,5 +144,28 @@ pub fn ensure_triggers_for_all_tables(conn: &mut Connection) -> Result<usize, Da
     Ok(triggers_created)
 }
 
+/// Rebuilds the triggers on every discovered CRDT-managed table from its
+/// current schema. Consumer migrations can add columns to an existing table;
+/// the old trigger set would otherwise keep tracking only the old columns.
+pub(crate) fn refresh_triggers_for_all_tables(
+    conn: &mut Connection,
+) -> Result<usize, DatabaseError> {
+    let tx = conn.transaction()?;
+    let crdt_tables = discover_crdt_tables(&tx)?;
+    let mut triggers_refreshed = 0;
+
+    for table_name in &crdt_tables {
+        if matches!(
+            setup_triggers_for_table(&tx, table_name, true)?,
+            TriggerSetupResult::Success
+        ) {
+            triggers_refreshed += 1;
+        }
+    }
+
+    tx.commit()?;
+    Ok(triggers_refreshed)
+}
+
 #[cfg(test)]
 mod tests;
