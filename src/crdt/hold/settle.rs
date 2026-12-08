@@ -45,16 +45,13 @@ pub(crate) fn settle(
             scope: candidate.scope.clone(),
             reason: reason.clone(),
         };
-        let all_shadowed = candidate
-            .changes
-            .iter()
-            .all(|(index, _)| shadowed.contains(index));
+        let all_shadowed = candidate.indices.iter().all(|i| shadowed.contains(i));
         if all_shadowed {
             outcome.report.discarded += candidate.changes.len();
             outcome.report.skipped_shadowed_by_delete -= candidate.changes.len();
             outcome
                 .skipped
-                .retain(|s| !candidate.changes.iter().any(|(i, _)| *i == s.input_index));
+                .retain(|s| !candidate.indices.contains(&s.input_index));
             outcome.groups.discarded.push(group);
         } else {
             outcome.report.released += candidate.changes.len();
@@ -67,7 +64,7 @@ pub(crate) fn settle(
         refetch,
     } in held
     {
-        let changes = candidate.plain_changes();
+        let changes = &candidate.changes;
         store::put(
             conn,
             &NewHeld {
@@ -75,7 +72,7 @@ pub(crate) fn settle(
                 hlc: &candidate.hlc,
                 scope: candidate.scope.as_deref(),
                 reason,
-                changes: &changes,
+                changes,
             },
             *refetch,
         )?;

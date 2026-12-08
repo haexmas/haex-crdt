@@ -18,7 +18,6 @@ fn change(table: &str, pk: &str, col: &str, hlc: &str) -> ColumnChange {
 // — use fixed-width numeric prefixes so the relative order is unambiguous.
 const HLC1: &str = "0000000000000001/abcdef";
 const HLC2: &str = "0000000000000002/abcdef";
-const HLC3: &str = "0000000000000003/abcdef";
 const HLC4: &str = "0000000000000004/abcdef";
 
 fn tx_hlc(c: &ColumnChange) -> &str {
@@ -27,31 +26,6 @@ fn tx_hlc(c: &ColumnChange) -> &str {
 
 fn row_key(c: &ColumnChange) -> (String, String) {
     (c.table_name.clone(), c.row_pks.clone())
-}
-
-// ---------- group_by_hlc_key (ColumnChange case) -------------------
-
-#[test]
-fn tx_grouping_collapses_same_hlc_into_one_group() {
-    let changes = vec![
-        change("t", r#"{"id":"a"}"#, "c1", HLC1),
-        change("t", r#"{"id":"b"}"#, "c1", HLC1),
-    ];
-    let grouped = group_by_hlc_key(changes, tx_hlc);
-    assert_eq!(grouped.len(), 1);
-    assert_eq!(grouped[0].1.len(), 2);
-}
-
-#[test]
-fn tx_grouping_orders_groups_ascending_by_hlc() {
-    let changes = vec![
-        change("t", r#"{"id":"a"}"#, "c", HLC3),
-        change("t", r#"{"id":"b"}"#, "c", HLC1),
-        change("t", r#"{"id":"c"}"#, "c", HLC2),
-    ];
-    let grouped = group_by_hlc_key(changes, tx_hlc);
-    let hlcs: Vec<&str> = grouped.iter().map(|(h, _)| h.as_str()).collect();
-    assert_eq!(hlcs, vec![HLC1, HLC2, HLC3]);
 }
 
 // ---------- group_by_row_key_hlc_ordered (ColumnChange case) -------

@@ -185,7 +185,7 @@ pub(super) fn plan_row_group<'g>(
     policy: &mut dyn ApplyPolicy,
     table_name: &'g str,
     row_pks_str: &'g str,
-    group: &'g [(usize, ColumnChange)],
+    group: &'g [(usize, &'g ColumnChange)],
     shadow: &DeleteShadowMap,
     outcome: &mut ApplyOutcome,
 ) -> Result<Option<PlannedWrite<'g>>> {

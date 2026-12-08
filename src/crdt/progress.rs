@@ -35,17 +35,17 @@ struct Row {
 }
 
 fn row(conn: &Connection, origin: Uuid) -> Result<Option<Row>> {
+    // Read and written on every apply call: both statements are cached.
     Ok(conn
-        .query_row(
-            &format!("SELECT hlc, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE origin = ?1"),
-            [origin.to_string()],
-            |r| {
-                Ok(Row {
-                    hlc: r.get(0)?,
-                    floor: r.get(1)?,
-                })
-            },
-        )
+        .prepare_cached(&format!(
+            "SELECT hlc, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE origin = ?1"
+        ))?
+        .query_row([origin.to_string()], |r| {
+            Ok(Row {
+                hlc: r.get(0)?,
+                floor: r.get(1)?,
+            })
+        })
         .optional()?)
 }
 
@@ -73,13 +73,11 @@ pub(crate) fn advance(conn: &Connection, updates: &ProgressVector) -> Result<()>
         if !newer(&target, current.as_ref().and_then(|r| r.hlc.as_deref())) {
             continue;
         }
-        conn.execute(
-            &format!(
-                "INSERT INTO {TABLE_ORIGIN_PROGRESS} (origin, hlc) VALUES (?1, ?2) \
-                 ON CONFLICT (origin) DO UPDATE SET hlc = excluded.hlc"
-            ),
-            params![origin.to_string(), target],
-        )?;
+        conn.prepare_cached(&format!(
+            "INSERT INTO {TABLE_ORIGIN_PROGRESS} (origin, hlc) VALUES (?1, ?2) \
+             ON CONFLICT (origin) DO UPDATE SET hlc = excluded.hlc"
+        ))?
+        .execute(params![origin.to_string(), target])?;
     }
     Ok(())
 }

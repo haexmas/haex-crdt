@@ -62,7 +62,7 @@ impl Budget {
             Some(_) => self.limits.per_scope_bytes,
             None => self.limits.unscoped_bytes,
         };
-        let bytes = group_bytes(&held.candidate.plain_changes());
+        let bytes = group_bytes(&held.candidate.changes);
         let used = self.used_in(conn, &scope)?;
         if used.saturating_add(bytes) > limit {
             self.refuse(held.candidate);
@@ -107,7 +107,7 @@ impl Budget {
             .partition(|h| self.behind_refused(&h.candidate));
         *held = held_kept;
         for h in held_behind {
-            let bytes = group_bytes(&h.candidate.plain_changes());
+            let bytes = group_bytes(&h.candidate.changes);
             if let Some(used) = self.used.get_mut(&h.candidate.scope) {
                 *used = used.saturating_sub(bytes);
             }
