@@ -1,0 +1,119 @@
+//! A full hold scope refuses groups without dropping anything, and progress
+//! waits below them (spec 002, US4, FR-017, FR-018, US2-3, R5, R7).
+
+use std::sync::Arc;
+
+use rusqlite::Connection;
+
+use super::held_support::{assert_accounted, flat, store, store_with, GrowingSource};
+use crate::crdt::hlc::hlc_origin;
+use crate::crdt::scanner::group_bytes;
+use crate::{compare_hlc_strings, GroupView, Hold, HoldLimits, HoldPolicy};
+
+const ITEMS: (&str, &str) = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT);",
+);
+const NOTES: (&str, &str) = (
+    "0002_ext_notes",
+    "CREATE TABLE ext_notes (id TEXT PRIMARY KEY NOT NULL, body TEXT);",
+);
+
+/// Scope `ext` for the `ext_` tables, every group of which it holds.
+struct HoldExt;
+
+impl HoldPolicy for HoldExt {
+    fn scope(&self, table_name: &str) -> Option<String> {
+        table_name.starts_with("ext_").then(|| "ext".to_string())
+    }
+
+    fn hold(&self, _conn: &Connection, group: &GroupView<'_>) -> crate::Result<Option<Hold>> {
+        Ok((group.scope == Some("ext")).then(|| Hold::Reason("not installed".into())))
+    }
+}
+
+#[test]
+fn a_full_scope_refuses_without_dropping_and_progress_waits_below() {
+    let b = store(GrowingSource::with(&[ITEMS, NOTES]));
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n1', 'one')");
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n2', 'two')");
+    b.write("INSERT INTO items (id, title) VALUES ('a', 'after')");
+    let groups = b.groups(&["ext_notes", "items"]);
+    let (n1, n2, a_group) = (&groups[0], &groups[1], &groups[2]);
+    let origin_b = hlc_origin(&n1[0].hlc_timestamp).unwrap();
+
+    let c = store(GrowingSource::with(&[ITEMS, NOTES]));
+    c.write("INSERT INTO items (id, title) VALUES ('c', 'other origin')");
+    let c_group = c.groups(&["items"]).remove(0);
+    let origin_c = hlc_origin(&c_group[0].hlc_timestamp).unwrap();
+
+    // Room for n1, not for n2 as well.
+    let limit = group_bytes(n1) + group_bytes(n2) - 1;
+    let policy: Arc<dyn HoldPolicy> = Arc::new(HoldExt);
+    let a = store_with(GrowingSource::with(&[ITEMS, NOTES]), |config| {
+        config.hold_policy = policy;
+        config.hold_limits = HoldLimits {
+            per_scope_bytes: limit,
+            unscoped_bytes: limit,
+        };
+    });
+
+    let mut batch = flat(&groups);
+    batch.extend(c_group.clone());
+    let outcome = a.db.apply_remote_changes(batch.clone()).unwrap();
+    assert_accounted(&outcome, batch.len(), 0);
+
+    // US4-1, FR-018: n2 is refused and named with its full scope; US4-2:
+    // the later group of its origin is refused too, though it would apply.
+    let refused: Vec<(&str, Option<&str>)> = outcome
+        .groups
+        .refused
+        .iter()
+        .map(|r| (r.hlc.as_str(), r.scope.as_deref()))
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            (n2[0].hlc_timestamp.as_str(), Some("ext")),
+            (a_group[0].hlc_timestamp.as_str(), None)
+        ]
+    );
+    assert!(outcome.groups.refused.iter().all(|r| r.origin == origin_b));
+    assert_eq!(a.held().len(), 1, "n1 is held, n2 is not");
+    assert_eq!(a.count("SELECT COUNT(*) FROM items WHERE id = 'a'"), 0);
+    assert_eq!(a.count("SELECT COUNT(*) FROM items WHERE id = 'c'"), 1);
+
+    // US2-3: the other origin's progress covers its batch; the refused one
+    // stops below the refused group.
+    let progress = a.db.progress().unwrap();
+    assert_eq!(progress[&origin_c], c_group[0].hlc_timestamp);
+    assert_eq!(
+        compare_hlc_strings(&progress[&origin_b], &n2[0].hlc_timestamp),
+        std::cmp::Ordering::Less
+    );
+
+    // US4-3: n1 arriving again is held once, not refused for its own bytes.
+    let again = a.db.apply_remote_changes(n1.clone()).unwrap();
+    assert!(again.groups.refused.is_empty());
+    assert_eq!(a.held().len(), 1);
+
+    // A later call of the same pull applies `a`, but progress stays below
+    // the floor, so the next pull asks for n2 again.
+    a.db.apply_remote_changes(a_group.clone()).unwrap();
+    assert_eq!(a.count("SELECT COUNT(*) FROM items WHERE id = 'a'"), 1);
+    let progress = a.db.progress().unwrap();
+    assert_eq!(
+        compare_hlc_strings(&progress[&origin_b], &n2[0].hlc_timestamp),
+        std::cmp::Ordering::Less
+    );
+
+    // The next pull: the floor is gone, space was freed, n2 is held.
+    let n1_hlc = n1[0].hlc_timestamp.clone();
+    assert_eq!(a.db.discard_held(Some("ext"), &n1_hlc).unwrap(), 1);
+    let request = a.db.begin_pull().unwrap();
+    assert_eq!(request[&origin_b], progress[&origin_b]);
+    let resent = a.db.apply_remote_changes(n2.clone()).unwrap();
+    assert!(resent.groups.refused.is_empty());
+    assert_eq!(a.held().len(), 1);
+    assert_eq!(a.db.progress().unwrap()[&origin_b], n2[0].hlc_timestamp);
+}

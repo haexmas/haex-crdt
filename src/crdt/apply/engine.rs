@@ -70,6 +70,7 @@ use crate::crdt::apply::row::{
 use crate::crdt::cleanup::with_fk_disabled;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
+use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{classify, gather, Retry};
 use crate::crdt::hold::settle::settle;
 use crate::crdt::hold::HoldOptions;
@@ -131,11 +132,12 @@ pub(crate) fn run_batch(
         policy.begin(&tx, &changes)?;
 
         let candidates = gather(&tx, &changes, retry, &options)?;
-        let (mut ready, mut held) = classify(&tx, candidates, &options)?;
-        let (written, max) = write_ready(&tx, policy, &mut ready, &mut held)?;
+        let mut budget = Budget::new(options.limits);
+        let (mut ready, mut held) = classify(&tx, candidates, &options, &mut budget)?;
+        let (written, max) = write_ready(&tx, policy, &mut ready, &mut held, &mut budget)?;
         outcome = written;
         max_accepted_hlc = max;
-        settle(&tx, &ready, &held, &mut outcome)?;
+        settle(&tx, &ready, &held, &budget, &mut outcome)?;
 
         policy.before_commit(&tx, &changes, &outcome)?;
         if let Some(hlc) = &max_accepted_hlc {

@@ -19,6 +19,7 @@ use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
 use crate::crdt::columns::DELETED_ROWS_TABLE;
+use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{after_held, Candidate, Held};
 use crate::crdt::hold::store::row_keys;
 use crate::crdt::hold::HeldReason;
@@ -53,6 +54,7 @@ pub(crate) fn write_ready(
     policy: &mut dyn ApplyPolicy,
     ready: &mut Vec<Candidate>,
     held: &mut Vec<Held>,
+    budget: &mut Budget,
 ) -> Result<(ApplyOutcome, Option<String>)> {
     loop {
         tx.execute_batch(&format!("SAVEPOINT {ATTEMPT_SAVEPOINT}"))?;
@@ -79,13 +81,20 @@ pub(crate) fn write_ready(
             "ROLLBACK TO SAVEPOINT {ATTEMPT_SAVEPOINT}; RELEASE SAVEPOINT {ATTEMPT_SAVEPOINT}"
         ))?;
         written?;
-        hold_rows(&holds, ready, held);
+        hold_rows(tx, &holds, ready, held, budget)?;
     }
 }
 
-/// Moves every ready group that writes a held row into `held`, then the
-/// ready groups queued behind a held one of their scope.
-fn hold_rows(holds: &[RowHold], ready: &mut Vec<Candidate>, held: &mut Vec<Held>) {
+/// Moves every ready group that writes a held row into `held`, or refuses
+/// it when its scope is full, then the ready groups behind a refused one of
+/// their origin or a held one of their scope.
+fn hold_rows(
+    tx: &Transaction<'_>,
+    holds: &[RowHold],
+    ready: &mut Vec<Candidate>,
+    held: &mut Vec<Held>,
+    budget: &mut Budget,
+) -> Result<()> {
     for hold in holds {
         let Some(key) = canonical_row_key(&hold.table_name, &hold.row_pks) else {
             continue;
@@ -97,12 +106,16 @@ fn hold_rows(holds: &[RowHold], ready: &mut Vec<Candidate>, held: &mut Vec<Held>
                 row_keys(&changes).contains(&key)
             });
         *ready = rest;
-        held.extend(writes_row.into_iter().map(|candidate| Held {
-            candidate,
-            reason: reason.clone(),
-            refetch: false,
-        }));
+        for candidate in writes_row {
+            let hold = Held {
+                candidate,
+                reason: reason.clone(),
+                refetch: false,
+            };
+            budget.hold(tx, hold, held)?;
+        }
     }
+    budget.enforce(ready, held);
     let mut kept = Vec::with_capacity(ready.len());
     for candidate in std::mem::take(ready) {
         match after_held(&candidate, held) {
@@ -115,6 +128,7 @@ fn hold_rows(holds: &[RowHold], ready: &mut Vec<Candidate>, held: &mut Vec<Held>
         }
     }
     *ready = kept;
+    Ok(())
 }
 
 /// The three write phases of one round, see the engine's module docs.

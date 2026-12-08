@@ -47,6 +47,7 @@ mod guarded_schema;
 mod held_constraint;
 mod held_incomplete;
 mod held_lifecycle;
+mod held_limits;
 mod held_policy;
 mod held_schema;
 mod held_support;
