@@ -322,7 +322,6 @@ pub(crate) fn list(conn: &Connection) -> Result<Vec<HeldGroup>> {
             reason: group.reason,
             bytes: group.bytes,
             refetch: group.refetch,
-            received: group.received,
         })
         .collect())
 }
