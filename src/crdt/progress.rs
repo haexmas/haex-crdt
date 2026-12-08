@@ -121,9 +121,10 @@ pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
         let mut statement = conn.prepare(&format!(
             "SELECT origin, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE floor IS NOT NULL"
         ))?;
-        statement
+        let rows = statement
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
     };
     let mut lower_bounds: BTreeMap<Uuid, String> = floors
         .into_iter()

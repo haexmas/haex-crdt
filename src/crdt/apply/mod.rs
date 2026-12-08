@@ -34,8 +34,8 @@ mod signature_policy;
 mod write;
 
 pub(crate) use engine::toggle_triggers;
-pub use policy::{ApplyPolicy, RestampColumn};
 pub use engine::{apply_remote_changes, apply_remote_changes_with};
+pub use policy::{ApplyPolicy, RestampColumn};
 pub use policy_types::{
     ColumnDecision, ConstraintDecision, IndexedChange, RowDecision, RowInput, RowWrite,
     SignatureWrite, WrittenColumn,
