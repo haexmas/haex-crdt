@@ -6,9 +6,9 @@
 //! the transaction that stored what it covers.
 //!
 //! A group refused because its hold scope is full sets a **floor** for its
-//! origin: progress may not reach it until [`begin_pull`] starts the next
-//! pull, which asks the peer from below the floor and so gets the refused
-//! group again.
+//! origin: progress may not reach it until [`crate::Database::begin_pull`]
+//! starts the next pull, which asks the peer from below the floor and so
+//! gets the refused group again.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;

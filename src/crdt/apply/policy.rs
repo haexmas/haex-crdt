@@ -96,9 +96,10 @@ pub trait ApplyPolicy {
     /// for computing batch-scoped state once rather than per row.
     ///
     /// Default: no-op. A missing table is not this hook's problem to fix —
-    /// the row loop classifies it as `MissingTable` / `MissingCrdtMetadata`
-    /// on its own; if a policy's own repair attempt here fails, remembering
-    /// that and skipping every row for the affected table from
+    /// the core holds a group writing a missing table or column until a
+    /// migration creates it, and skips a table without CRDT metadata as
+    /// `MissingCrdtMetadata`; if a policy's own repair attempt here fails,
+    /// remembering that and skipping every row for the affected table from
     /// [`Self::prepare_row`] is the policy's responsibility, not a case the
     /// core special-cases.
     fn begin(&mut self, tx: &Transaction<'_>, changes: &RemoteChanges) -> Result<()> {
