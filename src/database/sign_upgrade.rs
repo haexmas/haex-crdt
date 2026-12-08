@@ -166,8 +166,9 @@ fn sign_table(
     Ok(signed)
 }
 
-/// Every row of `table` with the columns a scan ships, by the scanner's
-/// rule ([`shipped_hlc`]).
+/// Signs and queues every shipped column of `table` after a rename: a
+/// signature covers the table's name, so the ones made under the old name
+/// no longer verify.
 pub(crate) fn resign_table_identity(
     tx: &Transaction<'_>,
     table: &str,
@@ -177,6 +178,32 @@ pub(crate) fn resign_table_identity(
     sign_table(tx, table, hlc, provider)
 }
 
+/// [`resign_table_identity`] for every synced table that is not among
+/// `known`, the synced tables before this open ran its migrations: one of
+/// them renamed it. A table a migration created holds no stamped value yet,
+/// so nothing of it is signed here. Returns the number of values signed.
+pub(super) fn sign_renamed_tables(
+    conn: &mut Connection,
+    known: &[String],
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+) -> Result<usize> {
+    let mut signed = 0;
+    for table in discover_crdt_tables(conn)? {
+        if known.contains(&table) {
+            continue;
+        }
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(DatabaseError::from)?;
+        signed += resign_table_identity(&tx, &table, hlc, provider)?;
+        tx.commit().map_err(DatabaseError::from)?;
+    }
+    Ok(signed)
+}
+
+/// Every row of `table` with the columns a scan ships, by the scanner's
+/// rule ([`shipped_hlc`]).
 fn read_rows(
     tx: &Transaction<'_>,
     table: &str,

@@ -68,6 +68,7 @@ mod held_schema;
 mod held_support;
 mod insert_replace;
 mod install_crdt;
+mod migration_rename;
 mod migration_triggers;
 mod no_sync_edit;
 mod nocase_edit;
