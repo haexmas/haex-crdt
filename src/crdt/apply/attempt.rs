@@ -246,12 +246,18 @@ fn run_phases(
         collect_inbound_delete_log_ids(ready.iter().flat_map(|c| c.indexed()), outcome);
     let delete_targets = collect_inbound_delete_targets(tx, &inbound_delete_ids)?;
     let shadow = load_delete_shadow_map(tx)?;
+    let delete_target_rows: HashSet<(String, String)> = delete_targets
+        .keys()
+        .filter_map(|(table_name, row_pks)| stored_row_identity(tx, table_name, row_pks))
+        .collect();
     let (target_updates, remaining_groups): (Vec<_>, Vec<_>) =
         data_groups
             .into_iter()
             .partition(|((table_name, row_pks), _)| {
                 canonical_row_key(table_name, row_pks)
                     .is_some_and(|key| delete_targets.contains_key(&key))
+                    || stored_row_identity(tx, table_name, row_pks)
+                        .is_some_and(|row| delete_target_rows.contains(&row))
             });
 
     // A delete whose row this batch does not update depends on no write of
@@ -263,12 +269,22 @@ fn run_phases(
     // names no usable row, keeps that place too.
     let updated: HashSet<(String, String)> = target_updates
         .iter()
-        .filter_map(|((table_name, row_pks), _)| stored_row_identity(tx, table_name, row_pks))
+        .flat_map(|((table_name, row_pks), _)| {
+            [
+                canonical_row_key(table_name, row_pks),
+                stored_row_identity(tx, table_name, row_pks),
+            ]
+            .into_iter()
+            .flatten()
+        })
         .collect();
     let early_delete_ids: HashSet<String> = delete_targets
         .iter()
         .filter(|((table_name, row_pks), _)| {
-            stored_row_identity(tx, table_name, row_pks).is_some_and(|row| !updated.contains(&row))
+            let canonical = canonical_row_key(table_name, row_pks);
+            let stored = stored_row_identity(tx, table_name, row_pks);
+            !canonical.is_some_and(|row| updated.contains(&row))
+                && !stored.is_some_and(|row| updated.contains(&row))
         })
         .flat_map(|(_, ids)| ids.iter().cloned())
         .collect();
