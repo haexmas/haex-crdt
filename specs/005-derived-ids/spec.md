@@ -98,7 +98,10 @@ migrated or inserted. Otherwise the two collide on the `UNIQUE` index of the nat
 - **FR-007**: The README MUST describe when to derive an id, with the re-keying of a table as its example.
 - **FR-008**: A table that a migration creates or rebuilds, and fills with rows that keep their HLCs, MUST have every
   value whose stored signature does not verify signed again on that open, under its HLC, and queued for resend. A
-  value whose copied signature still verifies (a rebuild that keeps the table and the key) MUST stay as it is. Found
+  value whose copied signature still verifies (a rebuild that keeps the table and the key) MUST stay as it is. A value
+  that has no HLC of its own, such as a former key column, MUST be given its row's HLC first, so that a scan ships it
+  and a store without the row can create it (found in review). A resend entry left from before the rebuild MUST move
+  to the new delivery stamp. Found
   while writing the re-keying test: such values were left unsigned, because the upgrade pass runs only once and the
   rename handling only sees triggers that a rename carried along.
 

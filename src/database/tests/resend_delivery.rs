@@ -39,7 +39,7 @@ fn queue(store: &Store, id: &str, columns: &[&str], delivered_at: &str) {
         .db
         .with_locked_conn(|conn| {
             for column in columns {
-                resend::queue(conn, "items", &row_key, column, delivered_at)
+                resend::queue_kept_against(conn, "items", &row_key, column, delivered_at, None)
                     .map_err(Error::from)?;
             }
             Ok(())

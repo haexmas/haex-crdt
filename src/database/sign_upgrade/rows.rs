@@ -12,11 +12,14 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 
 /// One row as the pass reads it: its key, the columns a scan ships, each
-/// with its HLC and value, and the signatures the row stores.
+/// with its HLC and value, and the signatures the row stores. `stamped`
+/// holds the columns that had no HLC of their own and were given the row's
+/// HLC (see [`read_rows`]), column to HLC, so the pass stores them.
 pub(super) struct RowToSign {
     pub row_key: String,
     pub columns: Vec<(String, String, JsonValue)>,
     pub sigs: Map<String, JsonValue>,
+    pub stamped: Map<String, JsonValue>,
 }
 
 /// The names of `table`'s primary-key columns, in the key's order, so a
@@ -40,6 +43,14 @@ pub(super) fn key_order(tx: &Transaction<'_>, table: &str) -> Result<Vec<String>
 /// `schema_key_columns` are the same columns in the table's order, which a
 /// row key is spelled in, as the scanner spells it, so its signature
 /// verifies against the key the scan ships.
+///
+/// With `stamp`, a column that holds a value but has no HLC of its own in a
+/// row whose map has others is given the row's HLC and listed in
+/// [`RowToSign::stamped`]. A table rebuild leaves such columns behind: a
+/// former key column that became an ordinary one never had an HLC, so the
+/// scanner would never ship it, and a store that does not hold the row could
+/// not create it.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn read_rows(
     tx: &Transaction<'_>,
     table: &str,
@@ -48,6 +59,7 @@ pub(super) fn read_rows(
     data_columns: &[&ColumnInfo],
     after: Option<&[JsonValue]>,
     limit: usize,
+    stamp: bool,
 ) -> Result<(Vec<RowToSign>, Option<Vec<JsonValue>>)> {
     let quoted: Vec<String> = key_columns.iter().map(|c| format!("\"{c}\"")).collect();
     let selected: Vec<String> = quoted
@@ -102,18 +114,27 @@ pub(super) fn read_rows(
         // none: every value is then signed again.
         let sigs = json_map(raw_sigs, table, COLUMN_SIGS_COLUMN).unwrap_or_default();
         let mut columns = Vec::new();
+        let mut stamped = Map::new();
         for (offset, column) in data_columns.iter().enumerate() {
             let own = column_hlcs.get(&column.name).and_then(JsonValue::as_str);
-            let Some(hlc) = shipped_hlc(own, row_hlc.as_deref(), column_hlcs.is_empty()) else {
-                continue;
-            };
             let value = convert_value_ref_to_json(row.get_ref(data_start + offset)?)?;
-            columns.push((column.name.clone(), hlc.to_string(), value));
+            let hlc = match shipped_hlc(own, row_hlc.as_deref(), column_hlcs.is_empty()) {
+                Some(hlc) => hlc.to_string(),
+                None => match row_hlc.as_deref() {
+                    Some(row_hlc) if stamp && !value.is_null() => {
+                        stamped.insert(column.name.clone(), JsonValue::from(row_hlc));
+                        row_hlc.to_string()
+                    }
+                    _ => continue,
+                },
+            };
+            columns.push((column.name.clone(), hlc, value));
         }
         rows.push(RowToSign {
             row_key,
             columns,
             sigs,
+            stamped,
         });
         last = Some(key_values);
     }

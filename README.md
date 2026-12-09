@@ -93,15 +93,15 @@ Not provided (intentionally):
 ```sql
 CREATE TABLE prefs_new (id TEXT PRIMARY KEY NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL, value TEXT, UNIQUE (device, name));
 --> statement-breakpoint
-INSERT INTO prefs_new (id, device, name, value, haex_hlc_timestamp_no_sync, haex_column_hlcs_no_sync)
-  SELECT crdt_derived_id('<namespace>', device, name), device, name, value, haex_hlc_timestamp_no_sync, haex_column_hlcs_no_sync FROM prefs;
+INSERT INTO prefs_new (id, device, name, value, haex_hlc_no_sync, haex_column_hlcs_no_sync)
+  SELECT crdt_derived_id('<namespace>', device, name), device, name, value, haex_hlc_no_sync, haex_column_hlcs_no_sync FROM prefs;
 --> statement-breakpoint
 DROP TABLE prefs;
 --> statement-breakpoint
 ALTER TABLE prefs_new RENAME TO prefs;
 ```
 
-The rows keep their HLCs, so last-writer-wins is unchanged and every store that runs the migration gives a row the same id. A table a migration creates or rebuilds carries none of the crate's triggers yet; on that open the crate signs again every value of it whose stored signature does not verify, under its HLC, and queues it for resend. Dropping the old table writes no delete markers. The id keeps the natural key out of plain text, but whoever can guess a natural key can check the guess against its id.
+The rows keep their HLCs, so last-writer-wins is unchanged and every store that runs the migration gives a row the same id. A table a migration creates or rebuilds carries none of the crate's triggers yet; on that open the crate signs again every value of it whose stored signature does not verify, under its HLC, and queues it for resend. A value that has no HLC of its own, such as `name` above, which was a key column and so never had one, is given its row's HLC first; otherwise no scan would ship it, and a store without the row could not create it. Dropping the old table writes no delete markers. The id keeps the natural key out of plain text, but whoever can guess a natural key can check the guess against its id.
 
 **Known limitation: primary-key-only tables.** A synced table whose only column is its primary key has nothing to ship: the sync unit is one column of one row, so its rows are never returned by `scan_table_for_local_changes`. Give such a table at least one non-key column (a `created_at` is enough) if its rows must reach other devices.
 

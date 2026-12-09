@@ -3,11 +3,12 @@
 //! key concurrently land on one row.
 
 use rusqlite::types::Value;
+use serde_json::{Map, Value as JsonValue};
 use uuid::Uuid;
 
 use super::super::*;
 use super::resend_support::verifies;
-use super::unique_conflict::{exchange, nothing_held, write};
+use super::unique_conflict::{apply, exchange, nothing_held, write};
 use super::{source, Fixture};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::ScanFilters;
@@ -113,7 +114,19 @@ fn a_migration_gives_existing_rows_their_derived_id_and_keeps_their_hlcs() {
         let expected = derived_id(&namespace, &[Value::Text(name.clone())]).unwrap();
         assert_eq!(id, &expected.to_string(), "{name}");
     }
-    assert_eq!(hlcs(&db), before, "the rebuild keeps every HLC");
+    for ((name, old), (_, new)) in before.iter().zip(hlcs(&db)) {
+        let (old, new): (Map<String, JsonValue>, Map<String, JsonValue>) = (
+            serde_json::from_str(old).unwrap(),
+            serde_json::from_str(&new).unwrap(),
+        );
+        for (column, hlc) in &old {
+            assert_eq!(new.get(column), Some(hlc), "{name}: {column} keeps its HLC");
+        }
+        assert!(
+            new.get("name").is_some_and(JsonValue::is_string),
+            "{name}: the former key column has an HLC now: {new:?}"
+        );
+    }
 }
 
 #[test]
@@ -153,6 +166,32 @@ fn two_stores_that_run_the_migration_give_a_row_the_same_id() {
             .collect()
     };
     assert_eq!(ids(&a), ids(&b));
+}
+
+#[test]
+fn an_empty_store_receives_the_rows_of_a_rebuilt_table_whole() {
+    let (_a, a) = rekeyed(store_with_prefs());
+    let (name, sql) = rekey();
+    let empty = Database::open(Fixture::with_source(source(&[PREFS, (name, sql.as_str())])).config)
+        .unwrap();
+
+    let shipped = a
+        .scan_table_for_local_changes("prefs", None, ScanFilters::default())
+        .unwrap();
+    assert!(
+        shipped.iter().any(|c| c.column_name == "name"),
+        "the former key column ships: {shipped:?}"
+    );
+    apply(&empty, shipped);
+
+    let names = |db: &Database| -> Vec<(String, String)> {
+        ids_and_hlcs(db)
+            .into_iter()
+            .map(|(id, name, _)| (id, name))
+            .collect()
+    };
+    assert_eq!(names(&empty), names(&a));
+    nothing_held(&[&empty]);
 }
 
 const SETTINGS: (&str, &str) = (

@@ -17,21 +17,6 @@ pub(crate) struct Entry {
     pub delivered_at: String,
 }
 
-/// Queues `column` of row `row_key` in `table` for resend under
-/// `delivered_at`. A column queued already keeps its entry and its
-/// delivery HLC, so a replay of the same delete schedules nothing new
-/// (FR-021). A new entry marks `table` dirty, as a write would: the scanner
-/// ships it with the table's changes. Returns whether an entry was added.
-pub(crate) fn queue(
-    conn: &Connection,
-    table: &str,
-    row_key: &str,
-    column: &str,
-    delivered_at: &str,
-) -> Result<bool, DatabaseError> {
-    queue_kept_against(conn, table, row_key, column, delivered_at, None)
-}
-
 /// Refreshes an existing resend entry after a local write whose causal HLC
 /// can be older than this store's persisted cursor. Its delivery marker must
 /// pass that cursor so incremental scans still ship the current cell.

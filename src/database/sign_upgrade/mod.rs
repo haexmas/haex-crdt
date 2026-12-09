@@ -179,6 +179,8 @@ enum Values {
     All,
     /// The values whose stored signature does not verify: a rebuilt table
     /// may hold signatures that are still right, for the same table and key.
+    /// A value without an HLC of its own, such as a former key column, is
+    /// given its row's HLC first (see [`rows::read_rows`]).
     Unverified,
 }
 
@@ -228,6 +230,7 @@ fn sign_batch(
         &data_columns,
         after,
         limit,
+        matches!(values, Values::Unverified),
     )?;
     let full = rows.len() == limit;
     let rows = match values {
@@ -274,7 +277,9 @@ fn sign_rows(
     let update = format!(
         "UPDATE \"{table}\" SET {COLUMN_SIGS_COLUMN} = \
          CASE WHEN json_valid(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}')) \
-         THEN json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), ?1) ELSE ?1 END WHERE "
+         THEN json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), ?1) ELSE ?1 END, \
+         {COLUMN_HLCS_COLUMN} = CASE WHEN ?2 = '{{}}' THEN {COLUMN_HLCS_COLUMN} \
+         ELSE json_patch(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), ?2) END WHERE "
     );
     let mut signed = 0;
     let mut last_delivery = None;
@@ -289,9 +294,10 @@ fn sign_rows(
             .collect();
         let signatures = sign_columns_json(provider, table, &row.row_key, &to_sign)?;
         let (where_clause, pk_params) = row_key_filter(table, &row.row_key)?;
-        let mut params = vec![rusqlite::types::Value::Text(
-            JsonValue::Object(signatures).to_string(),
-        )];
+        let mut params = vec![
+            rusqlite::types::Value::Text(JsonValue::Object(signatures).to_string()),
+            rusqlite::types::Value::Text(JsonValue::Object(row.stamped).to_string()),
+        ];
         params.extend(pk_params);
         tx.execute(
             &format!("{update}{where_clause}"),
@@ -302,7 +308,7 @@ fn sign_rows(
         let delivery = hlc.new_timestamp().map_err(DatabaseError::from)?;
         let delivered_at = delivery.to_string();
         for (column, _, _) in &row.columns {
-            resend::queue(tx, table, &row.row_key, column, &delivered_at)?;
+            resend::queue_local_write(tx, table, &row.row_key, column, &delivered_at)?;
         }
         signed += row.columns.len();
         last_delivery = Some(delivery);
