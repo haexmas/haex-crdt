@@ -7,6 +7,135 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/haexmas/haex-crdt/compare/v0.5.0...v0.6.0) - 2026-12-09
+
+### Added
+
+- *(sync)* [**breaking**] key every synced table by one id column
+- *(apply)* [**breaking**] resolve concurrent UNIQUE claims by LWW
+- *(sync)* [**breaking**] sign every value of an existing store once, on the first open
+- *(sync)* [**breaking**] resend a row kept against an older delete instead of restamping it
+- *(sync)* [**breaking**] deliver changes under a delivery stamp and queue resends
+- *(sync)* [**breaking**] sign every local write and refuse only groups that do not verify
+- *(signature)* [**breaking**] answer a signature check with a verdict
+- *(hold)* import held groups and progress from a consumer
+- *(hold)* refuse groups beyond a scope's hold limit
+- *(hold)* scopes queue behind a held group and can be discarded
+- *(apply)* [**breaking**] hold transaction groups that cannot be applied yet
+- *(progress)* keep the newest HLC received from each origin
+- *(hold)* store held transaction groups
+- *(apply)* [**breaking**] hold types, options and the Hold constraint decision
+- *(migrations)* tables for held changes and per-origin progress
+- *(hlc)* the HLC right before another of the same node
+
+### Fixed
+
+- *(sync)* check primary keys on every open and refuse INTEGER PRIMARY KEY DESC without NOT NULL
+- *(sync)* spell a batch's row keys in the table's column order
+- *(sync)* drop the NULL key handling from the batched upgrade
+- *(sync)* sign a table in batches during the upgrade pass
+- *(cleanup)* measure the retention window in NTP64 units
+- *(review)* address PR 95 findings
+- *(apply)* address unique LWW review findings
+- *(apply)* handle unique index collation and composite clears
+- *(apply)* fan out an absent row's delete after the last phase
+- *(apply)* keep a delete of an absent row after the updates
+- *(apply)* update the shared resend delivery stamp
+- *(apply)* match aliased delete targets before updates
+- *(apply)* stop an origin's later groups below a second-pass refusal
+- *(apply)* compare delete targets as the table stores their rows
+- *(apply)* run a group a row's constraint holds again after the rest
+- *(apply)* fan out a batch's deletes before updates to other rows
+- *(sync)* move the clock past the delivery stamp of every resend taken in
+- *(sync)* resend a row kept against a newer delete again
+- *(sync)* find a renamed table by the triggers it carried along
+- *(sync)* sign the values of a table a migration renamed on open
+- *(sync)* address CI regressions from review fixes
+- *(sync)* align review regressions and migration fixtures
+- *(sync)* address signed changes review findings
+- *(sync)* drop the signatures of restamped columns instead of re-signing
+- *(sync)* stamp nothing when a replayed delete leaves no column to restamp
+- *(migrations)* refresh CRDT triggers for new columns
+- *(sync)* preserve columns already newer than deletes
+- *(sync)* preserve late writes during resurrection
+- *(hold)* integrate held changes on updated main
+- *(hold)* address review findings
+- *(sync)* make restamp context explicit
+- *(sync)* address review findings
+- *(scanner)* ship a column only under its own HLC
+- *(apply)* ship the whole row a delete loses to
+- *(apply)* decide a delete conflict on the HLCs a row ships
+- *(trigger)* ship a column an upsert stamps without changing it
+- *(migrations)* avoid duplicate foreign key counts
+- *(migrations)* distinguish foreign keys by column mapping
+- *(migrations)* tell foreign keys apart by their columns
+- *(migrations)* distinguish foreign key constraints
+- *(migrations)* fail the foreign key check only on rows the change orphans
+
+### Other
+
+- *(sync)* drop the composite-key upgrade case that the key rules now refuse
+- *(migrations)* clarify resend fixture age
+- describe the upgrade to 0.6 as one release
+- Merge pull request #99 from haexmas/test/issue-48-verification
+- *(migrations)* a default a migration adds must not beat a peer edit
+- *(apply)* cover equal unique claims
+- *(specs)* mark the deep run of the signed UNIQUE clear done
+- *(sync)* keep the seed of a claim on a row a later delete frees
+- *(specs)* sign UNIQUE clears after spec 003
+- *(specs)* mark the UNIQUE LWW tasks done
+- describe how concurrent UNIQUE claims resolve
+- *(specs)* break LWW for UNIQUE claims into tasks
+- *(specs)* stamp UNIQUE clears like restamped columns, unsigned
+- *(specs)* plan LWW for concurrent UNIQUE claims
+- *(specs)* specify LWW for concurrent UNIQUE claims
+- *(sync)* clarify replayed delete resend handling
+- ignore Python bytecode from the code checks
+- *(sign)* run the cost measurements one at a time
+- *(sync)* state what a refusal index and an unsigned column mean
+- *(sync)* check that a new store resends nothing its migrations seeded
+- *(database)* say when migration rows are signed in their triggers
+- *(sync)* cover the fixes for resend, held groups and guarded signing
+- *(sign)* look for dropped tables only after a statement that drops one
+- *(sync)* assert upgraded values include signed resends
+- merge current main into signed changes
+- *(sync)* retry held groups during settlement
+- *(sync)* model composite BLOB keys, empty BLOBs and the crate's hold
+- *(specs)* mark the polish tasks of signed changes done
+- describe signed changes, resend and the upgrade to 0.7
+- *(sign)* keep pending columns per row and sign a transaction in one call
+- *(sign)* time a bulk write with signing on against signing off
+- *(sync)* check that converged stores hold only signed values from real writes
+- *(signature)* [**breaking**] state the provider contract and keep the no-op provider out of builds
+- *(sign)* draw the column signature map out of the install backfill
+- *(scanner)* move pagination into its own module
+- *(scanner)* draw the canonical row key out of the emitter
+- *(sign)* measure a bulk local write before signing
+- Merge remote-tracking branch 'origin/main' into 003-signed-changes
+- *(specs)* break signed changes into tasks
+- *(specs)* plan signed changes
+- *(specs)* specify signed changes
+- *(specs)* mark the held-changes tasks done
+- *(apply)* keep the cost of holding within 3% when everything applies
+- held changes, per-origin progress and upgrading to 0.6
+- *(hold)* delivery in any order and batch cut converges
+- *(hold)* a group marked for a fresh copy is requested and replaced
+- *(specs)* mark T002 to T004 done
+- *(scanner)* measure a group's size in one place
+- *(specs)* mark T001 done
+- *(apply)* measure the cost of an apply call
+- *(specs)* break held changes into tasks
+- *(specs)* plan held changes
+- *(specs)* explain why a group can arrive before its row is complete
+- *(specs)* specify held changes
+- name a row split across batches as a NOT NULL skip
+- *(sync)* check convergence of random sync scenarios against a model
+- *(spaex)* bump atoms to 895137d and adopt the haex-crdt molecule
+- *(database)* cover the failure paths of open
+- *(specs)* record the switch to trusted publishing
+- *(readme)* trusted publishing and the semver check
+- publish through crates.io trusted publishing
+
 ## [0.5.0](https://github.com/haexmas/haex-crdt/releases/tag/v0.5.0) - 2026-12-07
 
 ### Added
