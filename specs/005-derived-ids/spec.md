@@ -96,6 +96,11 @@ migrated or inserted. Otherwise the two collide on the `UNIQUE` index of the nat
   `CHECK`.
 - **FR-006**: A malformed namespace, a call without values and a value the crate cannot spell MUST be an error.
 - **FR-007**: The README MUST describe when to derive an id, with the re-keying of a table as its example.
+- **FR-008**: A table that a migration creates or rebuilds, and fills with rows that keep their HLCs, MUST have every
+  value whose stored signature does not verify signed again on that open, under its HLC, and queued for resend. A
+  value whose copied signature still verifies (a rebuild that keeps the table and the key) MUST stay as it is. Found
+  while writing the re-keying test: such values were left unsigned, because the upgrade pass runs only once and the
+  rename handling only sees triggers that a rename carried along.
 
 ### Key Entities
 
@@ -109,6 +114,7 @@ migrated or inserted. Otherwise the two collide on the `UNIQUE` index of the nat
 - **SC-001**: For values of every SQLite type, alone and combined, the SQL and the Rust function return the same id.
 - **SC-002**: Fixed test vectors pin the id, so that any change of the spelling or the algorithm fails a test.
 - **SC-003**: Two stores that create the same row concurrently with a derived id converge without holding a group.
+- **SC-004**: Every value of a re-keyed table verifies after the open that ran the migration.
 
 ## Assumptions
 

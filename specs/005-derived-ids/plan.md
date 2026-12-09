@@ -88,6 +88,12 @@ namespace that is not text in UUID form, a missing value and an unspellable valu
 **Where it is registered.** `open_and_init_db` only: every connection the crate opens goes through it, and it runs
 before the migrations.
 
+**Re-signing a rebuilt table (FR-008).** `sign_renamed_tables` (`src/database/sign_upgrade/mod.rs`) already signs a
+table whose triggers a rename carried along. It now also takes every synced table that carries no CRDT trigger at
+all, which is a table a migration created or rebuilt since the last open. For those it signs only the values whose
+stored signature does not verify (`Values::Unverified`), so a rebuild that keeps table and key costs nothing and
+queues nothing. The row reader of the pass (`rows.rs`) reads the stored signature map for that check.
+
 ## Project Structure
 
 ```text
@@ -99,4 +105,6 @@ src/crdt/columns.rs                    # DERIVED_ID_FUNCTION_NAME
 src/lib.rs                             # pub use derived_id
 Cargo.toml                             # uuid feature v5
 README.md                              # when to derive an id
+src/database/sign_upgrade/{mod,rows}.rs # re-sign a rebuilt table (FR-008)
+src/crdt/trigger/mod.rs                # has_no_crdt_triggers
 ```
