@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/haexmas/haex-crdt/compare/v0.6.0...v0.6.1) - 2026-12-09
+
+### Added
+
+- *(sync)* derive a row id from its natural key
+
+### Fixed
+
+- *(sync)* ship former key columns of a rebuilt table and move their resend stamp
+- *(sync)* sign again the values of a table a migration rebuilt
+
+### Other
+
+- Merge pull request #103 from haexmas/docs/spec-003-release-0.6
+- *(specs)* mark the full check of derived ids done
+- *(specs)* record the re-signing of rebuilt tables and mark the tasks done
+- *(specs)* plan derived row keys and break them into tasks
+- *(specs)* specify derived row keys
+- *(specs)* call the upgrade fixture a simulated 0.5 store
+- *(specs)* record that signed changes shipped as 0.6.0
+
 ## [0.6.0](https://github.com/haexmas/haex-crdt/compare/v0.5.0...v0.6.0) - 2026-12-09
 
 ### Added
