@@ -181,10 +181,7 @@ struct Batch {
 }
 
 /// Signs and queues the shipped columns of the next [`batch_rows`] rows of
-/// `table` after the key `after`, in the order of its primary key. A row
-/// whose key holds a `NULL` is passed over: such a key names no single
-/// row, so a write does not sign it either and a peer refuses it as an
-/// invalid row identity.
+/// `table` after the key `after`, in the order of its primary key.
 fn sign_batch(
     tx: &Transaction<'_>,
     table: &str,

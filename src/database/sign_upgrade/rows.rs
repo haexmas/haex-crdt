@@ -33,9 +33,8 @@ pub(super) fn key_order(tx: &Transaction<'_>, table: &str) -> Result<Vec<String>
 }
 
 /// Up to `limit` rows of `table` after the key `after` (from the first for
-/// `None`), in the key's order and with no `NULL` in their key, with the
-/// columns a scan ships by the scanner's rule ([`shipped_hlc`]), and the
-/// key of the last one.
+/// `None`), in the key's order, with the columns a scan ships by the
+/// scanner's rule ([`shipped_hlc`]), and the key of the last one.
 pub(super) fn read_rows(
     tx: &Transaction<'_>,
     table: &str,
@@ -54,14 +53,12 @@ pub(super) fn read_rows(
             format!("\"{COLUMN_HLCS_COLUMN}\""),
         ])
         .collect();
-    let mut sql = format!("SELECT {} FROM \"{table}\" WHERE ", selected.join(", "));
+    let mut sql = format!("SELECT {} FROM \"{table}\"", selected.join(", "));
     let mut bound = Vec::new();
-    let no_null: Vec<String> = quoted.iter().map(|c| format!("{c} IS NOT NULL")).collect();
-    sql.push_str(&no_null.join(" AND "));
     if let Some(after) = after {
         let marks: Vec<String> = (1..=after.len()).map(|i| format!("?{i}")).collect();
         sql.push_str(&format!(
-            " AND ({}) > ({})",
+            " WHERE ({}) > ({})",
             quoted.join(", "),
             marks.join(", ")
         ));

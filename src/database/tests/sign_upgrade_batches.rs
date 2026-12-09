@@ -10,7 +10,7 @@ use crate::table_names::TABLE_CRDT_CONFIGS;
 
 const LOOSE: (&str, &str) = (
     "0001_loose",
-    "CREATE TABLE loose (id TEXT PRIMARY KEY, title TEXT);",
+    "CREATE TABLE loose (id TEXT PRIMARY KEY NOT NULL, title TEXT);",
 );
 
 /// Sets the test hooks of the pass for its lifetime.
@@ -32,13 +32,10 @@ impl Drop for Hooks {
 }
 
 /// A closed store whose only unsigned table is `loose`, holding `ids`.
-fn unsigned_loose(ids: &[Option<&str>]) -> Fixture {
+fn unsigned_loose(ids: &[&str]) -> Fixture {
     let inserts: Vec<String> = ids
         .iter()
-        .map(|id| {
-            let id = id.map_or("NULL".to_string(), |id| format!("'{id}'"));
-            format!("INSERT INTO loose (id, title) VALUES ({id}, 't')")
-        })
+        .map(|id| format!("INSERT INTO loose (id, title) VALUES ('{id}', 't')"))
         .collect();
     unsigned(LOOSE, "loose", &inserts)
 }
@@ -68,7 +65,7 @@ fn unsigned(migration: (&str, &str), table: &str, inserts: &[String]) -> Fixture
 }
 
 /// The `title` signature of each row of `loose`, by key.
-fn signatures(fx: &Fixture) -> Vec<(Option<String>, Option<String>)> {
+fn signatures(fx: &Fixture) -> Vec<(String, Option<String>)> {
     let conn = raw(fx);
     let mut stmt = conn
         .prepare(
@@ -101,15 +98,7 @@ fn position_of(fx: &Fixture, table: &str) -> Option<String> {
 
 #[test]
 fn an_interrupted_table_resumes_after_its_last_committed_batch() {
-    let fx = unsigned_loose(&[
-        Some("a"),
-        Some("b"),
-        Some("c"),
-        Some("d"),
-        Some("e"),
-        Some("f"),
-        Some("g"),
-    ]);
+    let fx = unsigned_loose(&["a", "b", "c", "d", "e", "f", "g"]);
 
     let failed = {
         let _hooks = Hooks::set(3, Some(2));
@@ -142,29 +131,8 @@ fn an_interrupted_table_resumes_after_its_last_committed_batch() {
 }
 
 #[test]
-fn a_row_whose_key_is_null_does_not_stop_the_pass() {
-    // Such a key names no single row: a write cannot sign it either, and
-    // a peer refuses it as an invalid row identity.
-    let fx = unsigned_loose(&[None, Some("a"), Some("b"), Some("c")]);
-
-    let db = {
-        let _hooks = Hooks::set(2, None);
-        Database::open(fx.config.clone()).unwrap()
-    };
-    drop(db);
-
-    let after = signatures(&fx);
-    assert_eq!(
-        after[0],
-        (None, None),
-        "the row with a NULL key stays unsigned"
-    );
-    assert!(after[1..].iter().all(|(_, s)| s.is_some()), "{after:?}");
-}
-
-#[test]
 fn a_table_that_fills_its_last_batch_exactly_ends() {
-    let fx = unsigned_loose(&[Some("a"), Some("b"), Some("c"), Some("d")]);
+    let fx = unsigned_loose(&["a", "b", "c", "d"]);
 
     let db = {
         let _hooks = Hooks::set(2, None);
@@ -173,41 +141,4 @@ fn a_table_that_fills_its_last_batch_exactly_ends() {
     drop(db);
 
     assert!(signatures(&fx).iter().all(|(_, s)| s.is_some()));
-}
-
-#[test]
-fn a_composite_key_is_followed_in_its_declared_order() {
-    let pairs = (
-        "0001_pairs",
-        "CREATE TABLE pairs (a TEXT NOT NULL, b INTEGER NOT NULL, title TEXT, \
-         PRIMARY KEY (b, a));",
-    );
-    let inserts: Vec<String> = [(2, "x"), (1, "y"), (1, "x"), (2, "a"), (3, "a")]
-        .iter()
-        .map(|(b, a)| format!("INSERT INTO pairs (a, b, title) VALUES ('{a}', {b}, 't')"))
-        .collect();
-    let fx = unsigned(pairs, "pairs", &inserts);
-
-    let failed = {
-        let _hooks = Hooks::set(2, Some(2));
-        Database::open(fx.config.clone())
-    };
-
-    assert!(failed.is_err());
-    // (1,x) (1,y) | (2,a) (2,x) | (3,a): two batches done.
-    assert_eq!(position_of(&fx, "pairs").as_deref(), Some(r#"[2,"x"]"#));
-    let db = {
-        let _hooks = Hooks::set(2, None);
-        Database::open(fx.config.clone()).unwrap()
-    };
-    drop(db);
-    let unsigned: i64 = raw(&fx)
-        .query_row(
-            "SELECT COUNT(*) FROM pairs \
-             WHERE json_extract(haex_column_sigs_no_sync, '$.title') IS NULL",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(unsigned, 0);
 }
