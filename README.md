@@ -88,6 +88,21 @@ Not provided (intentionally):
 
 **Primary keys.** A synced table is keyed by one column holding an id without user data, such as a random UUID; natural keys and references to other rows belong in ordinary columns, made unique by a `UNIQUE` index where needed. A row's key travels unencrypted, since it addresses the row, so a sync server could read whatever it holds. Setting up a synced table therefore refuses a primary key of several columns (`CrdtSetupError::PrimaryKeyComposite`), a key column that is a foreign key (`PrimaryKeyForeignKey`), and a key column that admits `NULL` (`PrimaryKeyNullable`): SQLite allows `NULL` in a key column of a table with a rowid unless it is declared `NOT NULL` or is the `INTEGER PRIMARY KEY` that aliases the rowid (not `INTEGER PRIMARY KEY DESC`), but such a key names no single row. The check runs whenever a table's triggers are set up and, for every synced table, on every open.
 
+**Derived ids.** A row that more than one store may create under the same natural key, such as a setting every device may write, needs the same id on every store; with a random id two stores that create it concurrently collide on the natural key's `UNIQUE` index, whose `NOT NULL` columns nothing can clear, and the row stays held on both. `derived_id(&namespace, &values)` returns that id, a name-based UUID (version 5) of a namespace the consumer chooses per table and of the values, spelled as the crate spells a value everywhere, so `'1'` and `1` differ. Every connection the crate opens has the same function in SQL, `crdt_derived_id(namespace, value, ...)`, also while migrations run, so a migration can re-key a table with existing rows:
+
+```sql
+CREATE TABLE prefs_new (id TEXT PRIMARY KEY NOT NULL, device TEXT NOT NULL, name TEXT NOT NULL, value TEXT, UNIQUE (device, name));
+--> statement-breakpoint
+INSERT INTO prefs_new (id, device, name, value, haex_hlc_timestamp_no_sync, haex_column_hlcs_no_sync)
+  SELECT crdt_derived_id('<namespace>', device, name), device, name, value, haex_hlc_timestamp_no_sync, haex_column_hlcs_no_sync FROM prefs;
+--> statement-breakpoint
+DROP TABLE prefs;
+--> statement-breakpoint
+ALTER TABLE prefs_new RENAME TO prefs;
+```
+
+The rows keep their HLCs, so last-writer-wins is unchanged and every store that runs the migration gives a row the same id. A table a migration creates or rebuilds carries none of the crate's triggers yet; on that open the crate signs again every value of it whose stored signature does not verify, under its HLC, and queues it for resend. Dropping the old table writes no delete markers. The id keeps the natural key out of plain text, but whoever can guess a natural key can check the guess against its id.
+
 **Known limitation: primary-key-only tables.** A synced table whose only column is its primary key has nothing to ship: the sync unit is one column of one row, so its rows are never returned by `scan_table_for_local_changes`. Give such a table at least one non-key column (a `created_at` is enough) if its rows must reach other devices.
 
 `db.read(|connection| { ... })` runs a closure on a read-only query view. The
