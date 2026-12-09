@@ -6,29 +6,35 @@
 //! queued for resend: peers that refused its unsigned values receive them
 //! again, now signed. Values that came from other stores are signed too;
 //! where they came from can no longer be checked, and from here on every
-//! value is signed when it is written. Each table is recorded when done, so
-//! an interrupted pass resumes with the rest. Then the changes of every
-//! held group are signed, and the pass is recorded as complete.
+//! value is signed when it is written. A table is signed in batches of
+//! [`BATCH_ROWS`] rows in the order of its primary key, each batch in its
+//! own transaction that records the key of its last row, so an interrupted
+//! pass resumes after the last batch it committed and holds no more than
+//! one batch in memory. Then the changes of every held group are signed,
+//! and the pass is recorded as complete.
 //!
 //! Each row's resend gets a delivery HLC of its own: one delivery per table
 //! would be one group of the whole table, too big to page or to hold.
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
-use serde_json::{Map, Value as JsonValue};
+
+mod rows;
+
+use rows::{key_order, parse_cursor, read_rows, RowToSign};
+use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::column_sig_preimage;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::store;
 use crate::crdt::resend;
-use crate::crdt::scanner::row_key::{row_key_filter, row_key_json};
-use crate::crdt::scanner::{partition_columns, shipped_hlc};
+use crate::crdt::scanner::partition_columns;
+use crate::crdt::scanner::row_key::row_key_filter;
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 use crate::crdt::trigger::{
     drop_misplaced_triggers, get_table_schema, has_misplaced_triggers, is_safe_identifier,
     setup_triggers_for_table,
 };
-use crate::db::core::convert_value_ref_to_json;
 use crate::db::core::value::encode_hex;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
@@ -38,8 +44,13 @@ use crate::table_names::TABLE_CRDT_CONFIGS;
 
 /// Config key set to `complete` once the pass has finished.
 pub(crate) const CONFIG_KEY_SIGNATURES_UPGRADE: &str = "signatures_upgrade";
-/// Prefix of the per-table config keys of an unfinished pass.
+/// Prefix of the per-table config keys of an unfinished pass. The value is
+/// `done`, or the key of the last row signed as a JSON array.
 const TABLE_DONE_PREFIX: &str = "signatures_upgrade_table:";
+/// The value of a table's config key once all its rows are signed.
+const TABLE_DONE: &str = "done";
+/// Rows the pass reads, signs and, in the upgrade, commits at a time.
+const BATCH_ROWS: usize = 500;
 
 #[cfg(test)]
 thread_local! {
@@ -47,10 +58,26 @@ thread_local! {
     /// this run.
     pub(super) static FAIL_BEFORE_TABLE: std::cell::Cell<Option<usize>> =
         const { std::cell::Cell::new(None) };
+    /// Tests: fail the pass before it signs batch number N (from 0) of
+    /// this run.
+    pub(super) static FAIL_BEFORE_BATCH: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+    /// Tests: rows per batch in place of [`BATCH_ROWS`].
+    pub(super) static TEST_BATCH_ROWS: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn batch_rows() -> usize {
+    #[cfg(test)]
+    if let Some(rows) = TEST_BATCH_ROWS.with(|n| n.get()) {
+        return rows;
+    }
+    BATCH_ROWS
 }
 
 /// Runs the pass unless it completed before. Returns the number of values
-/// it signed and queued. An error leaves the tables done so far recorded.
+/// it signed and queued. An error leaves the batches committed so far
+/// recorded.
 pub(super) fn sign_existing_values(
     conn: &mut Connection,
     hlc: &HlcService,
@@ -62,11 +89,15 @@ pub(super) fn sign_existing_values(
     let mut signed = 0;
     #[cfg(test)]
     let mut started = 0;
+    #[cfg(test)]
+    let mut batches = 0;
     for table in discover_crdt_tables(conn)? {
         let key = format!("{TABLE_DONE_PREFIX}{table}");
-        if config_value(conn, &key)?.is_some() {
-            continue;
-        }
+        let mut after = match config_value(conn, &key)? {
+            Some(value) if value == TABLE_DONE => continue,
+            Some(value) => Some(parse_cursor(&table, &value)?),
+            None => None,
+        };
         #[cfg(test)]
         {
             if FAIL_BEFORE_TABLE.with(|n| n.get()) == Some(started) {
@@ -77,12 +108,32 @@ pub(super) fn sign_existing_values(
             }
             started += 1;
         }
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(DatabaseError::from)?;
-        signed += sign_table(&tx, &table, hlc, provider)?;
-        set_config(&tx, &key, "done")?;
-        tx.commit().map_err(DatabaseError::from)?;
+        loop {
+            #[cfg(test)]
+            {
+                if FAIL_BEFORE_BATCH.with(|n| n.get()) == Some(batches) {
+                    return Err(DatabaseError::ValidationError {
+                        reason: format!("test: signature upgrade stopped in '{table}'"),
+                    }
+                    .into());
+                }
+                batches += 1;
+            }
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(DatabaseError::from)?;
+            let batch = sign_batch(&tx, &table, hlc, provider, after.as_deref())?;
+            signed += batch.signed;
+            after = batch.last;
+            match &after {
+                Some(last) => set_config(&tx, &key, &JsonValue::from(last.clone()).to_string())?,
+                None => set_config(&tx, &key, TABLE_DONE)?,
+            }
+            tx.commit().map_err(DatabaseError::from)?;
+            if after.is_none() {
+                break;
+            }
+        }
     }
 
     let tx = conn
@@ -99,34 +150,85 @@ pub(super) fn sign_existing_values(
     Ok(signed)
 }
 
-/// One row as the pass reads it: its key and the columns a scan ships,
-/// each with its HLC and value.
-struct RowToSign {
-    row_key: String,
-    columns: Vec<(String, String, JsonValue)>,
-}
-
-/// Signs and queues every shipped column of `table`; returns how many.
+/// Signs and queues every shipped column of `table` inside `tx`; returns
+/// how many. Reads one batch at a time, so memory stays bounded; the caller
+/// commits all of it at once.
 fn sign_table(
     tx: &Transaction<'_>,
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
 ) -> Result<usize> {
+    let mut signed = 0;
+    let mut after = None;
+    loop {
+        let batch = sign_batch(tx, table, hlc, provider, after.as_deref())?;
+        signed += batch.signed;
+        after = batch.last;
+        if after.is_none() {
+            return Ok(signed);
+        }
+    }
+}
+
+/// What one batch of [`sign_batch`] did.
+struct Batch {
+    /// The values signed and queued.
+    signed: usize,
+    /// The key of its last row when the batch was full and more rows may
+    /// follow; `None` once the table is through.
+    last: Option<Vec<JsonValue>>,
+}
+
+/// Signs and queues the shipped columns of the next [`batch_rows`] rows of
+/// `table` after the key `after`, in the order of its primary key. A row
+/// whose key holds a `NULL` is passed over: such a key names no single
+/// row, so a write does not sign it either and a peer refuses it as an
+/// invalid row identity.
+fn sign_batch(
+    tx: &Transaction<'_>,
+    table: &str,
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+    after: Option<&[JsonValue]>,
+) -> Result<Batch> {
+    let nothing = Batch {
+        signed: 0,
+        last: None,
+    };
     if !is_safe_identifier(table) {
-        return Ok(0);
+        return Ok(nothing);
     }
     let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
     let has = |name: &str| schema.iter().any(|c| c.name == name);
     if !has(HLC_TIMESTAMP_COLUMN) || !has(COLUMN_HLCS_COLUMN) || !has(COLUMN_SIGS_COLUMN) {
-        return Ok(0);
+        return Ok(nothing);
     }
-    let (pk_columns, data_columns) = partition_columns(&schema);
-    if pk_columns.is_empty() {
-        return Ok(0);
+    let (_, data_columns) = partition_columns(&schema);
+    let key_columns = key_order(tx, table)?;
+    if key_columns.is_empty() {
+        return Ok(nothing);
     }
 
-    let rows = read_rows(tx, table, &pk_columns, &data_columns)?;
+    let limit = batch_rows();
+    let (rows, last) = read_rows(tx, table, &key_columns, &data_columns, after, limit)?;
+    let full = rows.len() == limit;
+    let signed = sign_rows(tx, table, hlc, provider, rows)?;
+    Ok(Batch {
+        signed,
+        last: if full { last } else { None },
+    })
+}
+
+/// Signs `rows`, writes the signatures and queues each row's columns for
+/// resend under a delivery HLC of its own; returns the values signed.
+fn sign_rows(
+    tx: &Transaction<'_>,
+    table: &str,
+    hlc: &HlcService,
+    provider: &dyn SignatureProvider,
+    rows: Vec<RowToSign>,
+) -> Result<usize> {
     let update = format!(
         "UPDATE \"{table}\" SET {COLUMN_SIGS_COLUMN} = \
          CASE WHEN json_valid(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}')) \
@@ -214,66 +316,6 @@ pub(super) fn sign_renamed_tables(
     }
     tx.commit().map_err(DatabaseError::from)?;
     Ok(signed)
-}
-
-/// Every row of `table` with the columns a scan ships, by the scanner's
-/// rule ([`shipped_hlc`]).
-fn read_rows(
-    tx: &Transaction<'_>,
-    table: &str,
-    pk_columns: &[&crate::crdt::trigger::ColumnInfo],
-    data_columns: &[&crate::crdt::trigger::ColumnInfo],
-) -> Result<Vec<RowToSign>> {
-    let selected: Vec<String> = pk_columns
-        .iter()
-        .chain(data_columns)
-        .map(|c| format!("\"{}\"", c.name))
-        .chain([
-            format!("\"{HLC_TIMESTAMP_COLUMN}\""),
-            format!("\"{COLUMN_HLCS_COLUMN}\""),
-        ])
-        .collect();
-    let mut stmt = tx
-        .prepare(&format!("SELECT {} FROM \"{table}\"", selected.join(", ")))
-        .map_err(DatabaseError::from)?;
-    let mut found = stmt.query([]).map_err(DatabaseError::from)?;
-    let mut rows = Vec::new();
-    let data_start = pk_columns.len();
-    let hlc_index = data_start + data_columns.len();
-    while let Some(row) = found.next().map_err(DatabaseError::from)? {
-        let mut pk_values = Vec::with_capacity(pk_columns.len());
-        for i in 0..data_start {
-            pk_values.push(convert_value_ref_to_json(row.get_ref(i)?)?);
-        }
-        let row_key = row_key_json(
-            pk_columns
-                .iter()
-                .map(|c| c.name.as_str())
-                .zip(pk_values.iter()),
-        )?;
-        let row_hlc: Option<String> = row.get(hlc_index).map_err(DatabaseError::from)?;
-        let raw_hlcs: Option<String> = row.get(hlc_index + 1).map_err(DatabaseError::from)?;
-        let column_hlcs: Map<String, JsonValue> = match raw_hlcs {
-            Some(raw) => {
-                serde_json::from_str(&raw).map_err(|source| DatabaseError::SerializationError {
-                    context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table}'"),
-                    source,
-                })?
-            }
-            None => Map::new(),
-        };
-        let mut columns = Vec::new();
-        for (offset, column) in data_columns.iter().enumerate() {
-            let own = column_hlcs.get(&column.name).and_then(JsonValue::as_str);
-            let Some(hlc) = shipped_hlc(own, row_hlc.as_deref(), column_hlcs.is_empty()) else {
-                continue;
-            };
-            let value = convert_value_ref_to_json(row.get_ref(data_start + offset)?)?;
-            columns.push((column.name.clone(), hlc.to_string(), value));
-        }
-        rows.push(RowToSign { row_key, columns });
-    }
-    Ok(rows)
 }
 
 /// Signs the changes of every held group, so they verify when retried.

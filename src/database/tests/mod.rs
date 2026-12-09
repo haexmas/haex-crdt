@@ -19,7 +19,8 @@
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
 //! - [`signed_writes`] — every path that writes signs what it stamps
-//! - [`sign_upgrade`], [`sign_upgrade_resume`], [`sign_upgrade_errors`] — a
+//! - [`sign_upgrade`], [`sign_upgrade_resume`], [`sign_upgrade_batches`],
+//!   [`sign_upgrade_errors`] — a
 //!   store written before signatures is signed once on its first open
 //! - [`signed_write_errors`] — a write the provider cannot sign fails
 //! - [`signed_apply`], [`signed_retry`], [`signed_batch`] — a change that
@@ -94,6 +95,7 @@ mod resend_replay;
 mod resend_second_delete;
 mod resend_support;
 mod sign_upgrade;
+mod sign_upgrade_batches;
 mod sign_upgrade_errors;
 mod sign_upgrade_resume;
 mod signed_apply;
