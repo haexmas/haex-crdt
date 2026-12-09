@@ -423,8 +423,9 @@ a test build can.
   delivers by delivery stamp; the store that ships a change is always the
   origin of its delivery stamp, so the relay needs to accept no change on
   behalf of another store.
-- **This is a breaking release** (0.7): the provider contract, the
-  refusal outcome and the no-op provider change.
+- **This is a breaking release**: the provider contract, the refusal
+  outcome and the no-op provider change. It was released as 0.6.0,
+  together with held changes (spec 002).
 
 ## Dependencies
 

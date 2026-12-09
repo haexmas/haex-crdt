@@ -26,7 +26,7 @@ python3 .code-checks/check.py
 | Provider learns the signer, `retry_held()` | the held group applies | US2-5, FR-009 |
 | Provider revokes the signer of a held group, `retry_held()` | the group is refused as `Signature` | edge case |
 | 1,000 groups, 10 invalid spread through | 990 apply, 10 reported, one call | SC-002 |
-| Store written by 0.6 with values of three origins, opened with 0.7 | every value verifies, every HLC and row unchanged, every value queued once; second open signs nothing | US3, FR-012 to FR-015, SC-004 |
+| Store written by 0.5 with values of three origins, opened with 0.6 | every value verifies, every HLC and row unchanged, every value queued once; second open signs nothing | US3, FR-012 to FR-015, SC-004 |
 | Upgrade interrupted after one table | next open finishes the rest; no scan in between | US3-3, FR-014 |
 | Old store sends unsigned changes to an upgraded one; old store upgrades | refused first; after the upgrade its values arrive as resends and apply | US3-6, FR-015, FR-016 |
 | A deletes, B updates later, sync over a relay that pulls by per-origin progress | both hold the whole row; A's older columns carry their original HLC and signature; no new HLC on B | US4-1, US4-2, US4-4, FR-017 to FR-020 |
