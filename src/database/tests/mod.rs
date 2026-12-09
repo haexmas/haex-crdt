@@ -53,6 +53,7 @@ use crate::error::Result;
 use crate::migration::{MigrationName, StaticMigrationSource};
 use crate::signature::{AuthorId, SignatureProvider, TestSigner, Verdict};
 
+mod added_column_baseline;
 mod clock;
 mod crate_objects;
 mod delegates;
