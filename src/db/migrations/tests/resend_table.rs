@@ -41,7 +41,7 @@ fn a_fresh_store_has_the_resend_queue_without_triggers() {
 }
 
 #[test]
-fn a_store_from_0_6_gains_the_resend_queue() {
+fn a_store_from_before_signed_changes_gains_the_resend_queue() {
     let mut conn = Connection::open_in_memory().unwrap();
     run_migrations(&mut conn, &empty_source()).unwrap();
     // Back to the state of a store from before signed changes: the newest
