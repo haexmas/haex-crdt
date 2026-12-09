@@ -320,7 +320,9 @@ a test build can.
   value and no HLC.
 - **FR-013**: The upgrade MUST also sign the changes of held groups.
 - **FR-014**: The upgrade MUST be atomic or resume after an interruption,
-  and MUST run once.
+  and MUST run once. It MUST commit in batches of bounded size and resume
+  after the last committed batch, so a large table neither has to fit in
+  memory nor starts over after an interruption.
 - **FR-015**: After its upgrade, a store MUST ship every value it holds
   once more, signed, as a resend, so peers that refused them unsigned
   (FR-016) receive them, including values of stores that never upgrade.
