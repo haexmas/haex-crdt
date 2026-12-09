@@ -4,6 +4,7 @@
 
 use super::super::sign_upgrade::{FAIL_BEFORE_BATCH, TEST_BATCH_ROWS};
 use super::super::*;
+use super::resend_support::verifies;
 use super::sign_upgrade::{downgrade, raw};
 use super::{source, Fixture};
 use crate::table_names::TABLE_CRDT_CONFIGS;
@@ -141,4 +142,29 @@ fn a_table_that_fills_its_last_batch_exactly_ends() {
     drop(db);
 
     assert!(signatures(&fx).iter().all(|(_, s)| s.is_some()));
+}
+
+#[test]
+fn a_key_in_another_order_than_its_columns_is_signed_as_the_scan_ships_it() {
+    let pairs = (
+        "0001_pairs",
+        "CREATE TABLE pairs (a TEXT NOT NULL, b INTEGER NOT NULL, title TEXT, \
+         PRIMARY KEY (b, a));",
+    );
+    let inserts: Vec<String> = [(2, "x"), (1, "y"), (1, "x"), (3, "a")]
+        .iter()
+        .map(|(b, a)| format!("INSERT INTO pairs (a, b, title) VALUES ('{a}', {b}, 't')"))
+        .collect();
+    let fx = unsigned(pairs, "pairs", &inserts);
+
+    let db = {
+        let _hooks = Hooks::set(2, None);
+        Database::open(fx.config.clone()).unwrap()
+    };
+
+    let shipped = db
+        .scan_table_for_local_changes("pairs", None, ScanFilters::default())
+        .unwrap();
+    assert!(!shipped.is_empty());
+    assert!(shipped.iter().all(verifies), "{shipped:?}");
 }

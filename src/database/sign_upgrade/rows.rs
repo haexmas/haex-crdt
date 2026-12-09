@@ -35,10 +35,15 @@ pub(super) fn key_order(tx: &Transaction<'_>, table: &str) -> Result<Vec<String>
 /// Up to `limit` rows of `table` after the key `after` (from the first for
 /// `None`), in the key's order, with the columns a scan ships by the
 /// scanner's rule ([`shipped_hlc`]), and the key of the last one.
+/// `key_columns` are in the key's order, which the batches follow;
+/// `schema_key_columns` are the same columns in the table's order, which a
+/// row key is spelled in, as the scanner spells it, so its signature
+/// verifies against the key the scan ships.
 pub(super) fn read_rows(
     tx: &Transaction<'_>,
     table: &str,
     key_columns: &[String],
+    schema_key_columns: &[&ColumnInfo],
     data_columns: &[&ColumnInfo],
     after: Option<&[JsonValue]>,
     limit: usize,
@@ -80,12 +85,13 @@ pub(super) fn read_rows(
         for i in 0..data_start {
             key_values.push(convert_value_ref_to_json(row.get_ref(i)?)?);
         }
-        let row_key = row_key_json(
-            key_columns
+        let row_key = row_key_json(schema_key_columns.iter().map(|column| {
+            let at = key_columns
                 .iter()
-                .map(|c| c.as_str())
-                .zip(key_values.iter()),
-        )?;
+                .position(|name| *name == column.name)
+                .expect("the key's columns in either order are the same");
+            (column.name.as_str(), &key_values[at])
+        }))?;
         let row_hlc: Option<String> = row.get(hlc_index).map_err(DatabaseError::from)?;
         let raw_hlcs: Option<String> = row.get(hlc_index + 1).map_err(DatabaseError::from)?;
         let column_hlcs: Map<String, JsonValue> = match raw_hlcs {

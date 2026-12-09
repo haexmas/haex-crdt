@@ -201,14 +201,22 @@ fn sign_batch(
     if !has(HLC_TIMESTAMP_COLUMN) || !has(COLUMN_HLCS_COLUMN) || !has(COLUMN_SIGS_COLUMN) {
         return Ok(nothing);
     }
-    let (_, data_columns) = partition_columns(&schema);
+    let (schema_key_columns, data_columns) = partition_columns(&schema);
     let key_columns = key_order(tx, table)?;
     if key_columns.is_empty() {
         return Ok(nothing);
     }
 
     let limit = batch_rows();
-    let (rows, last) = read_rows(tx, table, &key_columns, &data_columns, after, limit)?;
+    let (rows, last) = read_rows(
+        tx,
+        table,
+        &key_columns,
+        &schema_key_columns,
+        &data_columns,
+        after,
+        limit,
+    )?;
     let full = rows.len() == limit;
     let signed = sign_rows(tx, table, hlc, provider, rows)?;
     Ok(Batch {
