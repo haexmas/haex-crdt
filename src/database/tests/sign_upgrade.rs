@@ -28,15 +28,15 @@ pub(super) const NOTES: (&str, &str) = (
 );
 
 /// The file of a store opened with `fx`, without the crate: what a store
-/// written by 0.6 looks like once [`downgrade`] has run on it.
+/// written before signed changes looks like once [`downgrade`] has run on it.
 pub(super) fn raw(fx: &Fixture) -> Connection {
     let conn = Connection::open(&fx.config.path).unwrap();
     conn.pragma_update(None, "key", "test-key").unwrap();
     conn
 }
 
-/// Turns the closed store of `fx` into one 0.6 left behind: no signatures
-/// on rows or held changes, no resend entries, no upgrade record.
+/// Turns the closed store of `fx` into one from before signed changes: no
+/// signatures on rows or held changes, no resend entries, no upgrade record.
 pub(super) fn downgrade(fx: &Fixture, tables: &[&str]) {
     let conn = raw(fx);
     for table in tables {
