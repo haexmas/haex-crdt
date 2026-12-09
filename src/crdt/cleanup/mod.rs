@@ -346,11 +346,15 @@ pub fn compute_cutoff(
     )))
 }
 
+/// NTP64 units in one day. An HLC time is uhlc's `NTP64`: whole seconds in
+/// the upper 32 bits and the fraction of a second in the lower 32, so one
+/// second is `2^32` units, not a billion.
+const NTP64_UNITS_PER_DAY: u64 = 86_400 << 32;
+
 /// Converts a current HLC time and retention window into the cutoff time.
 fn compute_cutoff_hlc_num(current_hlc_num: u64, retention_days: u32) -> u64 {
-    let ns_per_day: u64 = 24 * 60 * 60 * 1_000_000_000;
-    let retention_ns = u64::from(retention_days).saturating_mul(ns_per_day);
-    current_hlc_num.saturating_sub(retention_ns)
+    let retention = u64::from(retention_days).saturating_mul(NTP64_UNITS_PER_DAY);
+    current_hlc_num.saturating_sub(retention)
 }
 
 /// Rows without a parent, counted per child table, parent table and the

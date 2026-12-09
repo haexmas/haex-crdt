@@ -18,15 +18,22 @@ mod wide_time;
 // Delete-log retention
 // -----------------------------------------------------------------------
 
-/// One nanosecond per unit of `n`. HLC time-part is a `u64` nanosecond
-/// count; encoding two entries N days apart requires knowing this.
-const NS_PER_DAY: u64 = 24 * 60 * 60 * 1_000_000_000;
+/// One day of HLC time. The time part is uhlc's `NTP64` (whole seconds in the
+/// upper 32 bits, the fraction of a second in the lower 32), not a nanosecond
+/// count; `ntp64_day_matches_uhlc` pins this value to uhlc's own conversion.
+const TICKS_PER_DAY: u64 = 86_400 << 32;
+
+#[test]
+fn ntp64_day_matches_uhlc() {
+    let day = uhlc::NTP64::from(std::time::Duration::from_secs(86_400));
+    assert_eq!(day.as_u64(), TICKS_PER_DAY);
+}
 
 /// Encodes an HLC string in uhlc's on-the-wire format: `<decimal time>/<hex node>`.
 /// A zero-padded 16-digit time keeps the full HLC strings readable in the
 /// assertions; the comparison itself ignores leading zeros.
-fn hlc_at(ns: u64) -> String {
-    format!("{ns:016}/deadbeef")
+fn hlc_at(ticks: u64) -> String {
+    format!("{ticks:016}/deadbeef")
 }
 
 fn setup_cleanup_db() -> Connection {
@@ -161,12 +168,12 @@ fn retention_all_on_empty_log_is_a_noop_with_none_max() {
 fn retention_time_based_prunes_only_entries_older_than_cutoff() {
     let mut conn = setup_cleanup_db();
     // "Now" is day 10; retention is 3 days → cutoff = day 7.
-    set_current_hlc(&conn, &hlc_at(10 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "old_1", &hlc_at(NS_PER_DAY));
-    insert_delete_log_row(&conn, "old_2", &hlc_at(5 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "borderline", &hlc_at(7 * NS_PER_DAY - 1));
-    insert_delete_log_row(&conn, "fresh_1", &hlc_at(8 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "fresh_2", &hlc_at(9 * NS_PER_DAY));
+    set_current_hlc(&conn, &hlc_at(10 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "old_1", &hlc_at(TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "old_2", &hlc_at(5 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "borderline", &hlc_at(7 * TICKS_PER_DAY - 1));
+    insert_delete_log_row(&conn, "fresh_1", &hlc_at(8 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "fresh_2", &hlc_at(9 * TICKS_PER_DAY));
 
     let result = cleanup_deleted_rows(
         &mut conn,
@@ -176,7 +183,33 @@ fn retention_time_based_prunes_only_entries_older_than_cutoff() {
     .unwrap();
     assert_eq!(result.rows_deleted, 3, "old_1, old_2, borderline");
     assert_eq!(count_delete_log(&conn), 2);
-    assert_eq!(result.max_pruned_hlc, Some(hlc_at(7 * NS_PER_DAY - 1)));
+    assert_eq!(result.max_pruned_hlc, Some(hlc_at(7 * TICKS_PER_DAY - 1)));
+}
+
+#[test]
+fn retention_window_is_days_of_real_hlc_time() {
+    use std::time::Duration;
+    use uhlc::{Timestamp, NTP64};
+
+    let mut conn = setup_cleanup_db();
+    let id = uhlc::ID::try_from([1u8]).unwrap();
+    let stamp = |secs: u64| Timestamp::new(NTP64::from(Duration::from_secs(secs)), id).to_string();
+    let day = 86_400;
+    // A 30-day window at day 100 keeps day 71 and prunes day 69. With the
+    // window read as nanoseconds it would end near day 93 and prune both.
+    set_current_hlc(&conn, &stamp(100 * day));
+    insert_delete_log_row(&conn, "stale", &stamp(69 * day));
+    insert_delete_log_row(&conn, "kept_a", &stamp(71 * day));
+    insert_delete_log_row(&conn, "kept_b", &stamp(80 * day));
+
+    let result = cleanup_deleted_rows(
+        &mut conn,
+        RetentionPolicy::TimeBasedDays { days: 30 },
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(result.rows_deleted, 1);
+    assert_eq!(count_delete_log(&conn), 2);
 }
 
 #[test]
@@ -199,8 +232,8 @@ fn retention_time_based_is_a_noop_when_no_current_hlc_recorded() {
 #[test]
 fn retention_time_based_all_entries_fresher_than_cutoff_is_noop() {
     let mut conn = setup_cleanup_db();
-    set_current_hlc(&conn, &hlc_at(10 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "fresh", &hlc_at(9 * NS_PER_DAY));
+    set_current_hlc(&conn, &hlc_at(10 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "fresh", &hlc_at(9 * TICKS_PER_DAY));
 
     let result = cleanup_deleted_rows(
         &mut conn,
@@ -216,23 +249,23 @@ fn retention_time_based_all_entries_fresher_than_cutoff_is_noop() {
 #[test]
 fn retention_time_based_uses_same_cutoff_before_and_after_hook() {
     let mut conn = setup_cleanup_db();
-    set_current_hlc(&conn, &hlc_at(10 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "old", &hlc_at(5 * NS_PER_DAY));
-    insert_delete_log_row(&conn, "fresh", &hlc_at(8 * NS_PER_DAY));
+    set_current_hlc(&conn, &hlc_at(10 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "old", &hlc_at(5 * TICKS_PER_DAY));
+    insert_delete_log_row(&conn, "fresh", &hlc_at(8 * TICKS_PER_DAY));
 
     let result = cleanup_deleted_rows(
         &mut conn,
         RetentionPolicy::TimeBasedDays { days: 3 },
         |tx, max_hlc| {
-            assert_eq!(max_hlc, Some(hlc_at(5 * NS_PER_DAY).as_str()));
-            set_current_hlc(tx, &hlc_at(20 * NS_PER_DAY));
+            assert_eq!(max_hlc, Some(hlc_at(5 * TICKS_PER_DAY).as_str()));
+            set_current_hlc(tx, &hlc_at(20 * TICKS_PER_DAY));
             Ok(())
         },
     )
     .unwrap();
 
     assert_eq!(result.rows_deleted, 1);
-    assert_eq!(result.max_pruned_hlc, Some(hlc_at(5 * NS_PER_DAY)));
+    assert_eq!(result.max_pruned_hlc, Some(hlc_at(5 * TICKS_PER_DAY)));
     let remaining_id: String = conn
         .query_row(&format!("SELECT id FROM {DELETED_ROWS_TABLE}"), [], |row| {
             row.get(0)
@@ -244,9 +277,9 @@ fn retention_time_based_uses_same_cutoff_before_and_after_hook() {
 #[test]
 fn retention_time_based_days_zero_is_equivalent_to_all() {
     let mut conn = setup_cleanup_db();
-    set_current_hlc(&conn, &hlc_at(10 * NS_PER_DAY));
+    set_current_hlc(&conn, &hlc_at(10 * TICKS_PER_DAY));
     insert_delete_log_row(&conn, "a", &hlc_at(1));
-    insert_delete_log_row(&conn, "b", &hlc_at(10 * NS_PER_DAY - 1));
+    insert_delete_log_row(&conn, "b", &hlc_at(10 * TICKS_PER_DAY - 1));
 
     let result = cleanup_deleted_rows(
         &mut conn,
