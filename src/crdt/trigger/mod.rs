@@ -181,35 +181,7 @@ pub fn setup_triggers_for_table(
         });
     }
 
-    let pks: Vec<String> = columns
-        .iter()
-        .filter(|c| c.is_pk)
-        .map(|c| c.name.clone())
-        .collect();
-
-    if pks.is_empty() {
-        return Err(CrdtSetupError::PrimaryKeyMissing {
-            table_name: table_name.to_string(),
-        });
-    }
-    if pks.len() > 1 {
-        return Err(CrdtSetupError::PrimaryKeyComposite {
-            table_name: table_name.to_string(),
-            columns: pks.join(", "),
-        });
-    }
-    if is_foreign_key(tx, table_name, &pks[0])? {
-        return Err(CrdtSetupError::PrimaryKeyForeignKey {
-            table_name: table_name.to_string(),
-            column_name: pks[0].clone(),
-        });
-    }
-    if let Some(column_name) = nullable_key_column(tx, table_name)? {
-        return Err(CrdtSetupError::PrimaryKeyNullable {
-            table_name: table_name.to_string(),
-            column_name,
-        });
-    }
+    let pks = check_primary_key(tx, table_name, &columns)?;
 
     // D-4 (revised): skip PKs and `_no_sync` columns — a column that never
     // ships must not advance the row's bookkeeping either, or writing it
@@ -250,6 +222,48 @@ pub fn setup_triggers_for_table(
     Ok(TriggerSetupResult::Success)
 }
 
+/// Checks that `table_name`, with the columns `columns`, is keyed by one
+/// column that is no foreign key and admits no `NULL`, and returns the
+/// key's name. Keys travel unencrypted, so they hold an id, never user
+/// data or a reference to another row; a `NULL` names no row. Runs at every
+/// trigger setup and, through
+/// [`crate::db::init::ensure_triggers_for_all_tables`], on every open.
+pub(crate) fn check_primary_key(
+    conn: &Connection,
+    table_name: &str,
+    columns: &[ColumnInfo],
+) -> Result<Vec<String>, CrdtSetupError> {
+    let pks: Vec<String> = columns
+        .iter()
+        .filter(|c| c.is_pk)
+        .map(|c| c.name.clone())
+        .collect();
+    match pks.as_slice() {
+        [] => Err(CrdtSetupError::PrimaryKeyMissing {
+            table_name: table_name.to_string(),
+        }),
+        [key] => {
+            if is_foreign_key(conn, table_name, key)? {
+                return Err(CrdtSetupError::PrimaryKeyForeignKey {
+                    table_name: table_name.to_string(),
+                    column_name: key.clone(),
+                });
+            }
+            if key_admits_null(conn, table_name, key)? {
+                return Err(CrdtSetupError::PrimaryKeyNullable {
+                    table_name: table_name.to_string(),
+                    column_name: key.clone(),
+                });
+            }
+            Ok(pks)
+        }
+        _ => Err(CrdtSetupError::PrimaryKeyComposite {
+            table_name: table_name.to_string(),
+            columns: pks.join(", "),
+        }),
+    }
+}
+
 /// Whether `column` of `table_name` is part of a foreign key.
 fn is_foreign_key(conn: &Connection, table_name: &str, column: &str) -> RusqliteResult<bool> {
     conn.query_row(
@@ -259,42 +273,22 @@ fn is_foreign_key(conn: &Connection, table_name: &str, column: &str) -> Rusqlite
     )
 }
 
-/// The first primary-key column of `table_name` that admits `NULL`, if
-/// any. A `WITHOUT ROWID` table refuses `NULL` in its key, and so does a
-/// table's `INTEGER PRIMARY KEY`, an alias of the rowid; any other key
-/// column must be declared `NOT NULL`.
-fn nullable_key_column(conn: &Connection, table_name: &str) -> RusqliteResult<Option<String>> {
-    let without_rowid: bool = conn.query_row(
-        "SELECT COALESCE((SELECT wr FROM pragma_table_list \
-         WHERE schema = 'main' AND name = ?1), 0)",
-        [table_name],
+/// Whether the key column `key` of `table_name` admits `NULL`. A `WITHOUT
+/// ROWID` table refuses `NULL` in its key, and so does an alias of the
+/// rowid: an `INTEGER PRIMARY KEY` that SQLite keys the table by, so it
+/// builds no index for it. `INTEGER PRIMARY KEY DESC` is no alias and gets
+/// one. Any other key column must be declared `NOT NULL`.
+fn key_admits_null(conn: &Connection, table_name: &str, key: &str) -> RusqliteResult<bool> {
+    conn.query_row(
+        "SELECT NOT (\
+           COALESCE((SELECT wr FROM pragma_table_list \
+                     WHERE schema = 'main' AND name = ?1), 0) \
+           OR (SELECT \"notnull\" FROM pragma_table_info(?1) WHERE name = ?2) \
+           OR ((SELECT upper(type) FROM pragma_table_info(?1) WHERE name = ?2) = 'INTEGER' \
+               AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE origin = 'pk')))",
+        [table_name, key],
         |r| r.get(0),
-    )?;
-    if without_rowid {
-        return Ok(None);
-    }
-    let mut stmt = conn.prepare(
-        "SELECT name, upper(type), \"notnull\" FROM pragma_table_info(?1) \
-         WHERE pk > 0 ORDER BY pk",
-    )?;
-    let keys = stmt
-        .query_map([table_name], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, bool>(2)?,
-            ))
-        })?
-        .collect::<RusqliteResult<Vec<_>>>()?;
-    if let [(_, column_type, _)] = keys.as_slice() {
-        if column_type == "INTEGER" {
-            return Ok(None);
-        }
-    }
-    Ok(keys
-        .into_iter()
-        .find(|(_, _, not_null)| !not_null)
-        .map(|(name, _, _)| name))
+    )
 }
 
 /// Returns SQLite's column metadata for `table_name`.

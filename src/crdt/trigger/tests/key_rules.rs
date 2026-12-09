@@ -112,3 +112,20 @@ fn a_without_rowid_table_is_accepted() {
         None
     );
 }
+
+#[test]
+fn an_integer_primary_key_desc_without_not_null_is_refused() {
+    // No alias of the rowid: SQLite keeps NULL possible there.
+    assert_eq!(
+        refused_column("CREATE TABLE items (id INTEGER PRIMARY KEY DESC, title TEXT);"),
+        Some("id".into())
+    );
+}
+
+#[test]
+fn an_integer_primary_key_desc_declared_not_null_is_accepted() {
+    assert_eq!(
+        refused_column("CREATE TABLE items (id INTEGER PRIMARY KEY DESC NOT NULL, title TEXT);"),
+        None
+    );
+}

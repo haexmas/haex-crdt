@@ -75,6 +75,7 @@ mod held_support;
 mod held_unique_delete;
 mod insert_replace;
 mod install_crdt;
+mod key_rules_on_open;
 mod migration_rename;
 mod migration_triggers;
 mod no_sync_edit;
