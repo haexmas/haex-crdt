@@ -83,6 +83,7 @@ mod noop_upsert;
 mod open;
 mod open_errors;
 mod partial_row;
+mod pk_only;
 mod pk_update;
 mod progress;
 mod reinsert;

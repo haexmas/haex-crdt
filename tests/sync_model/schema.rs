@@ -5,8 +5,9 @@
 //! - `tags`: a NOT NULL `note_id` referencing a note with `ON DELETE
 //!   CASCADE`, so a deleted note takes its tags along locally while a peer
 //!   applies with foreign keys off.
-//! - `attachments`: a composite primary key with a BLOB part, and a BLOB
-//!   value that can be empty, which is not the same as NULL.
+//! - `attachments`: a BLOB primary key, an `owner` two stores may set
+//!   apart for one key, and a BLOB value that can be empty, which is not
+//!   the same as NULL.
 
 use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::Row;
@@ -25,8 +26,8 @@ pub const MIGRATIONS: [(&str, &str); 3] = [
     ),
     (
         "0003_attachments",
-        "CREATE TABLE attachments (owner TEXT NOT NULL, hash BLOB NOT NULL, body BLOB, \
-         size INTEGER, PRIMARY KEY (owner, hash));",
+        "CREATE TABLE attachments (hash BLOB PRIMARY KEY NOT NULL, owner TEXT NOT NULL, \
+         body BLOB, size INTEGER);",
     ),
 ];
 
@@ -37,7 +38,7 @@ pub const TABLES: [(&str, &str); 3] = [
     ("tags", "SELECT id, note_id, label FROM tags ORDER BY id"),
     (
         "attachments",
-        "SELECT owner, hash, body, size FROM attachments ORDER BY owner, hash",
+        "SELECT hash, owner, body, size FROM attachments ORDER BY hash",
     ),
 ];
 

@@ -7,6 +7,7 @@
 
 mod blob_pk;
 mod firing;
+mod key_rules;
 mod no_sync;
 mod null_column_hlcs;
 mod upsert_dirty_conflict;
@@ -97,7 +98,7 @@ fn setup_crdt_bookkeeping(conn: &Connection) {
 fn ensure_crdt_columns_adds_all_three_when_missing() {
     let conn = Connection::open_in_memory().unwrap();
     conn.execute(
-        "CREATE TABLE test_table (id TEXT PRIMARY KEY, name TEXT)",
+        "CREATE TABLE test_table (id TEXT PRIMARY KEY NOT NULL, name TEXT)",
         [],
     )
     .unwrap();
@@ -120,7 +121,7 @@ fn ensure_crdt_columns_is_idempotent_when_columns_present() {
     conn.execute(
         &format!(
             "CREATE TABLE test_table (
-                id TEXT PRIMARY KEY,
+                id TEXT PRIMARY KEY NOT NULL,
                 name TEXT,
                 {HLC_TIMESTAMP_COLUMN} TEXT,
                 {COLUMN_HLCS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
@@ -143,7 +144,7 @@ fn ensure_crdt_columns_backfills_partial_state() {
     conn.execute(
         &format!(
             "CREATE TABLE test_table (
-                id TEXT PRIMARY KEY,
+                id TEXT PRIMARY KEY NOT NULL,
                 name TEXT,
                 {HLC_TIMESTAMP_COLUMN} TEXT
             )"
@@ -323,7 +324,7 @@ fn setup_rejects_unsafe_tracked_column_names_before_sql_generation() {
     conn.execute(
         &format!(
             "CREATE TABLE items (
-                id TEXT PRIMARY KEY,
+                id TEXT PRIMARY KEY NOT NULL,
                 \"bad'column\" TEXT,
                 {HLC_TIMESTAMP_COLUMN} TEXT
             )"
@@ -343,7 +344,7 @@ fn setup_rejects_unsafe_primary_key_names_before_sql_generation() {
     conn.execute(
         &format!(
             "CREATE TABLE items (
-                \"bad\"\"key\" TEXT PRIMARY KEY,
+                \"bad\"\"key\" TEXT PRIMARY KEY NOT NULL,
                 {HLC_TIMESTAMP_COLUMN} TEXT
             )"
         ),
@@ -363,7 +364,7 @@ fn setup_accepts_hyphenated_column_names() {
     setup_crdt_bookkeeping(&conn);
     conn.execute_batch(&format!(
         "CREATE TABLE items (
-             id TEXT PRIMARY KEY,
+             id TEXT PRIMARY KEY NOT NULL,
              \"display-name\" TEXT,
              {HLC_TIMESTAMP_COLUMN} TEXT,
              {COLUMN_HLCS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
@@ -403,8 +404,11 @@ fn ensure_crdt_columns_and_triggers_installs_both_on_bare_table() {
     let conn = Connection::open_in_memory().unwrap();
     register_test_udfs(&conn);
     setup_crdt_bookkeeping(&conn);
-    conn.execute("CREATE TABLE items (id TEXT PRIMARY KEY, name TEXT)", [])
-        .unwrap();
+    conn.execute(
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, name TEXT)",
+        [],
+    )
+    .unwrap();
 
     let tx = conn.unchecked_transaction().unwrap();
     let (cols_added, triggers_created) = ensure_crdt_columns_and_triggers(&tx, "items").unwrap();

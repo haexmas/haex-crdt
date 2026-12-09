@@ -53,6 +53,41 @@ pub enum CrdtSetupError {
     #[error("table '{table_name}' has no primary key")]
     PrimaryKeyMissing { table_name: String },
 
+    /// The primary key spans more than one column. A synced table keys its
+    /// rows by one column holding an id without user data: keys travel
+    /// unencrypted, so a sync server could read them. Natural keys belong
+    /// in a `UNIQUE` index.
+    #[error(
+        "table '{table_name}' has a primary key of several columns ({columns}); \
+         key it by one id column and enforce the rest with a UNIQUE index"
+    )]
+    PrimaryKeyComposite { table_name: String, columns: String },
+
+    /// The primary-key column is also a foreign key. Keys travel
+    /// unencrypted, so a key that refers to another row would show a sync
+    /// server how rows relate.
+    #[error(
+        "primary-key column '{column_name}' of table '{table_name}' is a foreign key; \
+         key the table by its own id and keep the reference in another column"
+    )]
+    PrimaryKeyForeignKey {
+        table_name: String,
+        column_name: String,
+    },
+
+    /// A primary-key column admits `NULL`. SQLite allows that in a table
+    /// with a rowid unless the column is declared `NOT NULL` (or is the
+    /// table's `INTEGER PRIMARY KEY`), but a key holding `NULL` names no
+    /// single row, so such a row could neither be signed nor synced.
+    #[error(
+        "primary-key column '{column_name}' of table '{table_name}' admits NULL; \
+         declare it NOT NULL"
+    )]
+    PrimaryKeyNullable {
+        table_name: String,
+        column_name: String,
+    },
+
     /// A table column name would be unsafe to interpolate into trigger SQL.
     #[error("column '{name}' is not a safe SQL identifier")]
     UnsafeIdentifier { name: String },
@@ -121,6 +156,10 @@ pub fn is_safe_identifier(name: &str) -> bool {
 ///
 /// Primary-key columns are also skipped.
 ///
+/// The table must be keyed by one column that is not a foreign key and
+/// admits no `NULL`: keys travel unencrypted, so they hold an id, never
+/// user data or a reference to another row, and a `NULL` names no row.
+///
 /// The BEFORE-DELETE trigger records the delete as an event row in
 /// [`DELETED_ROWS_TABLE`] on every hard-delete; that table itself is exempt
 /// (a self-referencing DELETE trigger would loop on cleanup).
@@ -151,6 +190,24 @@ pub fn setup_triggers_for_table(
     if pks.is_empty() {
         return Err(CrdtSetupError::PrimaryKeyMissing {
             table_name: table_name.to_string(),
+        });
+    }
+    if pks.len() > 1 {
+        return Err(CrdtSetupError::PrimaryKeyComposite {
+            table_name: table_name.to_string(),
+            columns: pks.join(", "),
+        });
+    }
+    if is_foreign_key(tx, table_name, &pks[0])? {
+        return Err(CrdtSetupError::PrimaryKeyForeignKey {
+            table_name: table_name.to_string(),
+            column_name: pks[0].clone(),
+        });
+    }
+    if let Some(column_name) = nullable_key_column(tx, table_name)? {
+        return Err(CrdtSetupError::PrimaryKeyNullable {
+            table_name: table_name.to_string(),
+            column_name,
         });
     }
 
@@ -191,6 +248,53 @@ pub fn setup_triggers_for_table(
     }
 
     Ok(TriggerSetupResult::Success)
+}
+
+/// Whether `column` of `table_name` is part of a foreign key.
+fn is_foreign_key(conn: &Connection, table_name: &str, column: &str) -> RusqliteResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_list(?1) WHERE \"from\" = ?2)",
+        [table_name, column],
+        |r| r.get(0),
+    )
+}
+
+/// The first primary-key column of `table_name` that admits `NULL`, if
+/// any. A `WITHOUT ROWID` table refuses `NULL` in its key, and so does a
+/// table's `INTEGER PRIMARY KEY`, an alias of the rowid; any other key
+/// column must be declared `NOT NULL`.
+fn nullable_key_column(conn: &Connection, table_name: &str) -> RusqliteResult<Option<String>> {
+    let without_rowid: bool = conn.query_row(
+        "SELECT COALESCE((SELECT wr FROM pragma_table_list \
+         WHERE schema = 'main' AND name = ?1), 0)",
+        [table_name],
+        |r| r.get(0),
+    )?;
+    if without_rowid {
+        return Ok(None);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT name, upper(type), \"notnull\" FROM pragma_table_info(?1) \
+         WHERE pk > 0 ORDER BY pk",
+    )?;
+    let keys = stmt
+        .query_map([table_name], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })?
+        .collect::<RusqliteResult<Vec<_>>>()?;
+    if let [(_, column_type, _)] = keys.as_slice() {
+        if column_type == "INTEGER" {
+            return Ok(None);
+        }
+    }
+    Ok(keys
+        .into_iter()
+        .find(|(_, _, not_null)| !not_null)
+        .map(|(name, _, _)| name))
 }
 
 /// Returns SQLite's column metadata for `table_name`.
