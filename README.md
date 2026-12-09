@@ -26,21 +26,13 @@ Tags are never moved, deleted or reused; a published version is never replaced, 
 
 **Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the version is published on crates.io, then the tag and the GitHub release follow. Do not edit the version in `Cargo.toml`, create `v*` tags or run `cargo publish` by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request. It publishes through crates.io trusted publishing, without a registry secret. The release pull request also reports the result of [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) against the last published version; an API break that no commit declares still raises the minor version.
 
-## Upgrading to 0.7
-
-0.7 signs every change. A store signs each column when it writes it and refuses every remote change without a valid signature; a refused change no longer fails the batch, only its transaction group. A consumer:
-
-- **Provider**: configures a `SignatureProvider` that really signs. `NoopSignatureProvider` exists only with the `test-support` feature, for dev-dependencies. `sign_column` must return non-empty bytes; the crate stores them as lowercase hex and ships them as `ColumnChange::sig`. A provider error fails the write.
-- **Verdict**: `verify_column` returns a `Verdict` instead of a `Result`: `Valid` applies, `UnknownSigner` holds the group (`HeldReason::UnknownSigner`), `Invalid` refuses it. A provider that cannot decide answers `Invalid`. A change without a signature is `Invalid` without asking the provider. A custom `ApplyPolicy` implements `verdicts`; its default refuses everything. It implements `local_signer` too if the crate is to clear [`UNIQUE` collisions](#writing-and-reading); its default `None` leaves them to `on_constraint`.
-- **Delivery stamp**: `ColumnChange` gains `delivered_at` (`deliveredAt` on the wire, only when set), the HLC under which a store ships a change again. Storage, relay and paging keep it unchanged, it is not signed.
-- **Order**: order, page and filter changes by `ColumnChange::delivery_hlc()`, not by `hlc_timestamp`. Progress, groups and holds use it; `hlc_timestamp` still decides which value wins.
-- **Refusals**: `RefusalReason::Signature { change }` in `ApplyOutcome::groups.refused` and `ApplyReport::refused_signature` are a security event: a peer sent a change no vault member signed. Progress does not advance for that delivery origin in the same batch. `change` is `None` when a stored group is refused during retry. `Error::SignatureVerificationFailed` and `Error::UnexpectedSignatureUnderNoop` are gone.
-- **New signers**: call `Database::retry_held()` when the provider learns a signer, so groups held as `UnknownSigner` apply. A signer revoked meanwhile is `Invalid`, and its groups are refused.
-- **Upgrade pass**: the first open with 0.7 signs every value the store holds under its existing HLC, values from other stores included, signs the held groups, and queues every value for resend. The next scan ships the store's whole content once, so expect that traffic after the update. An interrupted pass resumes on the next open; a provider error fails the open.
-
 ## Upgrading to 0.6
 
-0.6 moves the handling of remote changes that cannot apply yet into the crate. A consumer that held, parked or replayed such changes with its own code, or kept its own per-origin sync progress, drops that code:
+0.6 changes two things a consumer adapts to: the crate holds remote changes that cannot apply yet, and every change is signed. Coming from 0.5, read both parts.
+
+### Held changes
+
+The crate now handles remote changes that cannot apply yet. A consumer that held, parked or replayed such changes with its own code, or kept its own per-origin sync progress, drops that code:
 
 - **Remove** your own hold, park, replay and progress tables and code. Move what they hold once, in a migration of your own: `Database::import_held(groups)` stores `ImportedGroup`s as held (nothing is applied, progress unchanged, no limits), `Database::import_progress(&vector)` raises the progress vector. Then drop your tables.
 - **Pulls**: request from `Database::begin_pull()` and call `Database::finish_pull(&served)` with the vector the peer served once the pull is done. `Database::progress()` reads the stored vector.
@@ -48,6 +40,18 @@ Tags are never moved, deleted or reused; a published version is never replaced, 
 - **Report**: `ApplyReport::skipped_unknown_table` and `skipped_unknown_column` and `SkipReason::MissingTable` and `UnknownColumn` are gone: such a group is held, also its changes to tables that exist. New counters `held`, `released`, `discarded` and `refused` count changes, `unique_cleared` the cells a [`UNIQUE` collision](#writing-and-reading) cleared; `ApplyOutcome::groups` lists the groups behind them. `MigrationReport` gains `retry`, the result of the retry after the migrations; `Database::last_retry()` returns the one after open and schema-mode writes.
 - **Constraints**: `ConstraintDecision` gains `Hold`. `SignatureApplyPolicy` answers it instead of `SkipRow`, so a row failing `NOT NULL`, `UNIQUE`, `CHECK` or its primary key holds every group writing that row instead of being skipped. A custom `ApplyPolicy` that wants holds returns `Hold` from `on_constraint`.
 - **Free function**: `apply_remote_changes` keeps its signature and holds nothing of a policy's own; `apply_remote_changes_with` takes `HoldOptions` (limits and policy) as well.
+
+### Signed changes
+
+Every change is signed. A store signs each column when it writes it and refuses every remote change without a valid signature; a refused change no longer fails the batch, only its transaction group. A consumer:
+
+- **Provider**: configures a `SignatureProvider` that really signs. `NoopSignatureProvider` exists only with the `test-support` feature, for dev-dependencies. `sign_column` must return non-empty bytes; the crate stores them as lowercase hex and ships them as `ColumnChange::sig`. A provider error fails the write.
+- **Verdict**: `verify_column` returns a `Verdict` instead of a `Result`: `Valid` applies, `UnknownSigner` holds the group (`HeldReason::UnknownSigner`), `Invalid` refuses it. A provider that cannot decide answers `Invalid`. A change without a signature is `Invalid` without asking the provider. A custom `ApplyPolicy` implements `verdicts`; its default refuses everything. It implements `local_signer` too if the crate is to clear [`UNIQUE` collisions](#writing-and-reading); its default `None` leaves them to `on_constraint`.
+- **Delivery stamp**: `ColumnChange` gains `delivered_at` (`deliveredAt` on the wire, only when set), the HLC under which a store ships a change again. Storage, relay and paging keep it unchanged, it is not signed.
+- **Order**: order, page and filter changes by `ColumnChange::delivery_hlc()`, not by `hlc_timestamp`. Progress, groups and holds use it; `hlc_timestamp` still decides which value wins.
+- **Refusals**: `RefusalReason::Signature { change }` in `ApplyOutcome::groups.refused` and `ApplyReport::refused_signature` are a security event: a peer sent a change no vault member signed. Progress does not advance for that delivery origin in the same batch. `change` is `None` when a stored group is refused during retry. `Error::SignatureVerificationFailed` and `Error::UnexpectedSignatureUnderNoop` are gone.
+- **New signers**: call `Database::retry_held()` when the provider learns a signer, so groups held as `UnknownSigner` apply. A signer revoked meanwhile is `Invalid`, and its groups are refused.
+- **Upgrade pass**: the first open with 0.6 signs every value the store holds under its existing HLC, values from other stores included, signs the held groups, and queues every value for resend. The next scan ships the store's whole content once, so expect that traffic after the update. An interrupted pass resumes on the next open; a provider error fails the open.
 
 ## Scope
 
@@ -114,7 +118,7 @@ Opening the same DB file from **two processes** is rejected. As the very first s
 
 ## Signature trust contract
 
-A signature covers the table, the row key, the column, the change's own HLC and its value, never the delivery stamp, so a resend verifies unchanged. Who may sign is the provider's decision alone: the crate asks `verify_column` for every remote change, before the apply transaction opens and again when held groups are retried, and applies only `Valid` changes. The only value a store signs while it applies is the `NULL` that ends a `UNIQUE` collision: a write of its own the merge rule decides, never a peer's value. Values a store held before 0.7 are signed by that store on upgrade, including values it once received from other stores; their origin can no longer be checked. `NoopSignatureProvider` performs no attestation and is available only with the `test-support` feature.
+A signature covers the table, the row key, the column, the change's own HLC and its value, never the delivery stamp, so a resend verifies unchanged. Who may sign is the provider's decision alone: the crate asks `verify_column` for every remote change, before the apply transaction opens and again when held groups are retried, and applies only `Valid` changes. The only value a store signs while it applies is the `NULL` that ends a `UNIQUE` collision: a write of its own the merge rule decides, never a peer's value. Values a store held before 0.6 are signed by that store on upgrade, including values it once received from other stores; their origin can no longer be checked. `NoopSignatureProvider` performs no attestation and is available only with the `test-support` feature.
 
 ## Roadmap
 

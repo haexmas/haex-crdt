@@ -42,7 +42,7 @@
 //!    `haex_crdt_configs_no_sync` — or seed it on first open — using the
 //!    UUID the bootstrap hook returned.
 //! 5. Ensure CRDT triggers are at the requested `trigger_version`.
-//! 6. Once per store, on the first open with signed changes (0.7): sign
+//! 6. Once per store, on the first open with signed changes (0.6): sign
 //!    every value the store holds under its HLC, queue it for resend, and
 //!    sign the changes of every held group. Resumes per table if
 //!    interrupted; an error fails the open.

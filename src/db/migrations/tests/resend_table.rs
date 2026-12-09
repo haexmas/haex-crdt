@@ -1,5 +1,6 @@
 //! Migration `0005_resend` creates the resend queue on a fresh store and
-//! on a 0.6 store, and the queue never gets CRDT triggers.
+//! on a store from before signed changes, and the queue never gets CRDT
+//! triggers.
 
 use super::*;
 use crate::db::init::ensure_triggers_for_all_tables;
@@ -43,8 +44,8 @@ fn a_fresh_store_has_the_resend_queue_without_triggers() {
 fn a_store_from_0_6_gains_the_resend_queue() {
     let mut conn = Connection::open_in_memory().unwrap();
     run_migrations(&mut conn, &empty_source()).unwrap();
-    // Back to the state of a 0.6 store: the newest crate migration neither
-    // applied nor journaled.
+    // Back to the state of a store from before signed changes: the newest
+    // crate migration neither applied nor journaled.
     conn.execute_batch(&format!(
         "DROP TABLE {TABLE_RESEND}; \
          DELETE FROM {TABLE_CRDT_MIGRATIONS} WHERE migration_name IN ('0005_resend', '0006_resend_kept_against');"
