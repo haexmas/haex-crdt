@@ -7,6 +7,8 @@
 //! - [`install_crdt`] — `install_crdt` semantics: empty, backfill, sig
 //!   binding, reinstall refuse/allow, unsafe identifier
 //! - [`migration_triggers`] — tables a later migration creates get CRDT triggers
+//! - [`derived_id_rows`] — a migration re-keys rows to derived ids (signed again),
+//!   stores creating the same natural key converge (spec 005)
 //! - [`clock`] — a remote timestamp survives a restart
 //! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
@@ -59,6 +61,7 @@ mod clock;
 mod crate_objects;
 mod delegates;
 mod delete_conflict;
+mod derived_id_rows;
 mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;

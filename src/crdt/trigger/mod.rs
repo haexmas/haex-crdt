@@ -345,6 +345,16 @@ pub(crate) fn has_misplaced_triggers(
     Ok(!misplaced_triggers(conn, table_name)?.is_empty())
 }
 
+/// Whether `table_name` carries no CRDT trigger at all: a migration created
+/// it, or dropped and rebuilt it, since the store last set up its triggers.
+pub(crate) fn has_no_crdt_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<bool> {
+    let names = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
+        .query_map([table_name], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(!names.iter().any(|name| is_crdt_trigger(name)))
+}
+
 fn misplaced_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<Vec<String>> {
     let own = [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
         .map(|template| template.replace("{TABLE_NAME}", table_name));

@@ -186,8 +186,10 @@ impl Database {
             .map_err(DatabaseError::from)?;
 
         // A table a migration renamed still carries the triggers and the
-        // signatures made for its old name. Before the triggers are set up:
-        // the old ones would pass for those of a new table of that name.
+        // signatures made for its old name, and a table a migration rebuilt
+        // holds values that kept their HLCs but no valid signature. Before
+        // the triggers are set up: the old ones would pass for those of a
+        // new table of that name, and a rebuilt table is told by having none.
         sign_upgrade::sign_renamed_tables(&mut conn, &hlc, config.signature_provider.as_ref())?;
 
         let triggers_already_current =

@@ -56,6 +56,10 @@ pub const DELETED_ROWS_TABLE: &str = "haex_deleted_rows";
 /// UDF that returns a fresh UUIDv4, exposed on every SQLCipher connection.
 pub const UUID_FUNCTION_NAME: &str = "gen_uuid";
 
+/// UDF that returns the id derived from a natural key (spec 005), exposed
+/// on every SQLCipher connection. See [`crate::derived_id`].
+pub const DERIVED_ID_FUNCTION_NAME: &str = "crdt_derived_id";
+
 /// UDF that returns the current HLC timestamp, exposed on every SQLCipher
 /// connection. Bound to `HlcService` per connection.
 pub const HLC_FUNCTION_NAME: &str = "current_hlc";

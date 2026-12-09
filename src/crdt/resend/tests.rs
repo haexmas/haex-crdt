@@ -24,6 +24,18 @@ fn queue_db() -> Connection {
     conn
 }
 
+/// Queues a column with no delete it was kept against: an entry queued
+/// already keeps its delivery HLC.
+fn queue(
+    conn: &Connection,
+    table: &str,
+    row_key: &str,
+    column: &str,
+    delivered_at: &str,
+) -> Result<bool, crate::db::error::DatabaseError> {
+    queue_kept_against(conn, table, row_key, column, delivered_at, None)
+}
+
 fn hlc(time: u64, node: &str) -> String {
     format!("{time}/{node}")
 }

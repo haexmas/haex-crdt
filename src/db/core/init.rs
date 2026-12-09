@@ -1,9 +1,11 @@
 //! Opens a SQLCipher-encrypted database file and wires the CRDT UDFs plus the
 //! per-transaction HLC hooks on the resulting connection.
 //!
-//! Three UDFs are registered on every connection this crate hands out:
+//! Four UDFs are registered on every connection this crate hands out:
 //!
 //! - `gen_uuid()` — fresh UUIDv4 per call (used by the delete-event trigger).
+//! - `crdt_derived_id(namespace, value, …)` — the id derived from a natural
+//!   key, see [`crate::derived_id`]. Registered before the migrations run.
 //! - `current_hlc()` — the transaction-scoped HLC. Marked `INNOCUOUS` so it is
 //!   legal from a trigger/view context under `trusted_schema=OFF`.
 //! - `haex_sign_column(…)` — signs a column a trigger stamps, see
@@ -17,6 +19,7 @@ use crate::crdt::hlc::{HlcError, HlcService};
 use crate::crdt::sign::udf::register_sign_column_udf;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::error::DatabaseError;
+use crate::derived_id::register_derived_id_udf;
 use crate::signature::SignatureProvider;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
@@ -97,6 +100,7 @@ pub fn open_and_init_db(
         source,
     })?;
 
+    register_derived_id_udf(&conn)?;
     register_current_hlc_udf(&conn, hlc_service, context.clone())?;
     register_sign_column_udf(&conn, provider, context.clone())?;
     install_tx_hlc_hooks(&conn, context)?;

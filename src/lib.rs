@@ -40,6 +40,7 @@
 pub mod crdt;
 pub mod database;
 pub mod db;
+mod derived_id;
 pub mod device_id;
 pub mod error;
 pub mod migration;
@@ -56,6 +57,7 @@ pub use uhlc;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub use crdt::sign::disable_signing_for_cost_measurement;
+pub use derived_id::{derived_id, register_derived_id_udf};
 pub use device_id::{DatabaseBootstrap, StaticDeviceId};
 pub use error::{Error, MigrationJournal, Result};
 pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};

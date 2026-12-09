@@ -23,7 +23,7 @@ mod rows;
 use rows::{key_order, parse_cursor, read_rows, RowToSign};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::apply::column_sig_preimage;
+use crate::crdt::apply::{column_sig_preimage, column_sig_preimage_from_parts};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::store;
@@ -32,14 +32,14 @@ use crate::crdt::scanner::partition_columns;
 use crate::crdt::scanner::row_key::row_key_filter;
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 use crate::crdt::trigger::{
-    drop_misplaced_triggers, get_table_schema, has_misplaced_triggers, is_safe_identifier,
-    setup_triggers_for_table,
+    drop_misplaced_triggers, get_table_schema, has_misplaced_triggers, has_no_crdt_triggers,
+    is_safe_identifier, setup_triggers_for_table,
 };
 use crate::db::core::value::encode_hex;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
 use crate::error::Result;
-use crate::signature::SignatureProvider;
+use crate::signature::{SignatureProvider, Verdict};
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
 /// Config key set to `complete` once the pass has finished.
@@ -122,7 +122,7 @@ pub(super) fn sign_existing_values(
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(DatabaseError::from)?;
-            let batch = sign_batch(&tx, &table, hlc, provider, after.as_deref())?;
+            let batch = sign_batch(&tx, &table, hlc, provider, Values::All, after.as_deref())?;
             signed += batch.signed;
             after = batch.last;
             match &after {
@@ -158,17 +158,30 @@ fn sign_table(
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
+    values: Values,
 ) -> Result<usize> {
     let mut signed = 0;
     let mut after = None;
     loop {
-        let batch = sign_batch(tx, table, hlc, provider, after.as_deref())?;
+        let batch = sign_batch(tx, table, hlc, provider, values, after.as_deref())?;
         signed += batch.signed;
         after = batch.last;
         if after.is_none() {
             return Ok(signed);
         }
     }
+}
+
+/// Which values of a table a pass signs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Values {
+    /// Every value a scan ships.
+    All,
+    /// The values whose stored signature does not verify: a rebuilt table
+    /// may hold signatures that are still right, for the same table and key.
+    /// A value without an HLC of its own, such as a former key column, is
+    /// given its row's HLC first (see [`rows::read_rows`]).
+    Unverified,
 }
 
 /// What one batch of [`sign_batch`] did.
@@ -187,6 +200,7 @@ fn sign_batch(
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
+    values: Values,
     after: Option<&[JsonValue]>,
 ) -> Result<Batch> {
     let nothing = Batch {
@@ -216,13 +230,39 @@ fn sign_batch(
         &data_columns,
         after,
         limit,
+        matches!(values, Values::Unverified),
     )?;
     let full = rows.len() == limit;
+    let rows = match values {
+        Values::All => rows,
+        Values::Unverified => unverified(table, provider, rows),
+    };
     let signed = sign_rows(tx, table, hlc, provider, rows)?;
     Ok(Batch {
         signed,
         last: if full { last } else { None },
     })
+}
+
+/// `rows` with only the columns whose stored signature does not verify.
+fn unverified(
+    table: &str,
+    provider: &dyn SignatureProvider,
+    rows: Vec<RowToSign>,
+) -> Vec<RowToSign> {
+    rows.into_iter()
+        .map(|mut row| {
+            let (row_key, sigs) = (&row.row_key, &row.sigs);
+            row.columns.retain(|(column, hlc, value)| {
+                let Some(sig) = sigs.get(column) else {
+                    return true;
+                };
+                let preimage = column_sig_preimage_from_parts(table, row_key, column, hlc, value);
+                provider.verify_column(&preimage, sig) != Verdict::Valid
+            });
+            row
+        })
+        .collect()
 }
 
 /// Signs `rows`, writes the signatures and queues each row's columns for
@@ -237,7 +277,9 @@ fn sign_rows(
     let update = format!(
         "UPDATE \"{table}\" SET {COLUMN_SIGS_COLUMN} = \
          CASE WHEN json_valid(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}')) \
-         THEN json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), ?1) ELSE ?1 END WHERE "
+         THEN json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), ?1) ELSE ?1 END, \
+         {COLUMN_HLCS_COLUMN} = CASE WHEN ?2 = '{{}}' THEN {COLUMN_HLCS_COLUMN} \
+         ELSE json_patch(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), ?2) END WHERE "
     );
     let mut signed = 0;
     let mut last_delivery = None;
@@ -252,9 +294,10 @@ fn sign_rows(
             .collect();
         let signatures = sign_columns_json(provider, table, &row.row_key, &to_sign)?;
         let (where_clause, pk_params) = row_key_filter(table, &row.row_key)?;
-        let mut params = vec![rusqlite::types::Value::Text(
-            JsonValue::Object(signatures).to_string(),
-        )];
+        let mut params = vec![
+            rusqlite::types::Value::Text(JsonValue::Object(signatures).to_string()),
+            rusqlite::types::Value::Text(JsonValue::Object(row.stamped).to_string()),
+        ];
         params.extend(pk_params);
         tx.execute(
             &format!("{update}{where_clause}"),
@@ -265,7 +308,7 @@ fn sign_rows(
         let delivery = hlc.new_timestamp().map_err(DatabaseError::from)?;
         let delivered_at = delivery.to_string();
         for (column, _, _) in &row.columns {
-            resend::queue(tx, table, &row.row_key, column, &delivered_at)?;
+            resend::queue_local_write(tx, table, &row.row_key, column, &delivered_at)?;
         }
         signed += row.columns.len();
         last_delivery = Some(delivery);
@@ -289,13 +332,21 @@ pub(crate) fn resign_table_identity(
     if drop_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
         setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
     }
-    sign_table(tx, table, hlc, provider)
+    sign_table(tx, table, hlc, provider, Values::All)
 }
 
 /// [`resign_table_identity`] for every synced table that carries triggers
 /// made for another table: a migration renamed it. The triggers stay in
 /// place until its values are signed, so an open that fails before signs
-/// them on the next open. Returns the number of values signed.
+/// them on the next open.
+///
+/// The same for every synced table that carries no CRDT trigger at all: a
+/// migration created it, or rebuilt it (spec 005), and may have filled it
+/// with rows that keep the HLCs they had in another table. Their stored
+/// signatures, if any were copied, cover the old table or the old key, so
+/// every value whose stored signature does not verify is signed again
+/// under its HLC and queued for resend. Rows without an HLC are left to the
+/// stamp pass. Returns the number of values signed.
 pub(super) fn sign_renamed_tables(
     conn: &mut Connection,
     hlc: &HlcService,
@@ -304,7 +355,9 @@ pub(super) fn sign_renamed_tables(
     let mut renamed = Vec::new();
     for table in discover_crdt_tables(conn)? {
         if has_misplaced_triggers(conn, &table).map_err(DatabaseError::from)? {
-            renamed.push(table);
+            renamed.push((table, Values::All));
+        } else if has_no_crdt_triggers(conn, &table).map_err(DatabaseError::from)? {
+            renamed.push((table, Values::Unverified));
         }
     }
     if renamed.is_empty() {
@@ -314,10 +367,10 @@ pub(super) fn sign_renamed_tables(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(DatabaseError::from)?;
     let mut signed = 0;
-    for table in renamed {
+    for (table, values) in renamed {
         drop_misplaced_triggers(&tx, &table).map_err(DatabaseError::from)?;
         setup_triggers_for_table(&tx, &table, true).map_err(DatabaseError::from)?;
-        signed += sign_table(&tx, &table, hlc, provider)?;
+        signed += sign_table(&tx, &table, hlc, provider, values)?;
     }
     tx.commit().map_err(DatabaseError::from)?;
     Ok(signed)
