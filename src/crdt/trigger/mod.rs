@@ -53,6 +53,41 @@ pub enum CrdtSetupError {
     #[error("table '{table_name}' has no primary key")]
     PrimaryKeyMissing { table_name: String },
 
+    /// The primary key spans more than one column. A synced table keys its
+    /// rows by one column holding an id without user data: keys travel
+    /// unencrypted, so a sync server could read them. Natural keys belong
+    /// in a `UNIQUE` index.
+    #[error(
+        "table '{table_name}' has a primary key of several columns ({columns}); \
+         key it by one id column and enforce the rest with a UNIQUE index"
+    )]
+    PrimaryKeyComposite { table_name: String, columns: String },
+
+    /// The primary-key column is also a foreign key. Keys travel
+    /// unencrypted, so a key that refers to another row would show a sync
+    /// server how rows relate.
+    #[error(
+        "primary-key column '{column_name}' of table '{table_name}' is a foreign key; \
+         key the table by its own id and keep the reference in another column"
+    )]
+    PrimaryKeyForeignKey {
+        table_name: String,
+        column_name: String,
+    },
+
+    /// A primary-key column admits `NULL`. SQLite allows that in a table
+    /// with a rowid unless the column is declared `NOT NULL` (or is the
+    /// table's `INTEGER PRIMARY KEY`), but a key holding `NULL` names no
+    /// single row, so such a row could neither be signed nor synced.
+    #[error(
+        "primary-key column '{column_name}' of table '{table_name}' admits NULL; \
+         declare it NOT NULL"
+    )]
+    PrimaryKeyNullable {
+        table_name: String,
+        column_name: String,
+    },
+
     /// A table column name would be unsafe to interpolate into trigger SQL.
     #[error("column '{name}' is not a safe SQL identifier")]
     UnsafeIdentifier { name: String },
@@ -121,6 +156,10 @@ pub fn is_safe_identifier(name: &str) -> bool {
 ///
 /// Primary-key columns are also skipped.
 ///
+/// The table must be keyed by one column that is not a foreign key and
+/// admits no `NULL`: keys travel unencrypted, so they hold an id, never
+/// user data or a reference to another row, and a `NULL` names no row.
+///
 /// The BEFORE-DELETE trigger records the delete as an event row in
 /// [`DELETED_ROWS_TABLE`] on every hard-delete; that table itself is exempt
 /// (a self-referencing DELETE trigger would loop on cleanup).
@@ -142,17 +181,7 @@ pub fn setup_triggers_for_table(
         });
     }
 
-    let pks: Vec<String> = columns
-        .iter()
-        .filter(|c| c.is_pk)
-        .map(|c| c.name.clone())
-        .collect();
-
-    if pks.is_empty() {
-        return Err(CrdtSetupError::PrimaryKeyMissing {
-            table_name: table_name.to_string(),
-        });
-    }
+    let pks = check_primary_key(tx, table_name, &columns)?;
 
     // D-4 (revised): skip PKs and `_no_sync` columns — a column that never
     // ships must not advance the row's bookkeeping either, or writing it
@@ -191,6 +220,75 @@ pub fn setup_triggers_for_table(
     }
 
     Ok(TriggerSetupResult::Success)
+}
+
+/// Checks that `table_name`, with the columns `columns`, is keyed by one
+/// column that is no foreign key and admits no `NULL`, and returns the
+/// key's name. Keys travel unencrypted, so they hold an id, never user
+/// data or a reference to another row; a `NULL` names no row. Runs at every
+/// trigger setup and, through
+/// [`crate::db::init::ensure_triggers_for_all_tables`], on every open.
+pub(crate) fn check_primary_key(
+    conn: &Connection,
+    table_name: &str,
+    columns: &[ColumnInfo],
+) -> Result<Vec<String>, CrdtSetupError> {
+    let pks: Vec<String> = columns
+        .iter()
+        .filter(|c| c.is_pk)
+        .map(|c| c.name.clone())
+        .collect();
+    match pks.as_slice() {
+        [] => Err(CrdtSetupError::PrimaryKeyMissing {
+            table_name: table_name.to_string(),
+        }),
+        [key] => {
+            if is_foreign_key(conn, table_name, key)? {
+                return Err(CrdtSetupError::PrimaryKeyForeignKey {
+                    table_name: table_name.to_string(),
+                    column_name: key.clone(),
+                });
+            }
+            if key_admits_null(conn, table_name, key)? {
+                return Err(CrdtSetupError::PrimaryKeyNullable {
+                    table_name: table_name.to_string(),
+                    column_name: key.clone(),
+                });
+            }
+            Ok(pks)
+        }
+        _ => Err(CrdtSetupError::PrimaryKeyComposite {
+            table_name: table_name.to_string(),
+            columns: pks.join(", "),
+        }),
+    }
+}
+
+/// Whether `column` of `table_name` is part of a foreign key.
+fn is_foreign_key(conn: &Connection, table_name: &str, column: &str) -> RusqliteResult<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_list(?1) WHERE \"from\" = ?2)",
+        [table_name, column],
+        |r| r.get(0),
+    )
+}
+
+/// Whether the key column `key` of `table_name` admits `NULL`. A `WITHOUT
+/// ROWID` table refuses `NULL` in its key, and so does an alias of the
+/// rowid: an `INTEGER PRIMARY KEY` that SQLite keys the table by, so it
+/// builds no index for it. `INTEGER PRIMARY KEY DESC` is no alias and gets
+/// one. Any other key column must be declared `NOT NULL`.
+fn key_admits_null(conn: &Connection, table_name: &str, key: &str) -> RusqliteResult<bool> {
+    conn.query_row(
+        "SELECT NOT (\
+           COALESCE((SELECT wr FROM pragma_table_list \
+                     WHERE schema = 'main' AND name = ?1), 0) \
+           OR (SELECT \"notnull\" FROM pragma_table_info(?1) WHERE name = ?2) \
+           OR ((SELECT upper(type) FROM pragma_table_info(?1) WHERE name = ?2) = 'INTEGER' \
+               AND NOT EXISTS (SELECT 1 FROM pragma_index_list(?1) WHERE origin = 'pk')))",
+        [table_name, key],
+        |r| r.get(0),
+    )
 }
 
 /// Returns SQLite's column metadata for `table_name`.

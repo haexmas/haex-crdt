@@ -6,21 +6,19 @@
 
 use super::*;
 
-/// Composite key of a BLOB and a TEXT column, so one delete pins both the
-/// tagged and the plain spelling in schema order.
+/// A table keyed by one BLOB column.
 fn setup_blob_pk_table() -> Connection {
     let conn = Connection::open_in_memory().expect("open in-memory db");
     register_test_udfs(&conn);
     setup_crdt_bookkeeping(&conn);
     conn.execute_batch(&format!(
         "CREATE TABLE keyed (
-             k BLOB NOT NULL,
+             k BLOB PRIMARY KEY NOT NULL,
              label TEXT NOT NULL,
              body TEXT,
              {HLC_TIMESTAMP_COLUMN} TEXT,
              {COLUMN_HLCS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
-             {COLUMN_SIGS_COLUMN} TEXT NOT NULL DEFAULT '{{}}',
-             PRIMARY KEY (k, label)
+             {COLUMN_SIGS_COLUMN} TEXT NOT NULL DEFAULT '{{}}'
          );"
     ))
     .expect("create keyed table");
@@ -56,7 +54,7 @@ fn delete_of_blob_keyed_row_logs_tagged_hex_key() {
 
     assert_eq!(
         delete_log_row_pks(&conn),
-        r#"{"k":{"$blob_hex":"deadbeef"},"label":"a"}"#
+        r#"{"k":{"$blob_hex":"deadbeef"}}"#
     );
 }
 
@@ -78,6 +76,6 @@ fn delete_of_text_key_spelling_the_tag_logs_a_plain_string() {
 
     assert_eq!(
         delete_log_row_pks(&conn),
-        r#"{"k":"{\"$blob_hex\":\"00\"}","label":"a"}"#
+        r#"{"k":"{\"$blob_hex\":\"00\"}"}"#
     );
 }

@@ -9,7 +9,7 @@ pub const TITLES: [&str; 3] = ["a", "b", "c"];
 pub const TAG_IDS: [&str; 2] = ["t0", "t1"];
 const LABELS: [&str; 2] = ["x", "y"];
 const SLUGS: [&str; 2] = ["p", "q"];
-/// BLOB parts of the attachments' key.
+/// The attachments' BLOB keys.
 pub const HASHES: [&[u8]; 2] = [&[0x01], &[0xab, 0xcd]];
 /// Attachment bodies, the empty one included.
 pub const BODIES: [&[u8]; 3] = [&[], &[0x00], &[0xff, 0x00, 0x10]];
@@ -58,7 +58,7 @@ pub enum Op {
     Untag {
         id: usize,
     },
-    /// Adds the attachment `(owner, hash)` unless it exists.
+    /// Adds the attachment `hash` for `owner` unless `hash` exists.
     Attach {
         owner: usize,
         hash: usize,
@@ -144,7 +144,7 @@ impl Op {
                 body: b,
             } => (
                 "INSERT INTO attachments (owner, hash, body, size) VALUES (?1, ?2, ?3, length(?3)) \
-                 ON CONFLICT(owner, hash) DO NOTHING",
+                 ON CONFLICT(hash) DO NOTHING",
                 with(attachment(owner, hash), body(b)),
             ),
             Op::SetBody {

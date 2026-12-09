@@ -6,17 +6,17 @@ use super::{source, Fixture};
 
 const LINKS: (&str, &str) = (
     "0001_links",
-    "CREATE TABLE links (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b));",
+    "CREATE TABLE links (id TEXT PRIMARY KEY NOT NULL);",
 );
 const LINKS_WITH_COLUMN: (&str, &str) = (
     "0001_links",
-    "CREATE TABLE links (a TEXT NOT NULL, b TEXT NOT NULL, note TEXT, PRIMARY KEY (a, b));",
+    "CREATE TABLE links (id TEXT PRIMARY KEY NOT NULL, note TEXT);",
 );
 
 fn scanned(migration: (&'static str, &'static str)) -> usize {
     let fx = Fixture::with_source(source(&[migration]));
     let db = Database::open(fx.config.clone()).unwrap();
-    db.write(|tx| tx.execute("INSERT INTO links (a, b) VALUES ('x', 'y')", &[]))
+    db.write(|tx| tx.execute("INSERT INTO links (id) VALUES ('x')", &[]))
         .unwrap();
     db.scan_table_for_local_changes("links", None, ScanFilters::default())
         .unwrap()
