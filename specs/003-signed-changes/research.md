@@ -244,8 +244,9 @@ dev-dependencies keeps application builds free of an unsigned mode.
 
 ## R12. Release and breaking changes
 
-**Decision**: 0.7.0, as `feat(...)!:` commits with `BREAKING CHANGE:`
-footers:
+**Decision**: a breaking release, as `feat(...)!:` commits with `BREAKING CHANGE:`
+footers. Planned as 0.7.0 after a separate 0.6.0 for held changes; both
+went out together as 0.6.0.
 
 - `SignatureProvider::verify_column` returns `Verdict`; `sign_columns`
   added;
