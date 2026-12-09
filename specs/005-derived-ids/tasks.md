@@ -36,7 +36,7 @@
 ## Phase 4: Polish
 
 - [X] T005 Describe derived ids in `README.md` (when to use one, the re-keying example, the guessing limit)
-- [ ] T006 Run fmt, clippy on both feature sets, rustdoc with `-D warnings`, `.code-checks/check.py` and
+- [X] T006 Run fmt, clippy on both feature sets, rustdoc with `-D warnings`, `.code-checks/check.py` and
   `cargo test --release` on both feature sets
 
 ## Dependencies
