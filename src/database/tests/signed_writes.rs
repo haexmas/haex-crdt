@@ -50,7 +50,7 @@ fn shipped(db: &Database) -> Vec<ColumnChange> {
 
 /// Asserts that every shipped change verifies over its HLC and value, and
 /// returns them.
-fn assert_all_signed(db: &Database) -> Vec<ColumnChange> {
+pub(super) fn assert_all_signed(db: &Database) -> Vec<ColumnChange> {
     let signer = TestSigner::new("vault");
     let changes = shipped(db);
     assert!(!changes.is_empty());
@@ -65,7 +65,7 @@ fn assert_all_signed(db: &Database) -> Vec<ColumnChange> {
     changes
 }
 
-fn sigs(db: &Database, id: &str) -> Map<String, JsonValue> {
+pub(super) fn sigs(db: &Database, id: &str) -> Map<String, JsonValue> {
     let raw: String = db
         .read(|conn| {
             Ok(conn

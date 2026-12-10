@@ -67,6 +67,11 @@ path = "tests/sign_cost.rs"
 required-features = ["test-support"]
 
 [[test]]
+name = "statement_cost"
+path = "tests/statement_cost.rs"
+required-features = ["test-support"]
+
+[[test]]
 name = "convergence"
 path = "tests/convergence.rs"
 required-features = ["test-support"]

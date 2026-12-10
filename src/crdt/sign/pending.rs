@@ -9,6 +9,12 @@
 //!
 //! Pending columns are kept per row, so a bulk write builds each row's
 //! canonical key once, not once per column.
+//!
+//! A statement that fails leaves the pending columns as it found them: the
+//! statement journal ([`SigningState::begin_statement`]) notes what the
+//! statement adds, and [`SigningState::undo_statement`] takes exactly that
+//! back. Both cost what the statement stamped, not what the transaction
+//! holds, so a bulk write stays linear (spec 006).
 
 use std::collections::HashMap;
 
@@ -43,13 +49,27 @@ pub(crate) struct PendingRow {
     pub columns: Vec<String>,
 }
 
+/// What [`PendingRow::add`] changed, so a statement journal can undo it.
+struct RowChange {
+    column_added: bool,
+    /// The HLC the row had before a column with another HLC cleared it.
+    hlc_cleared: Option<String>,
+}
+
 impl PendingRow {
-    fn add(&mut self, column: &str, hlc: Option<&str>) {
-        if self.hlc.as_deref() != hlc {
-            self.hlc = None;
-        }
-        if !self.columns.iter().any(|c| c == column) {
+    fn add(&mut self, column: &str, hlc: Option<&str>) -> RowChange {
+        let hlc_cleared = if self.hlc.as_deref() != hlc {
+            self.hlc.take()
+        } else {
+            None
+        };
+        let column_added = !self.columns.iter().any(|c| c == column);
+        if column_added {
             self.columns.push(column.to_string());
+        }
+        RowChange {
+            column_added,
+            hlc_cleared,
         }
     }
 
@@ -69,12 +89,29 @@ impl PendingRow {
 }
 
 /// The signing mode of the current transaction and its pending columns.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub(crate) struct SigningState {
     deferred: bool,
     rows: Vec<PendingRow>,
     /// `(table, row key)` to the row's index in `rows`.
     index: HashMap<(String, String), usize>,
+    /// What the running statement changed, while one runs.
+    journal: Option<StatementJournal>,
+}
+
+/// The changes one statement made to the pending columns. Rows from
+/// `rows_len` on were added by the statement; the undo entries cover the
+/// changes to the rows before them.
+#[derive(Debug, Clone, PartialEq)]
+struct StatementJournal {
+    rows_len: usize,
+    undo: Vec<Undo>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Undo {
+    ColumnAdded { row: usize },
+    HlcCleared { row: usize, previous: String },
 }
 
 impl SigningState {
@@ -99,9 +136,9 @@ impl SigningState {
         pk: &[(&str, ValueRef<'_>)],
     ) -> Result<(), DatabaseError> {
         // A trigger stamps the columns of one row one after the other.
-        if let Some(last) = self.rows.last_mut() {
-            if last.is_row(table, pk) {
-                last.add(column, hlc);
+        if let Some(last) = self.rows.len().checked_sub(1) {
+            if self.rows[last].is_row(table, pk) {
+                self.add_to(last, column, hlc);
                 return Ok(());
             }
         }
@@ -121,25 +158,26 @@ impl SigningState {
                 Ok((name.to_string(), value))
             })
             .collect::<Result<_, DatabaseError>>()?;
-        self.row_mut(table, row_key, Some(pk), hlc.map(str::to_string))
-            .add(column, hlc);
+        let at = self.row_at(table, row_key, Some(pk), hlc.map(str::to_string));
+        self.add_to(at, column, hlc);
         Ok(())
     }
 
     /// Records a stamped column by its row key alone; its HLC and primary
     /// key are read at commit.
     pub fn record(&mut self, column: PendingColumn) {
-        self.row_mut(&column.table, column.row_key, None, None)
-            .add(&column.column, None);
+        let at = self.row_at(&column.table, column.row_key, None, None);
+        self.add_to(at, &column.column, None);
     }
 
-    fn row_mut(
+    /// The position of the row in `rows`, appended when it is new.
+    fn row_at(
         &mut self,
         table: &str,
         row_key: String,
         pk: Option<Vec<(String, SqlValue)>>,
         hlc: Option<String>,
-    ) -> &mut PendingRow {
+    ) -> usize {
         let next = self.rows.len();
         let at = *self
             .index
@@ -154,7 +192,66 @@ impl SigningState {
                 columns: Vec::new(),
             });
         }
-        &mut self.rows[at]
+        at
+    }
+
+    /// Adds `column` to the row at `at` and journals the change when the row
+    /// was pending before the running statement.
+    fn add_to(&mut self, at: usize, column: &str, hlc: Option<&str>) {
+        let change = self.rows[at].add(column, hlc);
+        let Some(journal) = self.journal.as_mut() else {
+            return;
+        };
+        if at >= journal.rows_len {
+            return;
+        }
+        if let Some(previous) = change.hlc_cleared {
+            journal.undo.push(Undo::HlcCleared { row: at, previous });
+        }
+        if change.column_added {
+            journal.undo.push(Undo::ColumnAdded { row: at });
+        }
+    }
+
+    /// Starts the journal of a statement; see [`Self::undo_statement`].
+    pub fn begin_statement(&mut self) {
+        self.journal = Some(StatementJournal {
+            rows_len: self.rows.len(),
+            undo: Vec::new(),
+        });
+    }
+
+    /// Keeps what the statement stamped: it succeeded.
+    pub fn end_statement(&mut self) {
+        self.journal = None;
+    }
+
+    /// Takes back what the statement stamped since
+    /// [`Self::begin_statement`]: it failed, and SQLite rolled its changes
+    /// back. The rows and the index are then as the statement found them.
+    pub fn undo_statement(&mut self) {
+        let Some(journal) = self.journal.take() else {
+            return;
+        };
+        for undo in journal.undo.into_iter().rev() {
+            match undo {
+                Undo::ColumnAdded { row } => {
+                    if let Some(row) = self.rows.get_mut(row) {
+                        row.columns.pop();
+                    }
+                }
+                Undo::HlcCleared { row, previous } => {
+                    if let Some(row) = self.rows.get_mut(row) {
+                        row.hlc = Some(previous);
+                    }
+                }
+            }
+        }
+        if journal.rows_len <= self.rows.len() {
+            for row in self.rows.drain(journal.rows_len..) {
+                self.index.remove(&(row.table, row.row_key));
+            }
+        }
     }
 
     pub fn has_pending(&self) -> bool {
@@ -163,6 +260,7 @@ impl SigningState {
 
     /// Hands out the pending rows and forgets them; the mode stays.
     pub fn take(&mut self) -> Vec<PendingRow> {
+        self.journal = None;
         self.index.clear();
         std::mem::take(&mut self.rows)
     }
@@ -171,12 +269,16 @@ impl SigningState {
     /// transaction.
     pub fn clear(&mut self) {
         self.deferred = false;
+        self.journal = None;
         self.rows.clear();
         self.index.clear();
     }
 
     /// Moves pending signature work after `ALTER TABLE ... RENAME TO`.
+    /// Drops the statement journal, because the rows are re-indexed; a
+    /// statement that renames a table restores a snapshot instead.
     pub fn rename_table(&mut self, old: &str, new: &str) {
+        self.journal = None;
         for row in &mut self.rows {
             if row.table.eq_ignore_ascii_case(old) {
                 row.table = new.to_string();
@@ -190,7 +292,10 @@ impl SigningState {
     }
 
     /// Drops work for tables removed in the current transaction.
+    /// Drops the statement journal, because rows are removed; it runs after
+    /// the statement succeeded.
     pub fn retain_tables(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.journal = None;
         self.rows.retain(|row| keep(&row.table));
         self.index.clear();
         for (index, row) in self.rows.iter().enumerate() {

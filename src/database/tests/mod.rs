@@ -25,6 +25,8 @@
 //!   [`sign_upgrade_errors`] — a
 //!   store written before signatures is signed once on its first open
 //! - [`signed_write_errors`] — a write the provider cannot sign fails
+//! - [`failed_statement_signing`] — a failed statement inside a write leaves
+//!   the pending signatures as it found them (spec 006)
 //! - [`signed_apply`], [`signed_retry`], [`signed_batch`] — a change that
 //!   does not verify refuses or holds only its own group
 //! - [`resend_delivery`], [`resend_prune`] — queued columns ship, page,
@@ -62,6 +64,7 @@ mod crate_objects;
 mod delegates;
 mod delete_conflict;
 mod derived_id_rows;
+mod failed_statement_signing;
 mod foreign_key_baseline;
 mod guarded;
 mod guarded_schema;

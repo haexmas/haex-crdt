@@ -159,7 +159,15 @@ impl CrdtTransaction<'_> {
         if let Some(change) = &prepared.schema {
             schema::begin(&self.tx, change)?;
         }
-        let signing_before = self.signing.snapshot_signing();
+        // A schema statement can rename a pending table: it keeps a whole
+        // copy. Any other statement notes only what it stamps (spec 006).
+        let signing_before = match &prepared.schema {
+            Some(_) => Some(self.signing.snapshot_signing()),
+            None => {
+                self.signing.begin_statement_signing();
+                None
+            }
+        };
         let result = match self.guard {
             None => {
                 let result = exec(&self.tx, &prepared.sql);
@@ -180,11 +188,13 @@ impl CrdtTransaction<'_> {
             // Only a dropped table leaves pending columns without a row to
             // sign; looking for one after every statement would make a bulk
             // write quadratic.
-            if prepared.drops_table && result.is_ok() {
-                self.signing.remove_pending_for_missing_tables(&self.tx)?;
-            }
             if result.is_err() {
-                self.signing.restore_signing(signing_before);
+                self.signing.undo_statement_signing();
+                return result;
+            }
+            self.signing.end_statement_signing();
+            if prepared.drops_table {
+                self.signing.remove_pending_for_missing_tables(&self.tx)?;
             }
             return result;
         };
@@ -209,7 +219,9 @@ impl CrdtTransaction<'_> {
         });
         if result.is_err() {
             schema::rollback(&self.tx);
-            self.signing.restore_signing(signing_before);
+            if let Some(before) = signing_before {
+                self.signing.restore_signing(before);
+            }
             self.note_rollback();
         }
         result
