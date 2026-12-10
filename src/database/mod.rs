@@ -56,6 +56,7 @@ pub mod config;
 pub mod guard;
 mod held;
 mod install;
+mod migration_commit;
 mod read;
 pub mod schema;
 mod sign_upgrade;
@@ -70,7 +71,6 @@ pub use held::RetryResult;
 pub use read::ReadOnlyConnection;
 pub use write::{serialized_parameter_bytes, CrdtTransaction};
 
-use std::cell::RefCell;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
@@ -83,7 +83,6 @@ use crate::crdt::hlc::HlcService;
 use crate::crdt::scanner::{
     scan_dirty_tables, scan_table_for_local_changes, ColumnChange, ScanFilters,
 };
-use crate::crdt::sign::commit::sign_pending;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::open_and_init_db;
 use crate::db::error::DatabaseError;
@@ -91,7 +90,6 @@ use crate::db::init::{
     ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
 };
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
-use crate::db::migrations::run_migrations_with;
 use crate::db::migrations::{run_migrations, MigrationReport};
 use crate::error::{Error, Result};
 use crate::signature::{RemoteChanges, SignatureProvider};
@@ -272,69 +270,7 @@ impl Database {
     /// migrations inserted get stamped as on open, before this returns.
     pub fn apply_migrations(&self) -> Result<MigrationReport> {
         self.with_locked_conn(|conn| {
-            // Rows a migration writes are signed before that migration
-            // commits (spec 003): in one provider call while signing is
-            // deferred, which ends with the first commit, and in their
-            // triggers after that.
-            let mut report = {
-                let _signing = self.inner.context.defer_signing();
-                let provider = self.inner.signature_provider.as_ref();
-                let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
-                run_migrations_with(
-                    conn,
-                    self.inner.migration_source.as_ref(),
-                    &|tx, renamed| {
-                        let current_schema = schema::synced_table_columns(tx)?;
-                        let previous = previous_schema.borrow().clone();
-                        let mut renamed_tables = std::collections::HashSet::new();
-                        for table in current_schema.keys() {
-                            if crate::crdt::trigger::has_misplaced_triggers(tx, table)
-                                .map_err(DatabaseError::from)?
-                            {
-                                renamed_tables.insert(table.as_str());
-                            }
-                        }
-                        for (table, columns) in &current_schema {
-                            match previous.get(table) {
-                                Some(old_columns) => {
-                                    let added: Vec<String> = columns
-                                        .iter()
-                                        .filter(|column| !old_columns.contains(column))
-                                        .cloned()
-                                        .collect();
-                                    if !added.is_empty() {
-                                        schema::baseline_added_columns(tx, table, &added)?;
-                                    }
-                                    if renamed_tables.contains(table.as_str()) {
-                                        sign_upgrade::resign_table_identity(
-                                            tx,
-                                            table,
-                                            &self.inner.hlc,
-                                            provider,
-                                        )?;
-                                    }
-                                }
-                                None => {
-                                    sign_upgrade::resign_table_identity(
-                                        tx,
-                                        table,
-                                        &self.inner.hlc,
-                                        provider,
-                                    )?;
-                                }
-                            }
-                        }
-                        for rename in renamed {
-                            let context = &self.inner.context;
-                            context.rename_pending_column(&rename.table, &rename.old, &rename.new);
-                        }
-                        self.inner.context.remove_pending_for_missing_tables(tx)?;
-                        sign_pending(tx, &self.inner.context, provider).map(|_| {
-                            *previous_schema.borrow_mut() = current_schema;
-                        })
-                    },
-                )?
-            };
+            let mut report = migration_commit::run_signed(&self.inner, conn)?;
             if report.crate_applied + report.consumer_applied > 0 {
                 refresh_triggers_for_all_tables(conn)?;
             } else {

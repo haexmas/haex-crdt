@@ -267,7 +267,10 @@ impl CrdtTransaction<'_> {
             });
         }
         let (_hlc, sql, changed) = transform_write(&self.tx, self.hlc, &mut statement)?;
-        let schema = changed.and_then(|table| SchemaChange::of(&statement, table));
+        let mut schema = changed.and_then(|table| SchemaChange::of(&statement, table));
+        if let Some(change) = &mut schema {
+            change.resolve_stored_names(&self.tx)?;
+        }
         Ok(PreparedStatement {
             sql,
             schema,

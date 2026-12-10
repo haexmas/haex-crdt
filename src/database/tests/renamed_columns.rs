@@ -236,3 +236,26 @@ fn a_rename_of_a_crdt_metadata_column_stays_refused() {
     let sql = format!("ALTER TABLE items RENAME COLUMN {COLUMN_HLCS_COLUMN} TO x");
     assert!(schema(&a, &[sql.as_str()]).is_err());
 }
+
+#[test]
+fn a_rename_that_changes_only_the_case_keeps_the_value_signed() {
+    let a = store(1);
+    let before = hlcs(&a, "items", "r0");
+    schema(&a, &["ALTER TABLE items RENAME COLUMN tag TO TAG"]).unwrap();
+    assert_eq!(hlcs(&a, "items", "r0")["TAG"], before["tag"]);
+    assert!(shipped(&a, "items").iter().all(verifies));
+
+    schema(
+        &a,
+        &[
+            "UPDATE items SET TAG = 'fresh' WHERE id = 'r0'",
+            "ALTER TABLE items RENAME COLUMN TAG TO Tag",
+        ],
+    )
+    .unwrap();
+    let changes = shipped(&a, "items");
+    let tag = of_column(&changes, "Tag");
+    assert_eq!(tag.len(), 1);
+    assert_eq!(tag[0].value, "fresh");
+    assert!(changes.iter().all(verifies));
+}

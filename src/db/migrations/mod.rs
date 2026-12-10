@@ -16,8 +16,8 @@ mod engine;
 
 pub use bootstrap::CRATE_MIGRATIONS;
 pub(crate) use compat::migrate_legacy_metadata_columns;
-pub(crate) use engine::run_migrations_with;
 pub use engine::{run_migrations, MigrationReport};
+pub(crate) use engine::{run_migrations_with, MigrationHooks};
 
 #[cfg(test)]
 mod tests;

@@ -45,7 +45,9 @@ use crate::error::Result;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
 mod renamed_columns;
-pub(crate) use renamed_columns::{move_columns_renamed_by, move_renamed_columns, ColumnRename};
+pub(crate) use renamed_columns::{
+    complete_renames, move_renamed_columns, renames_in, ColumnRename,
+};
 
 const SAVEPOINT: &str = "haex_crdt_schema_change";
 const NO_SYNC_SUFFIX: &str = "_no_sync";
@@ -95,6 +97,19 @@ impl SchemaChange {
                 renamed_columns: renamed_columns::renamed_columns(&alter.operations),
             }),
             _ => None,
+        }
+    }
+
+    /// Reads the stored names of the columns an `ALTER TABLE` renames,
+    /// before it runs (spec 007).
+    pub(crate) fn resolve_stored_names(&mut self, tx: &Transaction) -> Result<()> {
+        match self {
+            SchemaChange::Altered {
+                table,
+                renamed_columns,
+                ..
+            } => renamed_columns::resolve_stored_names(tx, table, renamed_columns),
+            SchemaChange::Created { .. } => Ok(()),
         }
     }
 }

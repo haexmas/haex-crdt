@@ -131,3 +131,117 @@ fn a_column_renamed_to_and_from_a_no_sync_name_stops_and_starts_shipping() {
     assert_eq!(of_column(&changes, "tag").len(), 2);
     assert!(changes.iter().all(verifies));
 }
+
+#[test]
+fn a_column_written_after_its_rename_in_one_migration_ships_under_the_new_name() {
+    const RENAME_THEN_WRITE: (&str, &str) = (
+        "0002_label",
+        "ALTER TABLE items RENAME COLUMN tag TO label;\n--> statement-breakpoint\n\
+         UPDATE items SET label = 'later' WHERE id = 'a';",
+    );
+    let check = |db: &Database, before: &[(&str, JsonValue)]| {
+        let map = hlcs(db, "items", "a");
+        // A migration's write keeps the row's HLC: it runs alike on every store.
+        assert!(map.get("tag").is_none(), "the write stamps the new name");
+        assert_eq!(map["label"], before[0].1);
+        let changes = shipped(db, "items");
+        assert!(of_column(&changes, "tag").is_empty());
+        let labels = of_column(&changes, "label");
+        assert!(labels.iter().any(|c| c.value == "later"));
+        assert!(changes.iter().all(verifies));
+    };
+
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    insert_two(&db);
+    let before = tag_hlcs(&db);
+    growing.add(RENAME_THEN_WRITE.0, RENAME_THEN_WRITE.1);
+    db.apply_migrations().unwrap();
+    check(&db, &before);
+
+    let mut fx = Fixture::with_source(source(&[ITEMS]));
+    let before = {
+        let db = Database::open(fx.config.clone()).unwrap();
+        insert_two(&db);
+        tag_hlcs(&db)
+    };
+    fx.config.migration_source = source(&[ITEMS, RENAME_THEN_WRITE]);
+    check(&Database::open(fx.config.clone()).unwrap(), &before);
+}
+
+#[test]
+fn a_rename_reads_whether_a_column_ships_from_its_stored_name() {
+    const MIXED: (&str, &str) = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, flag_NO_SYNC TEXT, secret_no_sync TEXT);",
+    );
+    let growing = GrowingSource::with(&[MIXED]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    write(
+        &db,
+        "INSERT INTO items (id, flag_NO_SYNC, secret_no_sync) VALUES ('a', 'f', 's')",
+    );
+    let before = hlcs(&db, "items", "a");
+    assert!(
+        before.get("flag_NO_SYNC").is_some(),
+        "the suffix is case-sensitive"
+    );
+    growing.add(
+        "0002_names",
+        "ALTER TABLE items RENAME COLUMN flag_no_sync TO flag;\n--> statement-breakpoint\n\
+         ALTER TABLE items RENAME COLUMN SECRET_NO_SYNC TO secret;",
+    );
+    db.apply_migrations().unwrap();
+    let after = hlcs(&db, "items", "a");
+    assert_eq!(
+        after["flag"], before["flag_NO_SYNC"],
+        "a synced column keeps its HLC"
+    );
+    assert_eq!(
+        after["secret"],
+        JsonValue::from("0/1"),
+        "a local one starts shipping"
+    );
+    assert!(shipped(&db, "items").iter().all(verifies));
+}
+
+#[test]
+fn a_name_reused_after_a_rename_in_one_migration_is_a_column_of_its_own() {
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    insert_two(&db);
+    let before = tag_hlcs(&db);
+    growing.add(
+        "0002_reuse",
+        "ALTER TABLE items RENAME COLUMN tag TO label;\n--> statement-breakpoint\n\
+         ALTER TABLE items ADD COLUMN tag TEXT;\n--> statement-breakpoint\n\
+         UPDATE items SET tag = 'new' WHERE id = 'a';",
+    );
+    db.apply_migrations().unwrap();
+    assert_eq!(hlcs(&db, "items", "c")["label"], before[1].1);
+    assert_eq!(hlcs(&db, "items", "c")["tag"], JsonValue::from("0/1"));
+    let changes = shipped(&db, "items");
+    assert!(of_column(&changes, "tag").iter().any(|c| c.value == "new"));
+    assert_eq!(of_column(&changes, "label").len(), 2);
+    assert!(changes.iter().all(verifies));
+}
+
+#[test]
+fn a_row_without_a_record_of_the_renamed_column_gets_no_baseline() {
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    insert_two(&db);
+    db.with_locked_conn(|conn| {
+        conn.execute(
+            "UPDATE items SET haex_column_hlcs_no_sync = json_remove(haex_column_hlcs_no_sync, '$.tag'), \
+             haex_column_sigs_no_sync = json_remove(haex_column_sigs_no_sync, '$.tag') WHERE id = 'c'",
+            [],
+        )
+        .map_err(crate::Error::from)
+    })
+    .unwrap();
+    growing.add(RENAME.0, RENAME.1);
+    db.apply_migrations().unwrap();
+    assert!(hlcs(&db, "items", "c").get("label").is_none());
+    assert!(hlcs(&db, "items", "a").get("label").is_some());
+}

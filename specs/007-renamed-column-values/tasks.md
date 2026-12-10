@@ -93,6 +93,23 @@ Deviations found while implementing:
   baseline of an added column. Both follow from the scanner never shipping `_no_sync` columns.
 - `column_renames` takes only unqualified or `main` tables; the engine moves only for tables `crdt_table` reports.
 
+Review of PR #108 (CodeRabbit and a local review), fixed:
+
+- The engine sets up a table's own triggers again right after each rename, so a later statement of the same migration
+  stamps the new name (a table that still carries the triggers of an earlier name keeps them for the table-identity
+  re-signing).
+- Pending columns follow each rename right after its statement (`MigrationHooks::renamed`), not all at the migration's
+  end.
+- `SigningState::rename_column` no longer takes the renamed entry for its own duplicate (a rename that changes only the
+  case).
+- The old column is resolved to its stored name before the statement runs; `_no_sync` is decided on that name.
+- `apply_migrations` baselines no renamed destination, but does baseline a column added under a name a rename freed (its
+  commit hook moved to `src/database/migration_commit.rs`).
+- A new name that is not a safe identifier is refused before the move; a rename sqlparser cannot read is refused in a
+  migration; a failed gate restore no longer hides the move's error.
+- Not changed: `run_migrations` on a raw connection needs `haex_sign_column` for a rename in a synced table, as the
+  table's triggers already do for any write to it.
+
 **Checkpoint**: US2 acceptance scenarios hold.
 
 ## Phase 5: Polish & Cross-Cutting Concerns

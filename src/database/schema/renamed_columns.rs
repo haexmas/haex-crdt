@@ -16,15 +16,19 @@ use sqlparser::ast::{AlterTableOperation, Statement};
 use super::{baseline_added_columns, crdt_table, main_table, trigger_gate};
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, SIGN_FUNCTION_NAME};
-use crate::crdt::trigger::get_table_schema;
+use crate::crdt::trigger::{
+    get_table_schema, has_misplaced_triggers, has_no_crdt_triggers, is_safe_identifier,
+    setup_triggers_for_table,
+};
 use crate::db::core::parse_sql_statements;
+use crate::db::core::parsing::bare_words;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 
 const NO_SYNC: &str = "_no_sync";
 
-/// One column rename: the old name as the statement wrote it, and the new
-/// one.
+/// One column rename in a synced table: the table's stored name, the old
+/// column's stored name (read before the rename ran) and the new one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ColumnRename {
     pub table: String,
@@ -46,53 +50,108 @@ pub(crate) fn renamed_columns(operations: &[AlterTableOperation]) -> Vec<(String
         .collect()
 }
 
-/// The column renames `statement` makes, with the table they rename in
-/// (unqualified or in `main`); empty for every other statement.
-fn column_renames(statement: &Statement) -> Vec<ColumnRename> {
-    let Statement::AlterTable(alter) = statement else {
-        return Vec::new();
+/// Replaces each rename's old name, as the statement spelled it, by the
+/// column's stored name, before the rename runs. Whether a column ships is
+/// decided on its stored name (`_no_sync`, case-sensitive, like the
+/// triggers and the scanner), and SQLite matches the statement's name
+/// without regard to case.
+pub(crate) fn resolve_stored_names(
+    tx: &Transaction,
+    table: &str,
+    renames: &mut [(String, String)],
+) -> Result<()> {
+    if renames.is_empty() {
+        return Ok(());
+    }
+    let Some(actual) = crdt_table(tx, table)? else {
+        return Ok(());
     };
-    let Some(table) = main_table(&alter.name) else {
-        return Vec::new();
-    };
-    renamed_columns(&alter.operations)
-        .into_iter()
-        .map(|(old, new)| ColumnRename {
-            table: table.clone(),
-            old,
-            new,
-        })
-        .collect()
+    let columns = get_table_schema(tx, &actual).map_err(DatabaseError::from)?;
+    for (old, _) in renames.iter_mut() {
+        if let Some(column) = columns.iter().find(|c| c.name.eq_ignore_ascii_case(old)) {
+            old.clone_from(&column.name);
+        }
+    }
+    Ok(())
 }
 
-/// After `sql` ran in a consumer migration: moves the records of every
-/// column it renamed in a synced table (see [`move_renamed_columns`]) and
-/// returns those renames, with the table's stored name, so the pending
-/// columns can follow. A statement sqlparser cannot read renames nothing
-/// this can see; SQLite's `RENAME COLUMN` is one it reads.
-pub(crate) fn move_columns_renamed_by(tx: &Transaction, sql: &str) -> Result<Vec<ColumnRename>> {
-    let Ok(statements) = parse_sql_statements(sql) else {
-        return Ok(Vec::new());
+/// Before `sql` runs in a consumer migration: the column renames it will
+/// make in synced tables, with the stored names of table and old column.
+/// A statement that renames a column but that sqlparser cannot read is
+/// refused: its values would stay under the old name unnoticed.
+pub(crate) fn renames_in(tx: &Transaction, sql: &str) -> Result<Vec<ColumnRename>> {
+    let statements = match parse_sql_statements(sql) {
+        Ok(statements) => statements,
+        Err(_) if renames_a_column(sql) => {
+            return Err(DatabaseError::UnsupportedStatement {
+                reason: "a migration that renames a column must be one the crate can read, so \
+                         the column's values move to its new name"
+                    .to_string(),
+                sql: sql.to_string(),
+            }
+            .into());
+        }
+        Err(_) => return Ok(Vec::new()),
     };
-    let mut moved = Vec::new();
-    for rename in statements.iter().flat_map(column_renames) {
-        let Some(table) = crdt_table(tx, &rename.table)? else {
+    let mut renames = Vec::new();
+    for statement in &statements {
+        let Statement::AlterTable(alter) = statement else {
             continue;
         };
-        move_renamed_columns(tx, &table, &[(rename.old.clone(), rename.new.clone())])?;
-        moved.push(ColumnRename { table, ..rename });
+        let Some(table) = main_table(&alter.name) else {
+            continue;
+        };
+        let Some(actual) = crdt_table(tx, &table)? else {
+            continue;
+        };
+        let mut pairs = renamed_columns(&alter.operations);
+        resolve_stored_names(tx, &actual, &mut pairs)?;
+        renames.extend(pairs.into_iter().map(|(old, new)| ColumnRename {
+            table: actual.clone(),
+            old,
+            new,
+        }));
     }
-    Ok(moved)
+    Ok(renames)
+}
+
+fn renames_a_column(sql: &str) -> bool {
+    bare_words(sql).is_some_and(|words| {
+        words.first().is_some_and(|w| w == "ALTER")
+            && words
+                .windows(2)
+                .any(|pair| pair[0] == "RENAME" && pair[1] == "COLUMN")
+    })
+}
+
+/// After the statement of [`renames_in`] ran: moves the records of each
+/// rename (see [`move_renamed_columns`]) and sets the table's triggers up
+/// again at once, when it has its own, so a later statement of the same
+/// migration stamps the column under its new name. A table that still
+/// carries the triggers of an earlier name keeps them: they tell the
+/// migration's end that it was renamed, which signs it again as a whole.
+pub(crate) fn complete_renames(tx: &Transaction, renames: &[ColumnRename]) -> Result<()> {
+    for rename in renames {
+        let pair = [(rename.old.clone(), rename.new.clone())];
+        move_renamed_columns(tx, &rename.table, &pair)?;
+        let own_triggers = !has_no_crdt_triggers(tx, &rename.table).map_err(DatabaseError::from)?
+            && !has_misplaced_triggers(tx, &rename.table).map_err(DatabaseError::from)?;
+        if own_triggers {
+            setup_triggers_for_table(tx, &rename.table, true).map_err(DatabaseError::from)?;
+        }
+    }
+    Ok(())
 }
 
 /// Moves the HLC and the signature of every row of `table` from each
-/// rename's old column name to its new one and signs the value again under
-/// the new name with the unchanged HLC. Rows without an entry under the old
-/// name are left as they are. A column renamed to a `_no_sync` name loses
-/// its records, since it never ships again; one renamed from such a name
-/// gets the baseline of an added column, since it never had any. Runs right
-/// after the rename statement, with the triggers switched off, so the move
-/// itself stamps nothing.
+/// rename's old column name (its stored name, see [`resolve_stored_names`])
+/// to its new one and signs the value again under the new name with the
+/// unchanged HLC. Rows without an entry under the old name are left as they
+/// are. A column renamed to a `_no_sync` name loses its records, since it
+/// never ships again; one renamed from such a name gets the baseline of an
+/// added column, since it never had any. Runs right after the rename
+/// statement, with the triggers switched off, so the move itself stamps
+/// nothing. A new name the triggers could not use is refused here already.
 pub(crate) fn move_renamed_columns(
     tx: &Transaction,
     table: &str,
@@ -100,6 +159,16 @@ pub(crate) fn move_renamed_columns(
 ) -> Result<()> {
     if renames.is_empty() {
         return Ok(());
+    }
+    if let Some((_, new)) = renames.iter().find(|(_, new)| !is_safe_identifier(new)) {
+        return Err(DatabaseError::UnsupportedStatement {
+            reason: format!(
+                "a column of the synced table '{table}' cannot be named '{new}': a synced \
+                 column's name holds letters, digits, '_' and '-' only"
+            ),
+            sql: format!("ALTER TABLE {table} RENAME COLUMN … TO {new}"),
+        }
+        .into());
     }
     let previous = trigger_gate(tx)?;
     toggle_triggers(tx, "0")?;
@@ -110,8 +179,9 @@ pub(crate) fn move_renamed_columns(
             (false, false) => move_one(tx, table, old, new),
         }
     });
-    toggle_triggers(tx, &previous)?;
-    moved
+    // The move's own error comes first; the gate is restored either way.
+    let restored = toggle_triggers(tx, &previous);
+    moved.and(restored)
 }
 
 /// The key `?1` has in a row of `table`'s HLC map, as the trigger stored it:
