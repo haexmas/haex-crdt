@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.2](https://github.com/haexmas/haex-crdt/compare/v0.6.1...v0.6.2) - 2026-12-10
+
+### Fixed
+
+- *(sync)* undo a failed statement's stamps without copying the pending state
+
+### Other
+
+- *(spec)* break the statement journal into tasks
+- *(spec)* plan the statement journal for pending signatures
+- *(spec)* specify linear statement cost in large write transactions
+
 ## [0.6.1](https://github.com/haexmas/haex-crdt/compare/v0.6.0...v0.6.1) - 2026-12-09
 
 ### Added
