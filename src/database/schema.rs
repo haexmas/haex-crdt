@@ -44,6 +44,11 @@ use crate::db::init::CONFIG_KEY_TRIGGERS_ENABLED;
 use crate::error::Result;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
+mod renamed_columns;
+pub(crate) use renamed_columns::{
+    complete_renames, move_renamed_columns, renames_in, ColumnRename,
+};
+
 const SAVEPOINT: &str = "haex_crdt_schema_change";
 const NO_SYNC_SUFFIX: &str = "_no_sync";
 
@@ -72,6 +77,8 @@ pub(crate) enum SchemaChange {
         table: String,
         renamed_to: Option<String>,
         added_columns: Vec<String>,
+        /// `(old, new)` for every column the statement renames (spec 007).
+        renamed_columns: Vec<(String, String)>,
     },
 }
 
@@ -87,8 +94,22 @@ impl SchemaChange {
                 table,
                 renamed_to: renamed_to(&alter.operations),
                 added_columns: added_columns(&alter.operations),
+                renamed_columns: renamed_columns::renamed_columns(&alter.operations),
             }),
             _ => None,
+        }
+    }
+
+    /// Reads the stored names of the columns an `ALTER TABLE` renames,
+    /// before it runs (spec 007).
+    pub(crate) fn resolve_stored_names(&mut self, tx: &Transaction) -> Result<()> {
+        match self {
+            SchemaChange::Altered {
+                table,
+                renamed_columns,
+                ..
+            } => renamed_columns::resolve_stored_names(tx, table, renamed_columns),
+            SchemaChange::Created { .. } => Ok(()),
         }
     }
 }
@@ -174,18 +195,22 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 /// rename) and baselines added columns. The caller releases the savepoint
 /// only after any table-identity re-signing also succeeds.
 pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
-    let (table, added) = match change {
-        SchemaChange::Created { table } => (table, &[][..]),
+    let (table, added, renamed) = match change {
+        SchemaChange::Created { table } => (table, &[][..], &[][..]),
         SchemaChange::Altered {
             table,
             renamed_to,
             added_columns,
+            renamed_columns,
         } => (
             renamed_to.as_ref().unwrap_or(table),
             added_columns.as_slice(),
+            renamed_columns.as_slice(),
         ),
     };
     if let Some(actual) = crdt_table(tx, table)? {
+        // Before the baseline, which then finds the moved records (spec 007, R3).
+        move_renamed_columns(tx, &actual, renamed)?;
         setup_triggers_for_table(tx, &actual, true).map_err(DatabaseError::from)?;
         baseline_added_columns(tx, &actual, added)?;
     }
@@ -340,20 +365,24 @@ pub(crate) fn rewrite_rebuild_copy(tx: &Transaction, statement: &mut Statement) 
 pub(crate) fn begin_verbatim_copy(tx: &Transaction) -> Result<String> {
     tx.execute_batch(&format!("SAVEPOINT {SAVEPOINT}"))
         .map_err(DatabaseError::from)?;
-    let previous = tx
+    let switched = trigger_gate(tx).and_then(|previous| {
+        toggle_triggers(tx, "0")?;
+        Ok(previous)
+    });
+    switched.inspect_err(|_| rollback(tx))
+}
+
+/// The current value of the trigger gate, `"1"` when it was never set.
+pub(crate) fn trigger_gate(tx: &Transaction) -> Result<String> {
+    Ok(tx
         .query_row(
             &format!("SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = ?1"),
             [CONFIG_KEY_TRIGGERS_ENABLED],
             |row| row.get::<_, String>(0),
         )
         .optional()
-        .map_err(DatabaseError::from)
-        .map(|value| value.unwrap_or_else(|| "1".to_string()));
-    let switched = previous.map_err(Into::into).and_then(|previous| {
-        toggle_triggers(tx, "0")?;
-        Ok(previous)
-    });
-    switched.inspect_err(|_| rollback(tx))
+        .map_err(DatabaseError::from)?
+        .unwrap_or_else(|| "1".to_string()))
 }
 
 /// Restores the trigger gate and releases the savepoint of a rebuild copy.
