@@ -24,3 +24,6 @@ The new store tests (`src/database/tests/renamed_columns.rs`) and the migration-
 In haex-vault (spec 118), pin the release and remove the `#[ignore]` of
 `a_value_written_before_a_rename_arrives_under_the_new_name` and
 `a_value_held_before_a_rename_arrives_under_the_new_name_once_fetched_again`; both pass.
+
+Result before the release (T013): with haex-vault's worktree patched locally to this branch (a one-off cargo `--config`
+patch, not committed), both tests run with `--ignored` pass (2 passed, 0 failed).

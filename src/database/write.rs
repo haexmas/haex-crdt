@@ -202,6 +202,16 @@ impl CrdtTransaction<'_> {
             schema::complete(&self.tx, change)?;
             if let SchemaChange::Altered {
                 table,
+                renamed_columns,
+                ..
+            } = change
+            {
+                for (old, new) in renamed_columns {
+                    self.signing.rename_pending_column(table, old, new);
+                }
+            }
+            if let SchemaChange::Altered {
+                table,
                 renamed_to: Some(new_table),
                 ..
             } = change

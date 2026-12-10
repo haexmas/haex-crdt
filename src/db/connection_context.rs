@@ -235,6 +235,14 @@ impl ConnectionContext {
         }
     }
 
+    /// [`SigningState::rename_column`] on this connection's pending state.
+    pub(crate) fn rename_pending_column(&self, table: &str, old: &str, new: &str) {
+        match self.signing.lock() {
+            Ok(mut state) => state.rename_column(table, old, new),
+            Err(poisoned) => poisoned.into_inner().rename_column(table, old, new),
+        }
+    }
+
     pub(crate) fn remove_pending_for_missing_tables(
         &self,
         conn: &Connection,

@@ -291,6 +291,29 @@ impl SigningState {
         }
     }
 
+    /// Renames the pending column `old` of `table` to `new`, in every row of
+    /// that table, after a statement renamed it (spec 007): the commit signs
+    /// it by name. A row that has `new` pending already keeps it once, and a
+    /// column renamed to a `_no_sync` name is signed no more: it never ships.
+    /// Drops the statement journal; it runs after the statement succeeded.
+    pub fn rename_column(&mut self, table: &str, old: &str, new: &str) {
+        self.journal = None;
+        for row in &mut self.rows {
+            if !row.table.eq_ignore_ascii_case(table) {
+                continue;
+            }
+            let Some(at) = row.columns.iter().position(|c| c.eq_ignore_ascii_case(old)) else {
+                continue;
+            };
+            if new.ends_with("_no_sync") || row.columns.iter().any(|c| c.eq_ignore_ascii_case(new))
+            {
+                row.columns.remove(at);
+            } else {
+                row.columns[at] = new.to_string();
+            }
+        }
+    }
+
     /// Drops work for tables removed in the current transaction.
     /// Drops the statement journal, because rows are removed; it runs after
     /// the statement succeeded.

@@ -14,16 +14,16 @@ None: no dependency, configuration or new test target.
 
 ## Phase 2: Foundational (blocks both stories)
 
-- [ ] T001 Add `renamed_columns: Vec<(String, String)>` to `SchemaChange::Altered` and read it in `SchemaChange::of`
+- [X] T001 Add `renamed_columns: Vec<(String, String)>` to `SchemaChange::Altered` and read it in `SchemaChange::of`
       with a new helper `renamed_columns(operations)` beside `added_columns` and `renamed_to`, in
       `src/database/schema.rs`; adapt every match on `SchemaChange::Altered` (`src/database/write.rs`, tests); no
       change in behaviour yet
-- [ ] T002 Create `src/database/schema/renamed_columns.rs` with `move_renamed_columns(tx, table, renames)`: per
+- [X] T002 Create `src/database/schema/renamed_columns.rs` with `move_renamed_columns(tx, table, renames)`: per
       rename, for every row whose HLC map has an entry under `old` (matched case-insensitively), one `UPDATE` that
       sets the HLC map's `new` to that HLC and removes `old`, removes the signature under `old` and sets the signature
       under `new` with `SIGN_FUNCTION_NAME(table, new, hlc, "new", pk…)`, following `baseline_added_columns`; rows
       without an entry are not touched (data-model.md "The move"); register it as a submodule of `schema`
-- [ ] T003 Add `SigningState::rename_column(table, old, new)` in `src/crdt/sign/pending.rs` (replaces `old` by `new`
+- [X] T003 Add `SigningState::rename_column(table, old, new)` in `src/crdt/sign/pending.rs` (replaces `old` by `new`
       in every pending row of `table`, drops a duplicate, drops the statement journal like `rename_table`) and
       `ConnectionContext::rename_pending_column` with the poisoned-mutex handling of `rename_pending_table`, in
       `src/db/connection_context.rs`
@@ -39,7 +39,7 @@ schema-mode writes and in consumer migrations.
 everything it scans; the second store holds every value under the new name with the original HLC, and every scanned
 change verifies.
 
-- [ ] T004 [P] [US1] Store tests in `src/database/tests/renamed_columns.rs`, registered in
+- [X] T004 [P] [US1] Store tests in `src/database/tests/renamed_columns.rs`, registered in
       `src/database/tests/mod.rs`, each one case:
       - a schema-mode `RENAME COLUMN tag TO label`: the scan lists `label` for every row with the HLC `tag` had, every
         change verifies, no change is listed under `tag`; a second store with the renamed schema applies the scan and
@@ -52,21 +52,21 @@ change verifies.
       - a column rename together with a table rename, and a rename together with an added column (the added one gets
         the baseline, the renamed one keeps its HLC);
       - a rename of a CRDT metadata column stays refused
-- [ ] T005 [P] [US1] Migration-path tests in `src/database/tests/migration_column_rename.rs`, registered in
+- [X] T005 [P] [US1] Migration-path tests in `src/database/tests/migration_column_rename.rs`, registered in
       `src/database/tests/mod.rs`, following `migration_rename.rs`: a consumer migration that renames a column, applied
       at open and through `apply_migrations`; the scan lists the new name with the old HLC and every change verifies;
       the renamed column gets no baseline HLC (FR-002, FR-004); a column written in the same migration before the
       rename is signed under the new name
-- [ ] T006 [US1] In `schema::complete` (`src/database/schema.rs`), call `move_renamed_columns` for the renamed columns
+- [X] T006 [US1] In `schema::complete` (`src/database/schema.rs`), call `move_renamed_columns` for the renamed columns
       before the triggers are set up and the baseline runs (research R3); in `CrdtTransaction::run`
       (`src/database/write.rs`), after a successful schema statement with renamed columns, call
       `rename_pending_column` for each (research R4)
-- [ ] T007 [US1] In `execute_statements` (`src/db/migrations/engine.rs`), for a consumer migration, parse each
+- [X] T007 [US1] In `execute_statements` (`src/db/migrations/engine.rs`), for a consumer migration, parse each
       statement's `ALTER TABLE … RENAME COLUMN` on a synced table (with `crdt_table`), call `move_renamed_columns`
       right after the statement runs, and return the migration's renames; pass them to `BeforeCommit`
       (`dyn Fn(&Transaction, &[ColumnRename])`); `run_migrations` ignores them; `apply_migrations`
       (`src/database/mod.rs`) calls `rename_pending_column` for each before `sign_pending`
-- [ ] T008 [US1] Make T004 and T005 pass
+- [X] T008 [US1] Make T004 and T005 pass
 
 **Checkpoint**: US1 acceptance scenarios 1–4 hold.
 
@@ -77,22 +77,31 @@ change verifies.
 **Independent Test**: two stores run the same rename and exchange their scans; nothing is listed because of the
 rename, and a real edit wins by its own time.
 
-- [ ] T009 [P] [US2] Two-store tests in `src/database/tests/renamed_columns_two_stores.rs`, registered in
+- [X] T009 [P] [US2] Two-store tests in `src/database/tests/renamed_columns_two_stores.rs`, registered in
       `src/database/tests/mod.rs`, following `added_column_baseline.rs`: (a) both stores hold the same rows, both run
       the same rename, each applies the other's scan from its progress: no change is listed because of the rename and
       no value changes (SC-002); (b) store A wrote `tag` after store B's last write of it, both rename and exchange:
       both hold A's value (US2 scenario 2)
-- [ ] T010 [US2] Make T009 pass (expected without code beyond Phase 3, research R1)
+- [X] T010 [US2] Make T009 pass (expected without code beyond Phase 3, research R1)
+
+Deviations found while implementing:
+
+- While signing is deferred, `haex_sign_column` records the column as pending instead of signing, so the move leaves the
+  new name pending; the next rename in the same transaction must carry it along (T003/T006 cover this, the chained test
+  shows it).
+- A column renamed to a `_no_sync` name loses its records (and its pending entry); one renamed from such a name gets the
+  baseline of an added column. Both follow from the scanner never shipping `_no_sync` columns.
+- `column_renames` takes only unqualified or `main` tables; the engine moves only for tables `crdt_table` reports.
 
 **Checkpoint**: US2 acceptance scenarios hold.
 
 ## Phase 5: Polish & Cross-Cutting Concerns
 
-- [ ] T011 `nix develop --command cargo test` and `cargo test --all-features`; `cargo clippy --all-targets
+- [X] T011 `nix develop --command cargo test` and `cargo test --all-features`; `cargo clippy --all-targets
       --all-features -- -D warnings`; `cargo fmt --check`; every touched source file under 500 lines
-- [ ] T012 [P] Document the rename behaviour in the crate's user-facing docs (README section on schema changes and
+- [X] T012 [P] Document the rename behaviour in the crate's user-facing docs (README section on schema changes and
       signatures, where table renames are described); prettier on every touched md
-- [ ] T013 Consumer check of quickstart.md: point haex-vault's worktree at this branch locally and run its two ignored
+- [X] T013 Consumer check of quickstart.md: point haex-vault's worktree at this branch locally and run its two ignored
       rename tests with `--ignored`; record the result in quickstart.md
 
 ## Dependencies & Execution Order

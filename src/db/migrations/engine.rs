@@ -34,6 +34,7 @@ use sha2::{Digest, Sha256};
 
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
+use crate::database::schema::{move_columns_renamed_by, ColumnRename};
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
 use crate::db::error::DatabaseError;
@@ -75,13 +76,14 @@ pub fn run_migrations(
     conn: &mut Connection,
     consumer_source: &dyn MigrationSource,
 ) -> Result<MigrationReport> {
-    run_migrations_with(conn, consumer_source, &|_| Ok(()))
+    run_migrations_with(conn, consumer_source, &|_, _| Ok(()))
 }
 
-/// What runs inside each migration's transaction just before it commits:
+/// What runs inside each migration's transaction just before it commits,
+/// given the columns the migration renamed in synced tables (spec 007):
 /// [`crate::Database::apply_migrations`] signs the columns the migration
-/// stamped.
-pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>) -> Result<()> + 'a;
+/// stamped, under their new names.
+pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>, &[ColumnRename]) -> Result<()> + 'a;
 
 /// [`run_migrations`] with `before_commit` run before every migration
 /// commits.
@@ -273,23 +275,31 @@ fn apply_single_migration_tx(
     }
 
     let orphans_before = foreign_key_violations(&tx)?;
-    execute_statements(&tx, content, transform_ddl)?;
+    let renamed = execute_statements(&tx, content, transform_ddl)?;
     foreign_key_check(&tx, &orphans_before)?;
     tx.execute(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],
     )?;
-    before_commit(&tx)?;
+    before_commit(&tx, &renamed)?;
     tx.commit()?;
     Ok(true)
 }
 
-fn execute_statements(tx: &Transaction<'_>, content: &str, transform_ddl: bool) -> Result<()> {
+/// Runs a migration's statements; returns the columns a consumer migration
+/// renamed in synced tables, whose records each rename moved right after it
+/// ran (spec 007).
+fn execute_statements(
+    tx: &Transaction<'_>,
+    content: &str,
+    transform_ddl: bool,
+) -> Result<Vec<ColumnRename>> {
     let transformer = if transform_ddl {
         Some(CrdtTransformer::new())
     } else {
         None
     };
+    let mut renamed = Vec::new();
     for statement in content
         .split(DRIZZLE_STATEMENT_BREAKPOINT)
         .map(str::trim)
@@ -321,8 +331,11 @@ fn execute_statements(tx: &Transaction<'_>, content: &str, transform_ddl: bool) 
             None => statement.to_string(),
         };
         tx.execute(&sql, [])?;
+        if transformer.is_some() {
+            renamed.extend(move_columns_renamed_by(tx, &sql)?);
+        }
     }
-    Ok(())
+    Ok(renamed)
 }
 
 /// Whether a statement is a `CREATE TABLE`, read from its [`bare_words`]

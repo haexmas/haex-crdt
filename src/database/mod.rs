@@ -280,29 +280,41 @@ impl Database {
                 let _signing = self.inner.context.defer_signing();
                 let provider = self.inner.signature_provider.as_ref();
                 let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
-                run_migrations_with(conn, self.inner.migration_source.as_ref(), &|tx| {
-                    let current_schema = schema::synced_table_columns(tx)?;
-                    let previous = previous_schema.borrow().clone();
-                    let mut renamed_tables = std::collections::HashSet::new();
-                    for table in current_schema.keys() {
-                        if crate::crdt::trigger::has_misplaced_triggers(tx, table)
-                            .map_err(DatabaseError::from)?
-                        {
-                            renamed_tables.insert(table.as_str());
+                run_migrations_with(
+                    conn,
+                    self.inner.migration_source.as_ref(),
+                    &|tx, renamed| {
+                        let current_schema = schema::synced_table_columns(tx)?;
+                        let previous = previous_schema.borrow().clone();
+                        let mut renamed_tables = std::collections::HashSet::new();
+                        for table in current_schema.keys() {
+                            if crate::crdt::trigger::has_misplaced_triggers(tx, table)
+                                .map_err(DatabaseError::from)?
+                            {
+                                renamed_tables.insert(table.as_str());
+                            }
                         }
-                    }
-                    for (table, columns) in &current_schema {
-                        match previous.get(table) {
-                            Some(old_columns) => {
-                                let added: Vec<String> = columns
-                                    .iter()
-                                    .filter(|column| !old_columns.contains(column))
-                                    .cloned()
-                                    .collect();
-                                if !added.is_empty() {
-                                    schema::baseline_added_columns(tx, table, &added)?;
+                        for (table, columns) in &current_schema {
+                            match previous.get(table) {
+                                Some(old_columns) => {
+                                    let added: Vec<String> = columns
+                                        .iter()
+                                        .filter(|column| !old_columns.contains(column))
+                                        .cloned()
+                                        .collect();
+                                    if !added.is_empty() {
+                                        schema::baseline_added_columns(tx, table, &added)?;
+                                    }
+                                    if renamed_tables.contains(table.as_str()) {
+                                        sign_upgrade::resign_table_identity(
+                                            tx,
+                                            table,
+                                            &self.inner.hlc,
+                                            provider,
+                                        )?;
+                                    }
                                 }
-                                if renamed_tables.contains(table.as_str()) {
+                                None => {
                                     sign_upgrade::resign_table_identity(
                                         tx,
                                         table,
@@ -311,21 +323,17 @@ impl Database {
                                     )?;
                                 }
                             }
-                            None => {
-                                sign_upgrade::resign_table_identity(
-                                    tx,
-                                    table,
-                                    &self.inner.hlc,
-                                    provider,
-                                )?;
-                            }
                         }
-                    }
-                    self.inner.context.remove_pending_for_missing_tables(tx)?;
-                    sign_pending(tx, &self.inner.context, provider).map(|_| {
-                        *previous_schema.borrow_mut() = current_schema;
-                    })
-                })?
+                        for rename in renamed {
+                            let context = &self.inner.context;
+                            context.rename_pending_column(&rename.table, &rename.old, &rename.new);
+                        }
+                        self.inner.context.remove_pending_for_missing_tables(tx)?;
+                        sign_pending(tx, &self.inner.context, provider).map(|_| {
+                            *previous_schema.borrow_mut() = current_schema;
+                        })
+                    },
+                )?
             };
             if report.crate_applied + report.consumer_applied > 0 {
                 refresh_triggers_for_all_tables(conn)?;
