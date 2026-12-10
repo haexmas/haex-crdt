@@ -183,8 +183,35 @@ impl ConnectionContext {
         }
     }
 
-    /// Captures the pending-signature set so a failed SQLite statement can
-    /// discard trigger records rolled back with that statement.
+    /// Starts noting what the next statement stamps, so that a failure can
+    /// take exactly that back. Costs nothing that grows with the
+    /// transaction (spec 006).
+    pub(crate) fn begin_statement_signing(&self) {
+        self.with_signing(SigningState::begin_statement);
+    }
+
+    /// Keeps what the statement stamped: it succeeded.
+    pub(crate) fn end_statement_signing(&self) {
+        self.with_signing(SigningState::end_statement);
+    }
+
+    /// Takes back what the failed statement stamped since
+    /// [`Self::begin_statement_signing`].
+    pub(crate) fn undo_statement_signing(&self) {
+        self.with_signing(SigningState::undo_statement);
+    }
+
+    fn with_signing(&self, f: impl FnOnce(&mut SigningState)) {
+        match self.signing.lock() {
+            Ok(mut state) => f(&mut state),
+            Err(poisoned) => f(&mut poisoned.into_inner()),
+        }
+    }
+
+    /// Captures the whole pending-signature set before a schema statement,
+    /// which can rename a pending table, so that its failure can restore it.
+    /// Ordinary statements use [`Self::begin_statement_signing`]: a copy per
+    /// statement would make a bulk write quadratic.
     pub(crate) fn snapshot_signing(&self) -> SigningState {
         match self.signing.lock() {
             Ok(state) => state.clone(),
@@ -192,8 +219,8 @@ impl ConnectionContext {
         }
     }
 
-    /// Restores the transaction's pending-signature state after a statement
-    /// or schema savepoint rolls back.
+    /// Restores the snapshot of [`Self::snapshot_signing`] after a schema
+    /// statement rolled back.
     pub(crate) fn restore_signing(&self, snapshot: SigningState) {
         match self.signing.lock() {
             Ok(mut state) => *state = snapshot,
