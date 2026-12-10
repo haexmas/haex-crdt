@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/haexmas/haex-crdt/compare/v0.6.2...v0.6.3) - 2026-12-10
+
+### Fixed
+
+- *(sync)* refuse an unreadable statement after a column rename in a migration
+- *(sync)* refuse renames a migration could not carry along
+- *(sync)* follow each column rename at once and decide on stored names
+- *(sync)* carry a renamed column's HLCs and signatures to its new name
+
+### Other
+
+- *(spec)* break renamed-column records into tasks
+- *(spec)* plan carrying renamed columns' records
+- *(spec)* carry a renamed column's values to its new name
+
 ## [0.6.2](https://github.com/haexmas/haex-crdt/compare/v0.6.1...v0.6.2) - 2026-12-10
 
 ### Fixed
