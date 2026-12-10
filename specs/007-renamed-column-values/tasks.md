@@ -109,7 +109,7 @@ Review of PR #108 (CodeRabbit and a local review), fixed:
   migration; a failed gate restore no longer hides the move's error.
 - Second review: a rename that does not even tokenize is refused when its text holds `ALTER` and `RENAME`; a
   `ROLLBACK TO` a savepoint after a column rename in the same migration is refused instead of tracking savepoints (the
-  rename's records and pending columns moved at once, a rollback would undo only the SQL).
+  rename's records and pending columns moved at once, a rollback would undo only the SQL); after a rename, a statement that does not tokenize is refused as well, since it could hide such a rollback.
 - Not changed: `run_migrations` on a raw connection needs `haex_sign_column` for a rename in a synced table, as the
   table's triggers already do for any write to it.
 

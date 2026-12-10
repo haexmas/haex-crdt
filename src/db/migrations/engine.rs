@@ -318,11 +318,13 @@ fn execute_statements(
             .into());
         }
         // A rename's records moved and its pending columns followed at once;
-        // rolling back to a savepoint would undo the rename but not those.
-        if !renamed.is_empty() && words.as_deref().is_some_and(rolls_back_to_savepoint) {
+        // rolling back to a savepoint would undo the rename but not those. A
+        // statement that does not tokenize could be such a rollback.
+        if !renamed.is_empty() && words.as_deref().is_none_or(rolls_back_to_savepoint) {
             return Err(DatabaseError::UnsupportedStatement {
                 reason: "a migration that renamed a column of a synced table cannot roll back \
-                         to a savepoint afterwards; split it into two migrations"
+                         to a savepoint afterwards, nor run a statement the crate cannot read; \
+                         split it into two migrations"
                     .to_string(),
                 sql: statement.to_string(),
             }

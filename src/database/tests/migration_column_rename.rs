@@ -264,6 +264,16 @@ fn a_migration_cannot_roll_a_rename_back_to_a_savepoint() {
         before,
         "the refused migration changed nothing"
     );
+
+    // A rollback hidden behind an unterminated comment does not tokenize.
+    growing.add(
+        "0002_undo",
+        "SAVEPOINT s;\n--> statement-breakpoint\n\
+         ALTER TABLE items RENAME COLUMN tag TO label;\n--> statement-breakpoint\n\
+         ROLLBACK TO s /* trailing",
+    );
+    assert!(db.apply_migrations().is_err());
+    assert_eq!(tag_hlcs(&db), before);
 }
 
 #[test]
