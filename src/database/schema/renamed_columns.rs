@@ -115,13 +115,22 @@ pub(crate) fn renames_in(tx: &Transaction, sql: &str) -> Result<Vec<ColumnRename
     Ok(renames)
 }
 
+/// Whether a statement sqlparser cannot read may rename a column. One that
+/// does not even tokenize (an unterminated comment, which SQLite accepts)
+/// counts when its text holds `ALTER` and `RENAME` anywhere.
 fn renames_a_column(sql: &str) -> bool {
-    bare_words(sql).is_some_and(|words| {
-        words.first().is_some_and(|w| w == "ALTER")
-            && words
-                .windows(2)
-                .any(|pair| pair[0] == "RENAME" && pair[1] == "COLUMN")
-    })
+    match bare_words(sql) {
+        Some(words) => {
+            words.first().is_some_and(|w| w == "ALTER")
+                && words
+                    .windows(2)
+                    .any(|pair| pair[0] == "RENAME" && pair[1] == "COLUMN")
+        }
+        None => {
+            let upper = sql.to_ascii_uppercase();
+            upper.contains("ALTER") && upper.contains("RENAME")
+        }
+    }
 }
 
 /// After the statement of [`renames_in`] ran: moves the records of each

@@ -317,6 +317,17 @@ fn execute_statements(
             }
             .into());
         }
+        // A rename's records moved and its pending columns followed at once;
+        // rolling back to a savepoint would undo the rename but not those.
+        if !renamed.is_empty() && words.as_deref().is_some_and(rolls_back_to_savepoint) {
+            return Err(DatabaseError::UnsupportedStatement {
+                reason: "a migration that renamed a column of a synced table cannot roll back \
+                         to a savepoint afterwards; split it into two migrations"
+                    .to_string(),
+                sql: statement.to_string(),
+            }
+            .into());
+        }
         let sql = match &transformer {
             Some(t) => match t.transform_ddl_statement(statement) {
                 Ok(sql) => sql,
@@ -368,6 +379,12 @@ fn ends_transaction(words: &[String]) -> bool {
         Some("ROLLBACK") => !words.iter().any(|word| word == "TO"),
         _ => false,
     }
+}
+
+/// Whether a statement, given by its [`bare_words`], is `ROLLBACK TO` a
+/// savepoint.
+fn rolls_back_to_savepoint(words: &[String]) -> bool {
+    words.first().is_some_and(|word| word == "ROLLBACK") && words.iter().any(|word| word == "TO")
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

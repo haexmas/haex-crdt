@@ -245,3 +245,37 @@ fn a_row_without_a_record_of_the_renamed_column_gets_no_baseline() {
     assert!(hlcs(&db, "items", "c").get("label").is_none());
     assert!(hlcs(&db, "items", "a").get("label").is_some());
 }
+
+#[test]
+fn a_migration_cannot_roll_a_rename_back_to_a_savepoint() {
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    insert_two(&db);
+    let before = tag_hlcs(&db);
+    growing.add(
+        "0002_undo",
+        "SAVEPOINT s;\n--> statement-breakpoint\n\
+         ALTER TABLE items RENAME COLUMN tag TO label;\n--> statement-breakpoint\n\
+         ROLLBACK TO s;\n--> statement-breakpoint\nRELEASE s;",
+    );
+    assert!(db.apply_migrations().is_err());
+    assert_eq!(
+        tag_hlcs(&db),
+        before,
+        "the refused migration changed nothing"
+    );
+}
+
+#[test]
+fn a_rename_that_does_not_even_tokenize_is_refused() {
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    insert_two(&db);
+    let before = tag_hlcs(&db);
+    growing.add(
+        "0002_label",
+        "ALTER TABLE items RENAME COLUMN tag TO label /* trailing",
+    );
+    assert!(db.apply_migrations().is_err());
+    assert_eq!(tag_hlcs(&db), before);
+}

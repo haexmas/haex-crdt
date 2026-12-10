@@ -107,6 +107,9 @@ Review of PR #108 (CodeRabbit and a local review), fixed:
   commit hook moved to `src/database/migration_commit.rs`).
 - A new name that is not a safe identifier is refused before the move; a rename sqlparser cannot read is refused in a
   migration; a failed gate restore no longer hides the move's error.
+- Second review: a rename that does not even tokenize is refused when its text holds `ALTER` and `RENAME`; a
+  `ROLLBACK TO` a savepoint after a column rename in the same migration is refused instead of tracking savepoints (the
+  rename's records and pending columns moved at once, a rollback would undo only the SQL).
 - Not changed: `run_migrations` on a raw connection needs `haex_sign_column` for a rename in a synced table, as the
   table's triggers already do for any write to it.
 
