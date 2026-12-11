@@ -15,7 +15,7 @@ Per group: `origin`, `hlc` (its delivery HLC), scope, reason, changes. The featu
 
 `ProgressVector`, origin → HLC:
 
-- for every origin of the progress without a held group: the progress;
+- for every origin of the progress without a held group or floor: the progress;
 - for an origin with held groups or a floor whose progress is at or beyond the lowest of them: just below it;
 - for such an origin whose lowest bound has time 0: absent;
 - never an origin the progress lacks, never above the progress.
