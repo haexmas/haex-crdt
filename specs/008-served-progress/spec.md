@@ -58,21 +58,21 @@ is just below the held group, while its progress is at or beyond it.
 
 ### User Story 2 - The cap lifts once the store can deliver (Priority: P1)
 
-When a held group applies, or is discarded, the store no longer caps its origin there. A store that holds nothing serves
-its full progress, so a peer is not sent back to data it already has.
+When a held group applies, or is discarded, the store no longer caps its origin there. A store that holds nothing and has no
+floor serves its full progress, so a peer is not sent back to data it already has.
 
 **Why this priority**: A cap that stayed would make every peer ask for the same changes again on every pull.
 
-**Independent Test**: Hold a group, then let it apply; the served progress equals the progress again.
+**Independent Test**: Hold a group, then let it apply; with no floor set, the served progress equals the progress again.
 
 **Acceptance Scenarios**:
 
 1. **Given** a store whose held group of A applies, **When** a consumer asks for the served progress, **Then** the value
-   for A equals the progress for A, unless another group of A is still held.
+   for A equals the progress for A, unless another group of A is still held or A has a floor.
 2. **Given** a store that discards a held group of A, **When** a consumer asks for the served progress, **Then** the cap
    of that group is gone.
-3. **Given** a store that holds nothing, **When** a consumer asks for the served progress, **Then** it equals the
-   progress.
+3. **Given** a store that holds nothing and has no floor, **When** a consumer asks for the served progress, **Then** it
+   equals the progress.
 
 ---
 
@@ -100,7 +100,8 @@ its full progress, so a peer is not sent back to data it already has.
   the store holds from that origin.
 - **FR-002**: The served progress MUST be read in one consistent view with the held groups, so that a group applied or
   held concurrently is counted on one side only.
-- **FR-003**: An origin without a held group MUST have the same value in the served progress as in the progress. The
+- **FR-003**: An origin without a held group and without a floor MUST have the same value in the served progress as in
+  the progress; a floor caps its origin below it like a held group (see Edge Cases). The
   served progress MUST NOT name an origin the progress does not name, and MUST NOT be above the progress anywhere.
 - **FR-004**: A held group whose HLC has nothing below it MUST cap its origin below every real HLC of that origin.
 - **FR-005**: The progress a consumer requests with (`progress`, `begin_pull`) MUST NOT change.
@@ -120,7 +121,7 @@ its full progress, so a peer is not sent back to data it already has.
 
 - **SC-001**: In a three-store test (origin, relay that holds, receiver), the receiver gets every group of the origin
   after pulling from the relay and then from the origin, with none missing.
-- **SC-002**: A store with nothing held serves exactly its progress.
+- **SC-002**: A store with nothing held and no floor serves exactly its progress.
 - **SC-003**: haex-vault spec 118 replaces its `Replica::served` cap of parked groups with the served progress and its
   serve tests of #1360 pass against the release.
 - **SC-004**: The existing test suite passes unchanged.
