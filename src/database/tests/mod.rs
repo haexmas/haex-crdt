@@ -105,6 +105,7 @@ mod resend_prune;
 mod resend_replay;
 mod resend_second_delete;
 mod resend_support;
+mod served_progress;
 mod sign_upgrade;
 mod sign_upgrade_batches;
 mod sign_upgrade_errors;

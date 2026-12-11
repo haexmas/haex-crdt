@@ -77,6 +77,17 @@ impl Database {
         self.with_locked_conn(|conn| progress::read(conn))
     }
 
+    /// The progress to report to a peer this store serves: [`Self::progress`],
+    /// lowered per origin to just below the oldest group this store holds from
+    /// it. A held group is not in the store's tables, so a peer that took the
+    /// plain progress over would count it as received without having it, and
+    /// never ask its origin for it (spec 008). An origin whose oldest held
+    /// group has nothing below it (an HLC of time 0) is left out. Equal to
+    /// [`Self::progress`] where nothing is held; it changes nothing.
+    pub fn served_progress(&self) -> Result<ProgressVector> {
+        self.in_transaction(progress::served)
+    }
+
     /// The vector to request from a peer at the start of a pull: the
     /// progress, lowered to just below every held group marked for a fresh
     /// copy. Clears the floors refused groups set, because a pull from here
