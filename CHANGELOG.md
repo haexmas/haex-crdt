@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.4](https://github.com/haexmas/haex-crdt/compare/v0.6.3...v0.6.4) - 2026-12-11
+
+### Fixed
+
+- *(sync)* read served progress and floors together
+- *(sync)* keep served progress below a floor too
+- *(sync)* serve progress only up to what is not held
+
+### Other
+
+- *(sync)* qualify served progress equality by floors in spec 008
+- *(specs)* break the served progress into tasks
+- *(specs)* plan the served progress
+- *(specs)* specify a served progress that stays below held groups
+
 ## [0.6.3](https://github.com/haexmas/haex-crdt/compare/v0.6.2...v0.6.3) - 2026-12-10
 
 ### Fixed
