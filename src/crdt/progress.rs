@@ -141,7 +141,30 @@ pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
             .or_insert(group.hlc);
     }
     let mut vector = read(conn)?;
-    for (origin, bound) in lower_bounds {
+    lower_below(&mut vector, lower_bounds);
+    conn.execute(
+        &format!("UPDATE {TABLE_ORIGIN_PROGRESS} SET floor = NULL"),
+        [],
+    )?;
+    conn.execute(&format!("UPDATE {TABLE_HELD_GROUPS} SET received = 0"), [])?;
+    Ok(vector)
+}
+
+/// The progress to report to a peer this store serves: the stored progress,
+/// lowered to just below the oldest group held from each origin. A held
+/// group is not in the store's tables, so a peer that took the plain progress
+/// over would count it as received without having it (spec 008).
+pub(crate) fn served(conn: &Connection) -> Result<ProgressVector> {
+    let mut vector = read(conn)?;
+    lower_below(&mut vector, store::oldest_per_origin(conn)?);
+    Ok(vector)
+}
+
+/// Lowers each origin of `vector` that is at or beyond its bound to just
+/// below it. An origin whose bound has nothing below it (time 0) is removed:
+/// nothing of it is claimed. Origins `vector` lacks stay absent.
+fn lower_below(vector: &mut ProgressVector, bounds: BTreeMap<Uuid, String>) {
+    for (origin, bound) in bounds {
         let Some(stored) = vector.get(&origin) else {
             continue;
         };
@@ -152,12 +175,6 @@ pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
             };
         }
     }
-    conn.execute(
-        &format!("UPDATE {TABLE_ORIGIN_PROGRESS} SET floor = NULL"),
-        [],
-    )?;
-    conn.execute(&format!("UPDATE {TABLE_HELD_GROUPS} SET received = 0"), [])?;
-    Ok(vector)
 }
 
 /// Ends a pull: raises each origin to what the peer `served`, unless it has

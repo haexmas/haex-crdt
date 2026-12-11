@@ -4,7 +4,7 @@
 //! per row it writes in [`TABLE_HELD_ROWS`], so an apply call finds the held
 //! groups its batch can complete without reading every held group.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -177,6 +177,33 @@ pub(crate) fn in_scopes(conn: &Connection, scopes: &BTreeSet<String>) -> Result<
 }
 
 /// The id and HLC of every held group of `scope`, without their changes.
+/// The oldest HLC held from each origin, read without the groups' changes.
+pub(crate) fn oldest_per_origin(conn: &Connection) -> Result<BTreeMap<Uuid, String>> {
+    let mut statement =
+        conn.prepare(&format!("SELECT id, origin, hlc FROM {TABLE_HELD_GROUPS}"))?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut oldest: BTreeMap<Uuid, String> = BTreeMap::new();
+    for (id, origin, hlc) in rows {
+        // A row that cannot name its origin would leave that origin uncapped.
+        let origin = Uuid::parse_str(&origin).map_err(|_| corrupt(id, "origin"))?;
+        match oldest.get(&origin) {
+            Some(known) if hlc_order::compare(&hlc, known) != std::cmp::Ordering::Less => {}
+            _ => {
+                oldest.insert(origin, hlc);
+            }
+        }
+    }
+    Ok(oldest)
+}
+
 pub(crate) fn hlcs_in_scope(conn: &Connection, scope: &str) -> Result<Vec<(i64, String)>> {
     let mut statement = conn.prepare(&format!(
         "SELECT id, hlc FROM {TABLE_HELD_GROUPS} WHERE scope = ?1"
