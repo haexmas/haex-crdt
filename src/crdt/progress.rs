@@ -141,9 +141,33 @@ pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
 /// group refused at its scope's limit, so a peer that took the plain progress
 /// over would count it as received without having it (spec 008).
 pub(crate) fn served(conn: &Connection) -> Result<ProgressVector> {
-    let mut bounds = floors(conn)?;
+    let mut statement = conn.prepare(&format!(
+        "SELECT origin, hlc, floor FROM {TABLE_ORIGIN_PROGRESS} \
+         WHERE hlc IS NOT NULL OR floor IS NOT NULL"
+    ))?;
+    let rows = statement
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut vector = ProgressVector::new();
+    let mut bounds = BTreeMap::new();
+    for (origin, hlc, floor) in rows {
+        let Ok(origin) = Uuid::parse_str(&origin) else {
+            continue;
+        };
+        if let Some(hlc) = hlc {
+            vector.insert(origin, hlc);
+        }
+        if let Some(floor) = floor {
+            bounds.insert(origin, floor);
+        }
+    }
     lower_to(&mut bounds, store::oldest_per_origin(conn)?);
-    let mut vector = read(conn)?;
     lower_below(&mut vector, bounds);
     Ok(vector)
 }
