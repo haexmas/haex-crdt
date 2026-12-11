@@ -176,7 +176,6 @@ pub(crate) fn in_scopes(conn: &Connection, scopes: &BTreeSet<String>) -> Result<
     Ok(groups)
 }
 
-/// The id and HLC of every held group of `scope`, without their changes.
 /// The oldest HLC held from each origin, read without the groups' changes.
 pub(crate) fn oldest_per_origin(conn: &Connection) -> Result<BTreeMap<Uuid, String>> {
     let mut statement =
