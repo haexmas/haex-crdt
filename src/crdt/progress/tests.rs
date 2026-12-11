@@ -48,3 +48,22 @@ fn an_origin_without_progress_is_not_in_the_vector() {
 
     assert!(read(&conn).unwrap().is_empty());
 }
+
+#[test]
+fn a_floor_caps_the_served_progress_even_below_the_stored_one() {
+    let conn = conn();
+    let origin = Uuid::new_v4();
+    advance(
+        &conn,
+        &ProgressVector::from([(origin, "100/1".to_string())]),
+    )
+    .unwrap();
+    // A pull that asked from below a group refetched here refused one at its scope's limit.
+    set_floor(&conn, origin, "50/1").unwrap();
+
+    assert_eq!(read(&conn).unwrap()[&origin], "100/1");
+    assert_eq!(served(&conn).unwrap()[&origin], "49/1");
+
+    begin_pull(&conn).unwrap();
+    assert_eq!(served(&conn).unwrap()[&origin], "100/1");
+}

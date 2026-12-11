@@ -79,11 +79,15 @@ impl Database {
 
     /// The progress to report to a peer this store serves: [`Self::progress`],
     /// lowered per origin to just below the oldest group this store holds from
-    /// it. A held group is not in the store's tables, so a peer that took the
-    /// plain progress over would count it as received without having it, and
-    /// never ask its origin for it (spec 008). An origin whose oldest held
-    /// group has nothing below it (an HLC of time 0) is left out. Equal to
-    /// [`Self::progress`] where nothing is held; it changes nothing.
+    /// it and below its floor (a group refused at its scope's limit). Neither
+    /// is in the store's tables, so a peer that took the plain progress over
+    /// would count it as received without having it, and never ask its origin
+    /// for it (spec 008). An origin whose bound has nothing below it (an HLC
+    /// of time 0) is left out. Equal to [`Self::progress`] where nothing is
+    /// held or floored; it changes nothing.
+    ///
+    /// Read it and scan the tables to serve under the same exclusion as the
+    /// consumer's writes, so no group is held between the two.
     pub fn served_progress(&self) -> Result<ProgressVector> {
         self.in_transaction(progress::served)
     }
