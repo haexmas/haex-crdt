@@ -73,3 +73,9 @@ the progress again.
 ## Implementation Strategy
 
 US1 is the fix; US2 proves the cap is not sticky. Both land in one commit with the README note.
+
+## Review follow-up
+
+- [X] T011 Floors cap the served progress too (`progress::served` combines `floors` and held groups with `lower_to`,
+      shared with `begin_pull`); test in `src/crdt/progress/tests.rs`; contract, spec, data model, README and doc comment
+      name the floor and the exclusion around the read and the scan

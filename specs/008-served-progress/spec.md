@@ -82,8 +82,10 @@ its full progress, so a peer is not sent back to data it already has.
   every real HLC of that origin.
 - A held group whose origin has no progress (for instance one a consumer imported): the served progress does not name
   that origin either, so a peer is not told it has anything of it.
-- A group refused at its scope's limit is not held, so it adds no cap; the floor it set already keeps its origin's
-  progress below it.
+- A group refused at its scope's limit is not held, and not in the tables either. The floor it set caps the served
+  progress below it, also when the stored progress already lies beyond it (the pull that refused it asked from below a
+  group fetched again). Floors and held groups combine as `begin_pull` combines floors and groups to fetch again; the
+  floor still does not lower the stored progress.
 - A group held for a fresh copy: capped like every held group.
 - A group a store holds under its delivery stamp (a change sent again later): capped by that stamp's origin and HLC,
   the same keys the progress uses.

@@ -117,29 +117,14 @@ pub(crate) fn read(conn: &Connection) -> Result<ProgressVector> {
 /// lowered to just below every held group marked for a fresh copy. Clears
 /// every floor, because a pull from here sends the refused groups again.
 pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
-    let floors = {
-        let mut statement = conn.prepare(&format!(
-            "SELECT origin, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE floor IS NOT NULL"
-        ))?;
-        let rows = statement
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows
-    };
-    let mut lower_bounds: BTreeMap<Uuid, String> = floors
-        .into_iter()
-        .filter_map(|(origin, hlc)| Some((Uuid::parse_str(&origin).ok()?, hlc)))
-        .collect();
-    for group in store::all(conn)?.into_iter().filter(|g| g.refetch) {
-        lower_bounds
-            .entry(group.origin)
-            .and_modify(|bound| {
-                if hlc_order::compare(&group.hlc, bound) == Ordering::Less {
-                    *bound = group.hlc.clone();
-                }
-            })
-            .or_insert(group.hlc);
-    }
+    let mut lower_bounds = floors(conn)?;
+    lower_to(
+        &mut lower_bounds,
+        store::all(conn)?
+            .into_iter()
+            .filter(|g| g.refetch)
+            .map(|g| (g.origin, g.hlc)),
+    );
     let mut vector = read(conn)?;
     lower_below(&mut vector, lower_bounds);
     conn.execute(
@@ -151,13 +136,44 @@ pub(crate) fn begin_pull(conn: &Connection) -> Result<ProgressVector> {
 }
 
 /// The progress to report to a peer this store serves: the stored progress,
-/// lowered to just below the oldest group held from each origin. A held
-/// group is not in the store's tables, so a peer that took the plain progress
+/// lowered to just below the oldest group held from each origin and below
+/// each origin's floor. A held group is not in the store's tables, nor is a
+/// group refused at its scope's limit, so a peer that took the plain progress
 /// over would count it as received without having it (spec 008).
 pub(crate) fn served(conn: &Connection) -> Result<ProgressVector> {
+    let mut bounds = floors(conn)?;
+    lower_to(&mut bounds, store::oldest_per_origin(conn)?);
     let mut vector = read(conn)?;
-    lower_below(&mut vector, store::oldest_per_origin(conn)?);
+    lower_below(&mut vector, bounds);
     Ok(vector)
+}
+
+/// The floor of every origin that has one.
+fn floors(conn: &Connection) -> Result<BTreeMap<Uuid, String>> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT origin, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE floor IS NOT NULL"
+    ))?;
+    let rows = statement
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(origin, hlc)| Some((Uuid::parse_str(&origin).ok()?, hlc)))
+        .collect())
+}
+
+/// Adds each `(origin, hlc)` to `bounds`, keeping the lower bound per origin.
+fn lower_to(bounds: &mut BTreeMap<Uuid, String>, more: impl IntoIterator<Item = (Uuid, String)>) {
+    for (origin, hlc) in more {
+        bounds
+            .entry(origin)
+            .and_modify(|bound| {
+                if hlc_order::compare(&hlc, bound) == Ordering::Less {
+                    *bound = hlc.clone();
+                }
+            })
+            .or_insert(hlc);
+    }
 }
 
 /// Lowers each origin of `vector` that is at or beyond its bound to just
