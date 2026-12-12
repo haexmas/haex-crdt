@@ -25,6 +25,13 @@
     }
   ],
   "identity": "com.github.haexmas.haex-crdt",
+  "constitution": {
+    "local_fragments": [
+      {
+        "file": ".spaex/fragments/review-workflow-clarifications.md"
+      }
+    ]
+  },
   "spaex_min_version": ">=5.0.0",
   "spaex_version": "4"
 }
