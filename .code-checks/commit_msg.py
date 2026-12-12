@@ -67,19 +67,18 @@ def _attribution_findings(message: str) -> list[str]:
     return findings
 
 
-def _format_findings(
-    message: str, *, autosquash: bool, hook_input: bool
-) -> list[str]:
+def _format_findings(message: str, *, autosquash: bool, stored: bool) -> list[str]:
     """The header of a commit message, as a finding when it is not a Conventional Commit."""
-    # Git drops comment lines after the hook ran; the header is the first line it keeps.
-    header = next(
-        (
-            line
-            for line in message.splitlines()
-            if line.strip() and (not hook_input or not line.startswith("#"))
-        ),
-        "",
-    )
+    if stored:
+        # A stored message is what Git kept: its first line is the header, even a `#` line
+        # (`git commit -m` keeps comment lines).
+        header = next((line for line in message.splitlines() if line.strip()), "")
+    else:
+        # Git drops comment lines after the hook ran; the header is the first line it keeps.
+        header = next(
+            (line for line in message.splitlines() if line.strip() and not line.startswith("#")),
+            "",
+        )
     if _HEADER.fullmatch(header) or (autosquash and _AUTOSQUASH.match(header)):
         return []
     return [
@@ -91,18 +90,21 @@ def _format_findings(
 
 
 def message_findings(
-    message: str, *, conventional: bool, autosquash: bool, hook_input: bool
+    message: str, *, conventional: bool, autosquash: bool, stored: bool = False
 ) -> list[str]:
     """Findings for one commit message.
 
     ``autosquash`` lets ``fixup!``/``squash!``/``amend!`` headers pass: fine for
     a commit being made, not for one about to land.
+
+    ``stored`` marks a message read back from Git (``--commits``). It is checked
+    whole: Git keeps a scissors line and comment lines given with ``-m``, so
+    neither the cut below the scissors nor the skipping of ``#`` lines, which
+    only the cleanup of an edited message does, applies to it.
     """
-    if hook_input:
+    if not stored:
         message = _SCISSORS.split(message, maxsplit=1)[0]
     findings = (
-        _format_findings(message, autosquash=autosquash, hook_input=hook_input)
-        if conventional
-        else []
+        _format_findings(message, autosquash=autosquash, stored=stored) if conventional else []
     )
     return findings + _attribution_findings(message)

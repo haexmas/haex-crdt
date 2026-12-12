@@ -5,4 +5,4 @@ atom_source: atoms.git-workflow
 modality: MUST
 tags: [workflow, git]
 ---
-All work on this repo **MUST** land on `main` through a pull request; `main` is branch-protected and direct commits or pushes to it are rejected by the remote. Work happens on a topic branch, and a docs-only change is not exempt. This does not prescribe a universal branch-name format: work performed through project tooling follows that tooling's own configured convention.
+`main` is branch-protected: the remote rejects direct commits and pushes to it. A rejected push to `main` is the signal to push the topic branch and open a pull request, never to look for a way around the protection. The pull-request requirement itself is stated once, in `general-coding`. This does not prescribe a universal branch-name format: work performed through project tooling follows that tooling's own configured convention.
