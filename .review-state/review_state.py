@@ -74,7 +74,7 @@ def _git_config(key: str) -> str:
 
 
 def _require_clean(allow_dirty: bool) -> None:
-    if not allow_dirty and _git("status", "--porcelain", "--untracked-files=no"):
+    if not allow_dirty and _git("status", "--porcelain"):
         raise LedgerError(
             "the working tree has uncommitted changes: review a commit, or pass --allow-dirty"
         )
@@ -219,7 +219,18 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
 
 
 def _summary(entry: dict[str, Any]) -> dict[str, Any]:
-    keys = ("id", "file", "title", "tag", "severity", "start_line", "end_line", "status", "seen")
+    keys = (
+        "id",
+        "file",
+        "title",
+        "tag",
+        "severity",
+        "confidence",
+        "start_line",
+        "end_line",
+        "status",
+        "seen",
+    )
     extra = {"resolution": entry.get("resolution"), "thread": entry.get("thread")}
     return {key: entry[key] for key in keys} | extra
 
@@ -253,6 +264,11 @@ def prior(ledger: dict[str, Any]) -> dict[str, Any]:
     for entry in ledger["findings"]:
         groups[entry["status"]].append(
             _summary(entry)
+            | {
+                "confidence": entry["confidence"],
+                "details": entry["details"],
+                "proposal": entry["proposal"],
+            }
             | ({"anchor": "\n".join(entry["anchor"])} if entry["status"] != FIXED else {})
         )
     rounds = ledger.get("rounds", [])
@@ -298,6 +314,7 @@ def record(
             bucket = "suppressed"
         elif entry["status"] == FIXED:
             entry["status"], entry["reopened"], bucket = OPEN, entry["reopened"] + 1, "reopened"
+            entry.pop("resolution", None)
         else:
             bucket = "still_open"
         # The wording stays as it was first reported; only where the code is moves on.
