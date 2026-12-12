@@ -7,7 +7,7 @@ all worktrees of a clone and never part of the working tree or of a commit.
 
 Commands (all print JSON, except ``status``):
 
-    reconcile            mark open findings whose code is gone as fixed
+    reconcile            surface open findings whose anchors need inspection
     prior                what an earlier review found, for the next reviewer
     record --reviewed SHA   read a JSON array of findings on stdin, sort them
     link ID --thread T   remember the review thread a finding was posted as
@@ -23,9 +23,10 @@ Commands (all print JSON, except ``status``):
 they refuse a working tree with uncommitted changes (``--allow-dirty``); and
 ``record`` refuses when HEAD is not the commit the review was made against.
 
-A finding is identified by its file and its ``anchor``: the verbatim source
-lines it concerns, compared with whitespace and blank lines ignored. The line
-numbers and the wording may change between runs; the anchor decides.
+A finding is identified by its file and stable ``key``. Its ``anchor`` records
+the source location, compared with whitespace and blank lines ignored. Distinct
+findings may share an anchor; the line numbers and wording may change between
+runs without changing the finding's identity.
 """
 
 from __future__ import annotations
@@ -33,32 +34,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+from ledger_store import FIXED, OPEN, REJECTED, TAGS, LedgerError, load, locked, save
+
 DEFAULT_MIN_CONFIDENCE = 7
 MAX_ANCHOR_LINES = 20
-OPEN, FIXED, REJECTED = "open", "fixed", "rejected"
-TAGS = {
-    "bug",
-    "security",
-    "performance",
-    "maintainability",
-    "compatibility",
-    "architecture",
-    "standards",
-}
-
-
-class LedgerError(Exception):
-    """A usage or data problem the operator can fix; reported without a traceback."""
 
 
 def _git(*args: str) -> str:
@@ -74,7 +60,7 @@ def _git_config(key: str) -> str:
 
 
 def _require_clean(allow_dirty: bool) -> None:
-    if not allow_dirty and _git("status", "--porcelain"):
+    if not allow_dirty and _git("status", "--porcelain", "--untracked-files=normal"):
         raise LedgerError(
             "the working tree has uncommitted changes: review a commit, or pass --allow-dirty"
         )
@@ -104,8 +90,8 @@ def normalize(text: str) -> list[str]:
     return [line for line in lines if line]
 
 
-def fingerprint(file: str, anchor: list[str]) -> str:
-    return hashlib.sha256("\n".join([file, *anchor]).encode()).hexdigest()[:16]
+def fingerprint(problem_key: str) -> str:
+    return hashlib.sha256(problem_key.encode()).hexdigest()[:16]
 
 
 def _scope_name(requested: str | None) -> str:
@@ -139,38 +125,6 @@ def anchor_present(file: str, anchor: list[str]) -> bool:
     return any(lines[i : i + size] == anchor for i in range(len(lines) - size + 1))
 
 
-def load(path: Path, scope: str | None) -> dict[str, Any]:
-    if not path.exists():
-        return {"version": SCHEMA_VERSION, "scope": _scope_name(scope), "round": 0, "findings": []}
-    try:
-        ledger: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        valid = (
-            ledger["version"] == SCHEMA_VERSION
-            and isinstance(ledger["round"], int)
-            and all(
-                e["status"] in (OPEN, FIXED, REJECTED)
-                and isinstance(e["anchor"], list)
-                and "id" in e
-                for e in ledger["findings"]
-            )
-        )
-    except (ValueError, KeyError, TypeError) as error:
-        raise LedgerError(
-            f"{path} is not a valid ledger ({error!r}); fix or `forget` it"
-        ) from error
-    if not valid:
-        raise LedgerError(f"{path} is not a valid ledger; fix or `forget` it")
-    return ledger
-
-
-def save(path: Path, ledger: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False, encoding="utf-8") as tmp:
-        json.dump(ledger, tmp, indent=2, ensure_ascii=False)
-        tmp.write("\n")
-    os.replace(tmp.name, path)
-
-
 def _require(raw: dict[str, Any], key: str, kind: type, where: str) -> Any:
     value = raw.get(key)
     if not isinstance(value, kind) or isinstance(value, bool) or value in ("", None):
@@ -183,6 +137,7 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise LedgerError(f"{where}: must be an object")
     file = _require(raw, "file", str, where)
+    problem_key = _require(raw, "key", str, where)
     anchor = normalize(_require(raw, "anchor", str, where))
     if not anchor or len(anchor) > MAX_ANCHOR_LINES:
         raise LedgerError(
@@ -193,7 +148,8 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
         raise LedgerError(f"{where}: `severity` must be 1 to 5")
     if not isinstance(confidence, int) or isinstance(confidence, bool) or not 0 <= confidence <= 10:
         raise LedgerError(f"{where}: `confidence` must be an integer from 0 to 10")
-    if raw.get("tag") not in TAGS:
+    tag = raw.get("tag")
+    if not isinstance(tag, str) or tag not in TAGS:
         raise LedgerError(f"{where}: `tag` must be one of {sorted(TAGS)}")
     start = _require(raw, "start_line", int, where)
     end = raw.get("end_line", start)
@@ -205,10 +161,11 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     return {
         "file": file,
         "anchor": anchor,
-        "fingerprint": fingerprint(file, anchor),
+        "problem_key": problem_key,
+        "fingerprint": fingerprint(problem_key),
         "title": _require(raw, "title", str, where),
         "details": _require(raw, "details", str, where),
-        "tag": raw["tag"],
+        "tag": tag,
         "severity": severity,
         "confidence": confidence,
         "start_line": start,
@@ -221,6 +178,7 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
 def _summary(entry: dict[str, Any]) -> dict[str, Any]:
     keys = (
         "id",
+        "problem_key",
         "file",
         "title",
         "tag",
@@ -232,7 +190,9 @@ def _summary(entry: dict[str, Any]) -> dict[str, Any]:
         "seen",
     )
     extra = {"resolution": entry.get("resolution"), "thread": entry.get("thread")}
-    return {key: entry[key] for key in keys} | extra
+    result = {key: entry[key] for key in keys} | extra
+    result["key"] = result.pop("problem_key")
+    return result
 
 
 def _find(ledger: dict[str, Any], finding_id: str) -> dict[str, Any]:
@@ -251,12 +211,11 @@ def _resolve(
 
 
 def reconcile(ledger: dict[str, Any]) -> dict[str, Any]:
-    fixed = []
+    needs_review = []
     for entry in ledger["findings"]:
         if entry["status"] == OPEN and not anchor_present(entry["file"], entry["anchor"]):
-            _resolve(ledger, entry, FIXED, "reconcile", "the code the finding concerns is gone")
-            fixed.append(_summary(entry))
-    return {"fixed": fixed}
+            needs_review.append(_summary(entry))
+    return {"needs_review": needs_review}
 
 
 def prior(ledger: dict[str, Any]) -> dict[str, Any]:
@@ -298,7 +257,10 @@ def record(
         if entry is not None and entry["id"] in touched:
             continue  # the same problem twice in one run
         if entry is None:
-            entry = {k: finding[k] for k in ("title", "details", "tag", "severity")}
+            entry = {
+                k: finding[k]
+                for k in ("problem_key", "title", "details", "tag", "severity")
+            }
             entry |= {"proposal": finding["proposal"], "confidence": finding["confidence"]}
             entry |= {
                 "id": f"RV-{len(entries) + 1}",
@@ -315,11 +277,22 @@ def record(
         elif entry["status"] == FIXED:
             entry["status"], entry["reopened"], bucket = OPEN, entry["reopened"] + 1, "reopened"
             entry.pop("resolution", None)
+            entry["thread"] = None
         else:
             bucket = "still_open"
         # The wording stays as it was first reported; only where the code is moves on.
         entry.update(
-            {k: finding[k] for k in ("file", "anchor", "fingerprint", "start_line", "end_line")}
+            {
+                k: finding[k]
+                for k in (
+                    "file",
+                    "anchor",
+                    "problem_key",
+                    "fingerprint",
+                    "start_line",
+                    "end_line",
+                )
+            }
         )
         entry["seen"] += 1
         entry["last_round"] = rnd
@@ -446,43 +419,56 @@ def _stdin_json() -> Any:
 
 def run(args: argparse.Namespace) -> Any:
     path = _ledger_path(args.scope)
-    if args.command == "forget":
-        path.unlink(missing_ok=True)
-        return {"forgotten": path.name}
-    ledger = load(path, args.scope)
-    if args.command == "status":
-        return _status_lines(ledger)
-    if args.command == "prior":
-        return prior(ledger)
-    if args.command in ("reconcile", "record", "threads"):
-        _require_clean(args.allow_dirty)
-    if args.command == "reconcile":
-        result = reconcile(ledger)
-    elif args.command == "record":
+    raw_findings = None
+    thread_states = None
+    if args.command == "record":
         if not DEFAULT_MIN_CONFIDENCE <= args.min_confidence <= 10:
             raise LedgerError("--min-confidence must be from 7 to 10")
-        head = _reviewed_head(args.reviewed)
-        raw = _stdin_json()
-        if not isinstance(raw, list):
+        raw_findings = _stdin_json()
+        if not isinstance(raw_findings, list):
             raise LedgerError("stdin must be a JSON array of findings")
-        findings = [parse_finding(item, i) for i, item in enumerate(raw)]
-        result = record(ledger, findings, args.min_confidence, head)
     elif args.command == "threads":
-        result = apply_threads(ledger, parse_thread_states(_stdin_json()))
-    else:
-        entry = _find(ledger, args.id)
-        if args.command == "link":
-            result = link(ledger, entry, args.thread)
-        elif args.command == "reopen":
-            entry["status"] = OPEN
-            entry.pop("resolution", None)
-            result = _summary(entry)
+        thread_states = parse_thread_states(_stdin_json())
+
+    with locked(path):
+        if _ledger_path(args.scope) != path:
+            raise LedgerError("the review scope changed while waiting for the ledger lock")
+        if args.command == "forget":
+            path.unlink(missing_ok=True)
+            return {"forgotten": path.name}
+        if args.command in ("reconcile", "record", "threads"):
+            _require_clean(args.allow_dirty)
+        if args.command == "record":
+            head = _reviewed_head(args.reviewed)
+            findings = [parse_finding(item, i) for i, item in enumerate(raw_findings)]
+        ledger = load(path, _scope_name(args.scope))
+        if args.command == "status":
+            return _status_lines(ledger)
+        if args.command == "prior":
+            return prior(ledger)
+        if args.command == "reconcile":
+            result = reconcile(ledger)
+        elif args.command == "record":
+            result = record(ledger, findings, args.min_confidence, head)
+            if _ledger_path(args.scope) != path or _reviewed_head(args.reviewed) != head:
+                raise LedgerError("the branch moved while recording; review the new head again")
+        elif args.command == "threads":
+            result = apply_threads(ledger, thread_states)
         else:
-            status = REJECTED if args.command == "reject" else FIXED
-            _resolve(ledger, entry, status, _person(args), args.reason or "marked fixed")
-            result = _summary(entry)
-    save(path, ledger)
-    return result
+            entry = _find(ledger, args.id)
+            if args.command == "link":
+                result = link(ledger, entry, args.thread)
+            elif args.command == "reopen":
+                entry["status"] = OPEN
+                entry.pop("resolution", None)
+                entry["thread"] = None
+                result = _summary(entry)
+            else:
+                status = REJECTED if args.command == "reject" else FIXED
+                _resolve(ledger, entry, status, _person(args), args.reason or "marked fixed")
+                result = _summary(entry)
+        save(path, ledger)
+        return result
 
 
 def main(argv: list[str] | None = None) -> int:
