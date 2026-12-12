@@ -44,6 +44,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python3 -m unittest discover -s .code-checks/tests -v
+      - run: python3 -m unittest discover -s .review-state/tests -v
       - run: python3 .code-checks/check.py
 
   fmt:

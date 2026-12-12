@@ -51,6 +51,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from commit_msg import message_findings
+from rust_scan import rust_inline_tests
 
 CONFIG_NAME = ".code-checks.json"
 MAX_LINES = 500
@@ -185,22 +186,13 @@ _C_TESTS = _pattern(
     r"BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE)[ \t]*\("
 ).search
 _JVM_TESTS = _pattern(r"^[ \t]*@(?:Test|ParameterizedTest)\b").search
-# Whitespace and comments between Rust attributes and the item they belong to.
-# Each gap has one match and the repetition is not nested to avoid ambiguous
-# grouping of comment lines, which can make the search take minutes.
-_RUST_GAP = r"(?:\s|//[^\n]*(?![^\n])|/\*(?:[^*]|\*(?!/))*\*/)*"
 # What finds test code in a file of each language. Only asked about files that
 # are not test files, so a pattern may be as plain as the framework's own marker.
 _INLINE_TESTS: dict[str, Callable[[bytes], "re.Match[bytes] | None"]] = {
     # ``#[cfg(test)]``, optional comments/attributes, then a module that opens a
     # body or a helper item (function, impl, constant, type). The bare declaration
     # ``#[cfg(test)] mod tests;`` is the intended form; a ``use`` passes as well.
-    ".rs": _pattern(
-        rf"#\[cfg\(test\)\]{_RUST_GAP}(?:#\[[^\]]*\]{_RUST_GAP})*"
-        r"(?:pub(?:\([^)]*\))?\s+)?(?:mod\s+\w+\s*\{"
-        r"|(?:(?:default|async|unsafe|extern(?:\s*\"[^\"]*\")?)\s+)*"
-        r"(?:fn|impl|const|static|struct|enum|union|type|trait)\b)"
-    ).search,
+    ".rs": rust_inline_tests,
     # Module-level only: a method named ``test_connection`` is production code.
     # A production `Test…` class may start with that name but have no `test_…`
     # methods; the two line kinds in between cannot both match, keeping misses linear.
