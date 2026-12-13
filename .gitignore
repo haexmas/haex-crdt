@@ -18,3 +18,4 @@ graphify-out/
 .worktrees/
 __pycache__/
 *.pyc
+.envrc.local
