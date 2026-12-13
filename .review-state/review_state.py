@@ -23,12 +23,16 @@ Commands (all print JSON, except ``status``):
 they refuse a working tree with uncommitted changes (``--allow-dirty``); and
 ``record`` refuses when HEAD is not the commit the review was made against.
 
-A finding is identified by its file and stable ``key``. Its ``anchor`` records
+A finding is identified by its stable ``key``, chosen by the reviewer once per
+problem and reused from ``prior``. Its ``anchor`` records
 the source location, compared with whitespace and blank lines ignored. Distinct
 findings may share an anchor; the line numbers and wording may change between
 runs without changing the finding's identity.
 """
 
+# Wrapped at 100 columns and left alone by formatters: this file is delivered into
+# repositories whose ruff is configured for 88, 100 or other line lengths.
+# fmt: off
 from __future__ import annotations
 
 import argparse
@@ -157,7 +161,12 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
         raise LedgerError(
             f"{where}: `start_line` and `end_line` must be lines, end not before start"
         )
-    _repo_file(file)  # refuses a path that leaves the repository
+    path = _repo_file(file)  # refuses a path that leaves the repository
+    if path is not None:
+        try:
+            _git("ls-files", "--error-unmatch", "--", file)
+        except LedgerError as error:
+            raise LedgerError(f"{file}: finding anchors must refer to a tracked file") from error
     return {
         "file": file,
         "anchor": anchor,
@@ -419,14 +428,15 @@ def _stdin_json() -> Any:
 
 def run(args: argparse.Namespace) -> Any:
     path = _ledger_path(args.scope)
-    raw_findings = None
-    thread_states = None
+    raw_findings: list[Any] = []
+    thread_states: list[dict[str, Any]] = []
     if args.command == "record":
         if not DEFAULT_MIN_CONFIDENCE <= args.min_confidence <= 10:
             raise LedgerError("--min-confidence must be from 7 to 10")
-        raw_findings = _stdin_json()
-        if not isinstance(raw_findings, list):
+        payload = _stdin_json()
+        if not isinstance(payload, list):
             raise LedgerError("stdin must be a JSON array of findings")
+        raw_findings = payload
     elif args.command == "threads":
         thread_states = parse_thread_states(_stdin_json())
 

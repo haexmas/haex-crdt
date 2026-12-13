@@ -1,13 +1,17 @@
 """Validated, atomic and serialized storage for the review findings ledger."""
 
+# Left alone by formatters, like review_state.py: delivered into other repositories.
+# fmt: off
 from __future__ import annotations
 
 import json
 import os
+import sys
 import tempfile
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 SCHEMA_VERSION = 1
 OPEN, FIXED, REJECTED = "open", "fixed", "rejected"
@@ -67,11 +71,26 @@ def _valid_entry(entry: Any) -> bool:
     return True
 
 
+def _adopt_legacy_keys(ledger: Any) -> None:
+    """Give findings recorded before ``key`` existed a key, so no rejection is lost.
+
+    The key is derived from the old fingerprint. A reviewer links a finding it raises
+    again to such an entry with ``matches``; ``prior`` shows the entry's id.
+    """
+    findings = ledger.get("findings") if isinstance(ledger, dict) else None
+    for entry in findings if isinstance(findings, list) else []:
+        if isinstance(entry, dict) and "problem_key" not in entry:
+            fingerprint = entry.get("fingerprint")
+            if isinstance(fingerprint, str) and fingerprint:
+                entry["problem_key"] = f"legacy-{fingerprint}"
+
+
 def load(path: Path, scope: str) -> dict[str, Any]:
     if not path.exists():
         return {"version": SCHEMA_VERSION, "scope": scope, "round": 0, "findings": []}
     try:
-        ledger = json.loads(path.read_text(encoding="utf-8"))
+        ledger: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+        _adopt_legacy_keys(ledger)
         valid = (
             isinstance(ledger, dict)
             and ledger.get("version") == SCHEMA_VERSION
@@ -91,7 +110,9 @@ def load(path: Path, scope: str) -> dict[str, Any]:
             )
         )
     except (ValueError, KeyError, TypeError) as error:
-        raise LedgerError(f"{path} is not a valid ledger ({error!r}); fix or `forget` it") from error
+        raise LedgerError(
+            f"{path} is not a valid ledger ({error!r}); fix or `forget` it"
+        ) from error
     if not valid:
         raise LedgerError(f"{path} is not a valid ledger; fix or `forget` it")
     return ledger
@@ -111,7 +132,7 @@ def locked(path: Path) -> Iterator[None]:
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(path.suffix + ".lock")
     with lock_path.open("a+b") as lock_file:
-        if os.name == "nt":
+        if sys.platform == "win32":
             import msvcrt
 
             if lock_path.stat().st_size == 0:

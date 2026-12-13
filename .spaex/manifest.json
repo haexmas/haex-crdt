@@ -20,11 +20,10 @@
         "com.github.haexmas.atoms.spaex-constitution",
         "com.github.haexmas.atoms.speckit"
       ],
-      "revision": "ef68e4f6a5459476f1b259e33076b4dec9e76c6b",
+      "revision": "5bafde43cffc724ca5b3ac0ef93539c3249bafe2",
       "source": "https://github.com/haexmas/atoms"
     }
   ],
-  "identity": "com.github.haexmas.haex-crdt",
   "constitution": {
     "local_fragments": [
       {
@@ -32,6 +31,7 @@
       }
     ]
   },
+  "identity": "com.github.haexmas.haex-crdt",
   "spaex_min_version": ">=5.0.0",
   "spaex_version": "4"
 }
