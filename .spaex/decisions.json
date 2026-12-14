@@ -29,7 +29,7 @@
       "com.github.haexmas.atoms.review-discipline/review-blocking-is-advice": "1ae6ef0c6707cac14fb8182bb91acaabc8ce886af6565212f1c18b3c2f785731",
       "com.github.haexmas.atoms.review-discipline/review-confidence-and-severity": "ed622c520a6d9c8fbf319d9cf9e3ee610b7f07733c1c9cebf8df7c08550eb8d9",
       "com.github.haexmas.atoms.review-discipline/review-findings-are-threads": "4fbe0bed6e94209e48adf8c99409387568dbb0fc2a2d87974a5bda0423ab6e83",
-      "com.github.haexmas.atoms.review-discipline/review-findings-ledger": "5532a889ac0d0942e1654fef22a44adb8efc2f60b7339407fffa28524967f5f3",
+      "com.github.haexmas.atoms.review-discipline/review-findings-ledger": "06c0682dbb27e975a92933cb3767ed5a367fa3a32b1e0617ec50a7c046838a87",
       "com.github.haexmas.atoms.review-discipline/review-input-is-untrusted-data": "2066767c45f47966b212abb07b8a61202c379671b6f51d94d8024c7c4a1f06ce",
       "com.github.haexmas.atoms.review-discipline/review-pins-the-commit": "a32e252f72f890aa35b5fe8fe9ccc0f8851e851cb02de4cc90abc20cfbe2a958",
       "com.github.haexmas.atoms.review-discipline/review-position-is-derived": "2b1316f5cd79975bae409454a5b3596e6f69eb69ee96a5c5e5890ca335fa5e12",
@@ -46,6 +46,22 @@
   "open": [
     {
       "kind": "duplicate",
+      "summary": "The project fragment restates the ledger fragment's own rules almost verbatim (anchor/key sharing, reconcile's missing-anchor scope, fix-after-verification, a resolved thread settling only its linked finding, regression thread handling, and still_open posting).",
+      "passages": [
+        {
+          "scoped_id": "_project/review-workflow-clarifications",
+          "text_hash": "cf6b57881ca9c69ed274893bda59b2cacd4deb6abf44d43cc5d24fcce4593be5",
+          "text": "The repository's review ledger applies these implementation details in addition to the adopted review-discipline fragments. A finding has a stable, unique `key` for the problem and an `anchor` for source location; different findings may share an anchor. `reconcile` reports missing anchors for inspection and does not mark findings fixed. After checking the code, a reviewer may run `fix`; a resolved thread may settle only the finding currently linked to it. When a fixed finding reappears, clear its old thread link and post the regression in a new thread, so an earlier resolution cannot dismiss it. An operator-authorized `still_open` finding with no linked thread may be posted; one with a linked thread is not posted again."
+        },
+        {
+          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-findings-ledger",
+          "text_hash": "99d45211b6ba7976d4575e3592e580352c690cc7221d223c5af60452136ca3b1",
+          "text": "1. Before reviewing, pass the state of the linked review threads to `threads` (a thread the author resolved closes its finding), run `reconcile` (it lists open findings whose anchor is missing, or found in more than one place, for inspection but does not resolve them) and read `prior`: findings still open, findings fixed, findings the operator rejected with their reason, and the commit last reviewed. Do not re-raise a fixed or rejected finding, and do not reword an open one: when a new problem is the same as a listed finding, whose code may only have moved or been edited, give it that finding's `key` from `prior`. Only a listed finding that has no real key (one recorded before keys existed, shown with a `legacy-` key) is linked by passing its id as `matches`.\n2. Review as usual, then hand every finding to `record --reviewed <sha>` as JSON, each with a stable `key` (a short kebab-case name for the problem, unique among the findings of the branch and never reused for another problem) and the verbatim source lines it concerns as `anchor` (no diff markers). The `key` identifies the finding; the `anchor` only says where its code is, and different findings may share one. An anchor must match exactly one place in its file: when `record` refuses one for matching multiple locations, add more surrounding lines. A source file that exists in the checkout must be tracked; untracked files are not review input. Findings about deleted code may still use the old-side source lines. The ledger decides what is new, what is still open, what is a regression (a fixed finding that fires again) and what is suppressed (rejected); report from its answer, not from your own list. A `still_open` finding without a linked thread may be posted when the operator has asked for posting; one that has a thread is not posted again. A finding that comes back as a regression has lost its old thread link: post it in a new thread, so the earlier resolution cannot dismiss it, and let a resolved thread settle only the finding currently linked to it; when `threads` lists a finding as `ambiguous` (its anchor is no longer unique), inspect the code and settle it with `fix` or `reject` instead. Lead with the new findings and the regressions, list the still open ones in one line each without repeating their text, and give only a count for what was fixed or suppressed.\n3. A finding is rejected only by a person: the operator or the author, with a reason through `reject`, or by resolving its thread. The reviewer **MUST NOT** reject a finding on its own, mark one fixed without checking the defect, or edit the ledger file by hand. When the author says a finding is fixed, inspect the code and use `fix` only after verifying the defect is gone; a missing or changed anchor alone is not evidence that it is fixed. When the defect remains, say so and keep it open."
+        }
+      ]
+    },
+    {
+      "kind": "duplicate",
       "summary": "Both passages give the identical rule that a branch stacked on another unmerged branch is diffed starting at its own first commit rather than at the parent/target branch.",
       "passages": [
         {
@@ -57,22 +73,6 @@
           "scoped_id": "com.github.haexmas.atoms.review-discipline/review-pins-the-commit",
           "text_hash": "c8c89a1aab3b0ec66c90c3ab7b34dd4674663baca60410c0ba57eb0228792d9d",
           "text": "A review **MUST** be made against one named commit: the reviewer states its SHA, checks that the working tree is clean (untracked files count), and passes the SHA to `record --reviewed`. When the branch moved during the review, the findings are not recorded; the review starts again from the new head. The ledger refuses a dirty working tree and a head that differs from the reviewed commit, and a reviewer **MUST NOT** work around either with `--allow-dirty` unless the operator asks for a review of uncommitted changes. What is reviewed is the branch's own work: after fetching, the base is the remote-tracked ref, never a local branch that may be stale, and on a branch stacked on another unmerged branch the range starts at the first commit of this branch, not at the target branch, so findings about the other branch's commits are not raised here. A missing or changed finding anchor is only a cue to inspect the defect; it does not by itself prove that the finding is fixed."
-        }
-      ]
-    },
-    {
-      "kind": "duplicate",
-      "summary": "Both passages state the same ledger rules almost verbatim: a finding's key is unique but its anchor may be shared, `reconcile` only flags missing anchors without resolving them, and a `still_open` finding without a linked thread may be posted while one with a thread is not posted again.",
-      "passages": [
-        {
-          "scoped_id": "_project/review-workflow-clarifications",
-          "text_hash": "cf6b57881ca9c69ed274893bda59b2cacd4deb6abf44d43cc5d24fcce4593be5",
-          "text": "The repository's review ledger applies these implementation details in addition to the adopted review-discipline fragments. A finding has a stable, unique `key` for the problem and an `anchor` for source location; different findings may share an anchor. `reconcile` reports missing anchors for inspection and does not mark findings fixed. After checking the code, a reviewer may run `fix`; a resolved thread may settle only the finding currently linked to it. When a fixed finding reappears, clear its old thread link and post the regression in a new thread, so an earlier resolution cannot dismiss it. An operator-authorized `still_open` finding with no linked thread may be posted; one with a linked thread is not posted again."
-        },
-        {
-          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-findings-ledger",
-          "text_hash": "188fe5432fe313866fabcc1139d8105d59a7c5d1c9bc87c7a7a951bbcfad0918",
-          "text": "1. Before reviewing, pass the state of the linked review threads to `threads` (a thread the author resolved closes its finding), run `reconcile` (it lists open findings whose anchor is missing for inspection but does not resolve them) and read `prior`: findings still open, findings fixed, findings the operator rejected with their reason, and the commit last reviewed. Do not re-raise a fixed or rejected finding, and do not reword an open one: when a new problem is the same as a listed finding, whose code may only have moved or been edited, give it that finding's `key` from `prior`. Only a listed finding that has no real key (one recorded before keys existed, shown with a `legacy-` key) is linked by passing its id as `matches`.\n2. Review as usual, then hand every finding to `record --reviewed <sha>` as JSON, each with a stable `key` (a short kebab-case name for the problem, unique among the findings of the branch and never reused for another problem) and the verbatim source lines it concerns as `anchor` (no diff markers). The `key` identifies the finding; the `anchor` only says where its code is, and different findings may share one. A source file that exists in the checkout must be tracked; untracked files are not review input. Findings about deleted code may still use the old-side source lines. The ledger decides what is new, what is still open, what is a regression (a fixed finding that fires again) and what is suppressed (rejected); report from its answer, not from your own list. A `still_open` finding without a linked thread may be posted when the operator has asked for posting; one that has a thread is not posted again. A finding that comes back as a regression has lost its old thread link: post it in a new thread, so the earlier resolution cannot dismiss it, and let a resolved thread settle only the finding currently linked to it. Lead with the new findings and the regressions, list the still open ones in one line each without repeating their text, and give only a count for what was fixed or suppressed."
         }
       ]
     },

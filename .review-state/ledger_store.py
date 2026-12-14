@@ -9,11 +9,11 @@ import os
 import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 OPEN, FIXED, REJECTED = "open", "fixed", "rejected"
 TAGS = {
     "bug",
@@ -41,7 +41,7 @@ def _valid_entry(entry: Any) -> bool:
         not isinstance(entry.get(key), int) or isinstance(entry[key], bool) for key in integers
     ):
         return False
-    if (
+    return not (
         entry["status"] not in (OPEN, FIXED, REJECTED)
         or not isinstance(entry["anchor"], list)
         or not all(isinstance(line, str) and line for line in entry["anchor"])
@@ -66,9 +66,7 @@ def _valid_entry(entry: Any) -> bool:
             not isinstance(entry["resolution"].get(key), str)
             for key in ("by", "reason", "at")
         )
-    ):
-        return False
-    return True
+    )
 
 
 def _adopt_legacy_keys(ledger: Any) -> None:
@@ -90,7 +88,9 @@ def load(path: Path, scope: str) -> dict[str, Any]:
         return {"version": SCHEMA_VERSION, "scope": scope, "round": 0, "findings": []}
     try:
         ledger: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-        _adopt_legacy_keys(ledger)
+        if isinstance(ledger, dict) and ledger.get("version") == 1:
+            _adopt_legacy_keys(ledger)
+            ledger["version"] = SCHEMA_VERSION
         valid = (
             isinstance(ledger, dict)
             and ledger.get("version") == SCHEMA_VERSION
@@ -126,11 +126,33 @@ def save(path: Path, ledger: dict[str, Any]) -> None:
     os.replace(tmp.name, path)
 
 
+def normalize(text: str) -> list[str]:
+    """Lines with runs of whitespace collapsed, blank lines dropped."""
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    return [line for line in lines if line]
+
+
+def count_anchor(text: str, anchor: list[str]) -> int:
+    """How many places in ``text`` the anchor lines match, ignoring whitespace."""
+    lines, size = normalize(text), len(anchor)
+    return sum(lines[i : i + size] == anchor for i in range(len(lines) - size + 1))
+
+
+def status_lines(ledger: dict[str, Any]) -> str:
+    rows = [f"scope {ledger['scope']}, round {ledger['round']}"]
+    for e in ledger["findings"]:
+        why = (
+            f" ({e['resolution']['by']}: {e['resolution']['reason']})"
+            if e.get("resolution")
+            else ""
+        )
+        where = f"{e['file']}:{e['start_line']}"
+        rows.append(f"{e['id']}  {e['status']:<8} s{e['severity']} {where}  {e['title']}{why}")
+    return "\n".join(rows)
+
+
 @contextmanager
-def locked(path: Path) -> Iterator[None]:
-    """Hold an OS lock for this scope across the ledger's read-modify-write cycle."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path = path.with_suffix(path.suffix + ".lock")
+def _locked_file(lock_path: Path) -> Iterator[None]:
     with lock_path.open("a+b") as lock_file:
         if sys.platform == "win32":
             import msvcrt
@@ -153,3 +175,14 @@ def locked(path: Path) -> Iterator[None]:
                 yield
             finally:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+
+@contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """Hold both historical lock names across the ledger's read-modify-write cycle."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_paths = sorted({path.with_suffix(".lock"), path.with_suffix(path.suffix + ".lock")})
+    with ExitStack() as stack:
+        for lock_path in lock_paths:
+            stack.enter_context(_locked_file(lock_path))
+        yield
