@@ -24,13 +24,6 @@
       "source": "https://github.com/haexmas/atoms"
     }
   ],
-  "constitution": {
-    "local_fragments": [
-      {
-        "file": ".spaex/fragments/review-workflow-clarifications.md"
-      }
-    ]
-  },
   "identity": "com.github.haexmas.haex-crdt",
   "spaex_min_version": ">=5.0.0",
   "spaex_version": "4"
