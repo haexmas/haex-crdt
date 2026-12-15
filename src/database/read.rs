@@ -119,7 +119,8 @@ impl Database {
 }
 
 /// Prepares `sql` through the connection's statement cache and maps every
-/// row, keeping the column names.
+/// row, keeping the column names as the statement reports them after it
+/// ran.
 pub(super) fn query_rows<T, P, F>(
     conn: &Connection,
     sql: &str,
@@ -131,14 +132,17 @@ where
     F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
 {
     let mut statement = conn.prepare_cached(sql)?;
+    let rows = statement
+        .query_map(params, f)?
+        .collect::<rusqlite::Result<Vec<T>>>()?;
+    // Read after stepping: a cached statement whose schema changed is
+    // compiled again by its first step, and only then reports its current
+    // columns.
     let columns = statement
         .column_names()
         .into_iter()
         .map(str::to_string)
         .collect();
-    let rows = statement
-        .query_map(params, f)?
-        .collect::<rusqlite::Result<Vec<T>>>()?;
     Ok(QueryRows { columns, rows })
 }
 

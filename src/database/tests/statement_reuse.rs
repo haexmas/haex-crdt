@@ -10,7 +10,7 @@ use super::signed_writes::assert_all_signed;
 use super::{source, Fixture};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::db::error::DatabaseError;
-use crate::error::Error;
+use crate::error::{Error, Result};
 
 const ITEMS: (&str, &str) = (
     "0001_items",
@@ -314,4 +314,35 @@ fn a_verbatim_copy_forgets_the_kept_statements() {
     })
     .unwrap();
     assert_all_signed(&db);
+}
+
+/// A query run again after a schema change reports the columns the table
+/// has now, also when it returns no row.
+#[test]
+fn a_repeated_query_reports_the_columns_after_a_schema_change() {
+    let (_fx, db) = open();
+    let columns = |tx: &mut CrdtTransaction<'_>, sql: &str| -> Result<Vec<String>> {
+        Ok(tx.query_with_columns(sql, params![], |_| Ok(()))?.columns)
+    };
+    db.write(|tx| {
+        let before = columns(tx, "SELECT * FROM notes")?;
+        tx.execute("ALTER TABLE notes ADD COLUMN extra TEXT", params![])?;
+        let after = columns(tx, "SELECT * FROM notes")?;
+        assert!(!before.contains(&"extra".to_string()), "{before:?}");
+        assert!(after.contains(&"extra".to_string()), "{after:?}");
+        tx.execute(
+            "INSERT INTO notes (id, text) VALUES (?1, ?2)",
+            params!["n", "t"],
+        )?;
+        tx.execute("ALTER TABLE notes ADD COLUMN more TEXT", params![])?;
+        let rows = tx.query_with_columns("SELECT * FROM notes", params![], |_| Ok(()))?;
+        assert_eq!(rows.rows.len(), 1);
+        assert!(
+            rows.columns.contains(&"more".to_string()),
+            "{:?}",
+            rows.columns
+        );
+        Ok(())
+    })
+    .unwrap();
 }
