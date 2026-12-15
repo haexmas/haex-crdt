@@ -18,7 +18,10 @@
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
+mod resign;
 mod rows;
+
+pub(super) use resign::resign_rejected;
 
 use rows::{key_order, parse_cursor, read_rows, RowToSign};
 use serde_json::Value as JsonValue;
@@ -182,6 +185,10 @@ enum Values {
     /// A value without an HLC of its own, such as a former key column, is
     /// given its row's HLC first (see [`rows::read_rows`]).
     Unverified,
+    /// The values whose stored signature the provider answers `Invalid`: what a
+    /// consumer's changed provider no longer accepts (spec 010). An unknown
+    /// signer and a value without a signature are left as they are.
+    Rejected,
 }
 
 /// What one batch of [`sign_batch`] did.
@@ -230,12 +237,13 @@ fn sign_batch(
         &data_columns,
         after,
         limit,
-        matches!(values, Values::Unverified),
+        matches!(values, Values::Unverified | Values::Rejected),
     )?;
     let full = rows.len() == limit;
     let rows = match values {
         Values::All => rows,
         Values::Unverified => unverified(table, provider, rows),
+        Values::Rejected => resign::rejected(table, provider, rows),
     };
     let signed = sign_rows(tx, table, hlc, provider, rows)?;
     Ok(Batch {

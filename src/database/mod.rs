@@ -373,6 +373,23 @@ impl Database {
         })
     }
 
+    /// Signs again, once per `key`, every value whose stored signature this store's provider answers
+    /// [`Verdict::Invalid`], under the HLC the value has, and queues it for resend (spec 010). Use
+    /// it after a provider changed what it accepts: the upgrade pass that signed a store's values runs
+    /// only once. A value whose signer the provider does not know, and a value that verifies, stay as
+    /// they are. The first call for a key does the pass and records it; later calls return 0. Returns
+    /// how many values it signed. `key` is 1 to 64 printable ASCII characters without a space.
+    pub fn resign_rejected_once(&self, key: &str) -> Result<usize> {
+        self.with_locked_conn(|conn| {
+            sign_upgrade::resign_rejected(
+                conn,
+                &self.inner.hlc,
+                self.inner.signature_provider.as_ref(),
+                key,
+            )
+        })
+    }
+
     /// Escape hatch — the raw `rusqlite::Connection` under the store's lock.
     /// Behind the `raw-connection` feature per plan §6: both consumers must
     /// link the same `rusqlite` crate instance for the callback types to
