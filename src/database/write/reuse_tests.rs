@@ -46,3 +46,27 @@ fn clear_forgets_every_statement() {
     assert!(table.entries.is_empty());
     assert!(table.get("DELETE FROM t").is_none());
 }
+
+#[test]
+fn a_full_table_keeps_no_further_statement() {
+    let mut table = ReuseTable::default();
+    let long = "x".repeat(MAX_KEPT_BYTES / 4);
+    table.insert(&format!("1{long}"), write(&long));
+    table.insert(&format!("2{long}"), write(&long));
+    assert_eq!(table.entries.len(), 1, "the second does not fit");
+    table.insert("SELECT 1", write("SELECT 1"));
+    assert!(table.get("SELECT 1").is_some(), "a short one still fits");
+    assert!(table.bytes <= MAX_KEPT_BYTES);
+    table.clear();
+    assert_eq!(table.bytes, 0);
+    table.insert(&format!("2{long}"), write(&long));
+    assert_eq!(table.entries.len(), 1, "fits again after clear");
+}
+
+#[test]
+fn keeping_a_text_again_counts_it_once() {
+    let mut table = ReuseTable::default();
+    table.insert("DELETE FROM t", write("DELETE FROM t"));
+    table.insert("DELETE FROM t", write("DELETE FROM t"));
+    assert_eq!(table.bytes, 2 * "DELETE FROM t".len());
+}
