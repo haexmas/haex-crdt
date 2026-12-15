@@ -61,7 +61,9 @@ pub use derived_id::{derived_id, register_derived_id_udf};
 pub use device_id::{DatabaseBootstrap, StaticDeviceId};
 pub use error::{Error, MigrationJournal, Result};
 pub use migration::{MigrationName, MigrationSource, StaticMigrationSource};
-pub use signature::{AuthorId, RemoteChanges, SignatureProvider, Verdict};
+pub use signature::{
+    AuthorId, RemoteChanges, SignatureProvider, Verdict, PARALLEL_SIGNING_THRESHOLD,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use signature::{NoopSignatureProvider, TestSigner};
 

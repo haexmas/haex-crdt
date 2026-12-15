@@ -131,12 +131,15 @@ pub trait SignatureProvider: Send + Sync {
     /// Sign several preimages at once, in order. The crate calls this once
     /// per transaction for the columns the transaction stamped, so a
     /// provider can unlock a key once or use a batch interface. The default
-    /// signs each preimage with [`SignatureProvider::sign_column`].
+    /// signs each preimage with [`SignatureProvider::sign_column`]. For
+    /// [`PARALLEL_SIGNING_THRESHOLD`] preimages or more on a device with
+    /// several cores, it does so on several threads at once, each signing a
+    /// contiguous part; the result is in the order of the preimages, and
+    /// when signing fails the error of the earliest failing part is
+    /// returned. A provider that must not be called from several threads at
+    /// once overrides this method.
     fn sign_columns(&self, preimages: &[Vec<u8>]) -> Result<Vec<Vec<u8>>> {
-        preimages
-            .iter()
-            .map(|preimage| self.sign_column(preimage))
-            .collect()
+        sign_each(self, preimages)
     }
 
     /// Check a column change's signature against its preimage. Called by
@@ -175,6 +178,80 @@ pub trait SignatureProvider: Send + Sync {
         let _ = changes;
         Ok(())
     }
+}
+
+/// From this many preimages on, the default
+/// [`SignatureProvider::sign_columns`] signs on several threads.
+pub const PARALLEL_SIGNING_THRESHOLD: usize = 256;
+
+/// The default of [`SignatureProvider::sign_columns`]: below the threshold or
+/// on one core on the calling thread, otherwise one scoped thread per
+/// contiguous part, joined in order (spec 009, research R4). A part no thread
+/// could be started for is signed on the calling thread, in its place.
+///
+/// Every started thread is joined before the result is returned. The error
+/// of the earliest failing part wins; a thread's panic is resumed unless an
+/// earlier part failed, and no part after a failed one is signed on the
+/// calling thread.
+fn sign_each<P: SignatureProvider + ?Sized>(
+    provider: &P,
+    preimages: &[Vec<u8>],
+) -> Result<Vec<Vec<u8>>> {
+    let sign = |part: &[Vec<u8>]| -> Result<Vec<Vec<u8>>> {
+        part.iter()
+            .map(|preimage| provider.sign_column(preimage))
+            .collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    if preimages.len() < PARALLEL_SIGNING_THRESHOLD || threads == 1 {
+        return sign(preimages);
+    }
+    /// A part signed on its own thread, or on the calling thread because
+    /// no thread could be started for it.
+    enum Part<'s, T> {
+        Spawned(std::thread::ScopedJoinHandle<'s, T>),
+        Here(&'s [Vec<u8>]),
+    }
+    let part = preimages.len().div_ceil(threads);
+    std::thread::scope(|scope| {
+        let mut spawning = true;
+        let parts: Vec<_> = preimages
+            .chunks(part)
+            .map(|part| {
+                if spawning {
+                    match std::thread::Builder::new().spawn_scoped(scope, move || sign(part)) {
+                        Ok(handle) => return Part::Spawned(handle),
+                        Err(_) => spawning = false,
+                    }
+                }
+                Part::Here(part)
+            })
+            .collect();
+        let mut signatures = Vec::with_capacity(preimages.len());
+        let mut failed = None;
+        for part in parts {
+            let signed = match part {
+                Part::Spawned(handle) => match handle.join() {
+                    Ok(signed) => signed,
+                    Err(panic) if failed.is_none() => std::panic::resume_unwind(panic),
+                    Err(_) => continue,
+                },
+                Part::Here(_) if failed.is_some() => continue,
+                Part::Here(part) => sign(part),
+            };
+            match signed {
+                Ok(part) if failed.is_none() => signatures.extend(part),
+                Ok(_) => {}
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(signatures),
+        }
+    })
 }
 
 /// No-op provider, for tests only (feature `test-support`). It returns an

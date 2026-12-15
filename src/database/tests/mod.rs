@@ -38,6 +38,10 @@
 //!   relay)
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
+//! - [`parallel_signing`] — a commit signed on several threads stores what
+//!   one thread would (spec 009)
+//! - [`statement_reuse`] — a statement text that comes again in a transaction
+//!   is prepared once and gives what it gave before (spec 009)
 //! - [`guarded`] — `write_guarded` / `read_guarded`: authorizer window,
 //!   typed denial, statement tail, progress interrupt, column names
 //! - [`guarded_schema`] — schema changes in a guarded write: triggers,
@@ -90,6 +94,7 @@ mod nocase_edit;
 mod noop_upsert;
 mod open;
 mod open_errors;
+mod parallel_signing;
 mod partial_row;
 mod pk_only;
 mod pk_update;
@@ -116,6 +121,7 @@ mod signed_retry;
 mod signed_write_errors;
 mod signed_writes;
 mod stamp;
+mod statement_reuse;
 mod tx_control;
 mod unique_conflict;
 mod unique_index_shapes;
