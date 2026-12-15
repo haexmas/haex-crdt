@@ -43,7 +43,10 @@ disk, so only the fastest run is compared.
 ### Final numbers against the success criteria
 
 - SC-001: free signer 0.20 s (0.6.5: 0.72 s; before 0.6: 0.34 s). Met.
-- SC-002: signer of ~13 µs per column 0.22–0.28 s, a quarter of 0.6.5. Met.
+- SC-002: with Ed25519 (`ed25519-dalek` 2, a release benchmark outside the repository that runs the workload of
+  `tests/write_cost.rs`, both revisions alternating on the same machine, fastest of five, three rounds): `main`
+  1.223 s, 1.223 s, 1.233 s; this branch 0.253 s, 0.260 s, 0.268 s, about 21 %. Met. The cost-model signer of
+  `tests/write_cost.rs` gives 0.22–0.28 s against 1.04–1.21 s.
 - SC-005: 2000 one-record transactions 3.7–4.4 s fastest, against 3.9–4.1 s in 0.6.5: within the noise of the
   per-transaction commit. Met.
 - The cost tests of specs 003 and 006 still pass. `tests/sign_cost.rs` (10,000 rows × 10 columns) on the same machine:

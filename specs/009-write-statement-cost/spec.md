@@ -129,9 +129,11 @@ change; compare the stored signatures.
 ### Functional Requirements
 
 - **FR-001**: Within one transaction, a statement whose text the transaction ran before MUST NOT be parsed and
-  rewritten again, unless the schema changed since that run.
+  rewritten again, unless the schema changed since that run or the transaction already keeps its bound of statement
+  text (4 MiB, so that many distinct texts cannot hold unbounded memory).
 - **FR-002**: Within one transaction, the database MUST NOT compile a rewritten statement again that it compiled
-  before, unless the schema changed since.
+  before, unless the schema changed since, a guard was installed since (installing one expires every compiled
+  statement), or the connection's statement cache (64 statements) dropped it.
 - **FR-003**: Every call MUST still make the checks that depend on the call: the size limit with this call's
   parameters, the guard window and its interrupt, the undo of a failed statement's pending columns (spec 006), and the
   refusal of a statement the crate does not allow, with the same error as 0.6.5.

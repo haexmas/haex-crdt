@@ -22,7 +22,18 @@ about 13 µs per column, and the time of 2000 one-row transactions. Compare with
 
 - SC-001: free signer ≤ 0.45 s (0.6.5: 0.70 s).
 - SC-002: costly signer ≤ half of the 0.6.5 time on the same machine.
-- SC-005: the one-row transactions are not slower than with 0.6.5 (run the same test on `v0.6.5` first).
+- SC-005: the one-row transactions are not slower than with 0.6.5.
+
+`v0.6.5` has no `tests/write_cost.rs`. For the baseline, check out `v0.6.5` in a worktree of its own, copy
+`tests/write_cost.rs` into it, add this entry to its `Cargo.toml` and run the same command there; the test uses only
+the public API of 0.6, so it needs no change. The baseline in research.md was measured that way.
+
+```toml
+[[test]]
+name = "write_cost"
+path = "tests/write_cost.rs"
+required-features = ["test-support"]
+```
 
 The cost checks of specs 003 and 006 still pass:
 
