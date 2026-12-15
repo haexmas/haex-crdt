@@ -104,7 +104,7 @@ change; compare the stored signatures.
 **Acceptance Scenarios**:
 
 1. **Given** a commit of 38,000 stamped columns and a signer that costs nothing, **When** it commits, **Then** it
-   takes at most half the time it takes with 0.6.5, and the stored signatures are the same.
+   stores the signatures in at most 70 % of the time 0.6.5 takes, and the stored signatures are the same.
 
 ### Edge Cases
 
@@ -146,7 +146,9 @@ change; compare the stored signatures.
   commit as in 0.6.5.
 - **FR-007**: A provider that implements its own batch signing MUST keep being called once per commit with all
   preimages in commit order.
-- **FR-008**: Storing the signatures at commit MUST cost at most half per column of what it costs in 0.6.5.
+- **FR-008**: Storing the signatures at commit MUST cost at most 70 % per column of what it costs in 0.6.5. (Amended
+  after measurement, research R5: half was the target; what remains is SQLite's own `UPDATE` of each signed row, which
+  FR-009 keeps.)
 - **FR-009**: For the same transaction and the same deterministic signer, the stored rows, stamps, HLCs, signatures
   and errors MUST equal those of 0.6.5. The wire format, the stored data and the public API MUST NOT change.
 - **FR-010**: The documentation of the batch signing MUST state that the default calls the provider from several

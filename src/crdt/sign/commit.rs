@@ -1,5 +1,7 @@
 //! Signing a deferred transaction's pending columns before `COMMIT`.
 
+use std::collections::HashMap;
+
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Connection;
 use serde_json::{Map, Value as JsonValue};
@@ -11,7 +13,7 @@ use crate::crdt::sign::pending::{PendingColumn, PendingRow, SigningState};
 use crate::crdt::sign::udf::empty_signature;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::convert_value_ref_to_json;
-use crate::db::core::value::encode_hex;
+use crate::db::core::value::push_hex;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
@@ -64,8 +66,9 @@ fn sign_rows(
 ) -> Result<()> {
     let mut rows = Vec::with_capacity(pending.len());
     let mut preimages = Vec::new();
+    let mut sql = SqlTexts::default();
     for row in pending {
-        if let Some(row) = read_row(conn, row, &mut preimages)? {
+        if let Some(row) = read_row(conn, &mut sql, row, &mut preimages)? {
             rows.push(row);
         }
     }
@@ -86,23 +89,91 @@ fn sign_rows(
     }
     let mut signatures = signatures.into_iter();
     for row in rows {
-        let mut patch = Map::new();
-        for column in &row.columns {
+        let mut patch = String::with_capacity(2 + row.columns.len() * 160);
+        patch.push('{');
+        for (i, column) in row.columns.iter().enumerate() {
             let signature = signatures.next().unwrap_or_default();
             if signature.is_empty() {
                 return Err(empty_signature(&row.table, column).into());
             }
-            patch.insert(column.clone(), JsonValue::String(encode_hex(&signature)));
+            if i > 0 {
+                patch.push(',');
+            }
+            push_json_string(&mut patch, column);
+            patch.push_str(":\"");
+            push_hex(&mut patch, &signature);
+            patch.push('"');
         }
-        write_signatures(conn, &row, JsonValue::Object(patch).to_string())?;
+        patch.push('}');
+        write_signatures(conn, &mut sql, &row, patch)?;
     }
     Ok(())
+}
+
+/// The SQL texts of a commit's signing, built once per table, key and
+/// column set instead of once per row.
+#[derive(Default)]
+struct SqlTexts {
+    /// table → `WHERE` clause → columns → `SELECT`.
+    select: HashMap<String, HashMap<String, HashMap<Vec<String>, String>>>,
+    /// table → `WHERE` clause → `UPDATE`.
+    update: HashMap<String, HashMap<String, String>>,
+}
+
+impl SqlTexts {
+    fn select(&mut self, table: &str, where_clause: &str, columns: &[String]) -> &str {
+        let by_columns = self
+            .select
+            .entry(table.to_string())
+            .or_default()
+            .entry(where_clause.to_string())
+            .or_default();
+        if !by_columns.contains_key(columns) {
+            let mut selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+            selected.push(quote(COLUMN_HLCS_COLUMN));
+            let sql = format!(
+                "SELECT {} FROM {} WHERE {where_clause}",
+                selected.join(", "),
+                quote(table)
+            );
+            by_columns.insert(columns.to_vec(), sql);
+        }
+        &by_columns[columns]
+    }
+
+    fn update(&mut self, table: &str, where_clause: &str) -> &str {
+        let by_where = self.update.entry(table.to_string()).or_default();
+        if !by_where.contains_key(where_clause) {
+            let sql = format!(
+                "UPDATE {} SET \"{COLUMN_SIGS_COLUMN}\" = \
+                 json_patch(COALESCE(\"{COLUMN_SIGS_COLUMN}\", '{{}}'), ?) WHERE {where_clause}",
+                quote(table),
+            );
+            by_where.insert(where_clause.to_string(), sql);
+        }
+        &by_where[where_clause]
+    }
+}
+
+/// Appends `text` to `out` as a JSON string.
+fn push_json_string(out: &mut String, text: &str) {
+    if text
+        .chars()
+        .all(|c| c != '"' && c != '\\' && !c.is_control())
+    {
+        out.push('"');
+        out.push_str(text);
+        out.push('"');
+    } else {
+        out.push_str(&JsonValue::String(text.to_string()).to_string());
+    }
 }
 
 /// Reads the pending columns of one row as it holds them now and appends
 /// their preimages. `None` for a row the transaction deleted.
 fn read_row(
     conn: &Connection,
+    sql: &mut SqlTexts,
     pending: PendingRow,
     preimages: &mut Vec<Vec<u8>>,
 ) -> Result<Option<RowToSign>> {
@@ -124,14 +195,8 @@ fn read_row(
         }
         None => row_key_filter(&table, &row_key)?,
     };
-    let mut selected: Vec<String> = columns.iter().map(|c| quote(c)).collect();
-    selected.push(quote(COLUMN_HLCS_COLUMN));
-    let select = format!(
-        "SELECT {} FROM {} WHERE {where_clause}",
-        selected.join(", "),
-        quote(&table)
-    );
-    let mut stmt = conn.prepare_cached(&select).map_err(DatabaseError::from)?;
+    let select = sql.select(&table, &where_clause, &columns);
+    let mut stmt = conn.prepare_cached(select).map_err(DatabaseError::from)?;
     let mut found = stmt
         .query(rusqlite::params_from_iter(pk_params.iter()))
         .map_err(DatabaseError::from)?;
@@ -173,17 +238,17 @@ fn read_row(
 }
 
 /// Merges `patch` into the signature map of `row`.
-fn write_signatures(conn: &Connection, row: &RowToSign, patch: String) -> Result<()> {
-    let update = format!(
-        "UPDATE {} SET \"{COLUMN_SIGS_COLUMN}\" = \
-         json_patch(COALESCE(\"{COLUMN_SIGS_COLUMN}\", '{{}}'), ?) WHERE {}",
-        quote(&row.table),
-        row.where_clause
-    );
+fn write_signatures(
+    conn: &Connection,
+    sql: &mut SqlTexts,
+    row: &RowToSign,
+    patch: String,
+) -> Result<()> {
+    let update = sql.update(&row.table, &row.where_clause);
     let mut params: Vec<SqlValue> = Vec::with_capacity(1 + row.pk_params.len());
     params.push(SqlValue::Text(patch));
     params.extend(row.pk_params.iter().cloned());
-    conn.prepare_cached(&update)
+    conn.prepare_cached(update)
         .and_then(|mut stmt| stmt.execute(rusqlite::params_from_iter(params.iter())))
         .map_err(DatabaseError::from)?;
     Ok(())

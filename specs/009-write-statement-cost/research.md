@@ -35,6 +35,7 @@ few per cent between runs). Fastest of five runs, three invocations, release mod
 | baseline (`main`, = `v0.6.5`) | 0.721 s, 0.711 s, 0.738 s | 1.155 s, 1.211 s, 1.044 s   | 4.06 s, 3.89 s, 4.09 s       |
 | after US1 (reuse, cache)      | 0.259 s, 0.254 s, 0.268 s | 0.720 s, 0.718 s, 0.746 s   | 4.40 s, 3.95 s, 3.68 s       |
 | after US2 (parallel signing)  | 0.249 s, 0.245 s, 0.247 s | 0.275 s, 0.274 s, 0.277 s   | (not affected)               |
+| after US3 (signature storage) | 0.205 s, 0.202 s          | –                           | –                            |
 
 The one-record transactions are dominated by the commit of each transaction (WAL write); their median varies with the
 disk, so only the fastest run is compared.
@@ -126,7 +127,13 @@ row are kept as before.
 its serialization, hex into a separate `String`). The `UPDATE` itself must stay one per row, because each row gets its
 own patch, and FR-009 forbids changing the stored format.
 
-**Open point, verified by measurement in the tasks**: whether this alone halves the cost per column (FR-008). If it
+**Measured** (temporary timing in `sign_rows`, not committed; free signer, 38,000 columns, five runs each): storing the
+signatures took 115–120 ms in 0.6.5 and 77–79 ms after the change, 67 %. Of the saving, most came from the hex encoding,
+which formatted every byte through `write!` (2.4 million calls for the workload) and now uses a lookup table. Reading the
+rows went from 32–35 ms to 26–29 ms. What remains is SQLite's `UPDATE` with `json_patch`, one per row (about 10 µs per
+row of the workload). FR-008 is amended to 70 %.
+
+**Open point, verified by measurement in the tasks** (resolved above): whether this alone halves the cost per column (FR-008). If it
 does not, the remaining cost is SQLite's own `UPDATE` with `json_patch`; the tasks report the measured share, and the
 spec's FR-008 is amended to the measured value rather than met by changing the stored format.
 

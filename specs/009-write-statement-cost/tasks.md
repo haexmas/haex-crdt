@@ -148,11 +148,11 @@ tests show order, threshold and error.
 
 **Independent Test**: the commit share of the free-signer run drops; SC-003 and the suite stay green.
 
-- [ ] T021 [US3] In `src/crdt/sign/commit.rs`, build the `SELECT` of `read_row` and the `UPDATE` of
+- [X] T021 [US3] In `src/crdt/sign/commit.rs`, build the `SELECT` of `read_row` and the `UPDATE` of
   `write_signatures` once per table and column set instead of once per row, and write the patch as a JSON string
   directly (hex written into it) instead of through a `serde_json::Map`; keep the `json_patch` merge so signatures of
   other columns of the row stay. Callers `sign_pending` and `sign_stored_columns` unchanged.
-- [ ] T022 [US3] Measure the commit's signature storage per column before and after T021 (free signer, the commit part
+- [X] T022 [US3] Measure the commit's signature storage per column before and after T021 (free signer, the commit part
   of `tests/write_cost.rs`), record it in `specs/009-write-statement-cost/research.md` (R5 open point), and if it is
   not at most half, amend FR-008 in `specs/009-write-statement-cost/spec.md` to the measured value without changing
   the stored format.
@@ -163,7 +163,7 @@ tests show order, threshold and error.
 
 ## Phase 6: Polish & Cross-Cutting Concerns
 
-- [ ] T023 [P] Describe the parallel default of `sign_columns` and the per-transaction reuse in `README.md`, where
+- [X] T023 [P] Describe the parallel default of `sign_columns` and the per-transaction reuse in `README.md`, where
   signing and the write path are described.
 - [ ] T024 Run the whole check of quickstart.md: `cargo test --all-features`,
   `cargo test --no-default-features --features test-support`, `cargo clippy --all-targets --all-features -- -D
