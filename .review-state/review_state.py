@@ -454,7 +454,8 @@ def run(args: argparse.Namespace) -> Any:
             by_key: dict[str, dict[str, Any]] = {}
             for item in findings:
                 if by_key.setdefault(item["problem_key"], item) != item:
-                    raise LedgerError(f"key {item['problem_key']!r} is used for multiple problems")
+                    key = item["problem_key"]
+                    raise LedgerError(f"finding key {key!r} is used for multiple problems")
         ledger = load(path, _scope_name(args.scope))
         if args.command == "status":
             return status_lines(ledger)
