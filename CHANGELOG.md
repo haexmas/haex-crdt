@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.6](https://github.com/haexmas/haex-crdt/compare/v0.6.5...v0.6.6) - 2026-12-15
+
+### Fixed
+
+- *(sync)* sign on the calling thread when no thread can be started
+- *(sync)* bound the statement text a transaction keeps for reuse
+- *(sync)* report the columns of a cached query after it ran
+
+### Other
+
+- *(specs)* bound the reuse guarantees and record the Ed25519 cost
+- *(specs)* record the final cost of spec 009 against its success criteria
+- describe the parallel batch signing and the reuse of statements
+- *(sync)* store the signatures of a commit with less work per row
+- *(sync)* sign the columns of a large commit on several threads
+- *(sync)* prepare a repeated statement once per transaction
+- *(specs)* break the write-statement cost down into tasks
+- *(specs)* plan the reuse of statements and the parallel signing of a commit
+- *(specs)* specify the cost of write statements and of signing a commit
+- *(spaex)* bump atoms to bfac86c
+- *(spaex)* drop local review files the atoms now deliver
+- *(spaex)* bump atoms to e1ca28b
+- *(spaex)* bump atoms to 5bafde4
+
 ## [0.6.5](https://github.com/haexmas/haex-crdt/compare/v0.6.4...v0.6.5) - 2026-12-12
 
 ### Fixed
