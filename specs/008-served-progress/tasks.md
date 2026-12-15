@@ -62,7 +62,7 @@ the progress again.
       `progress()`; CHANGELOG is written by release-plz
 - [X] T009 `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` and
       `cargo test --all-features`; files under 500 lines
-- [ ] T010 Commit `fix(sync): serve progress only up to what is not held`, push, open the PR, request the CodeRabbit
+- [X] T010 Commit `fix(sync): serve progress only up to what is not held`, push, open the PR, request the CodeRabbit
       review and address it
 
 ## Dependencies & Execution Order
