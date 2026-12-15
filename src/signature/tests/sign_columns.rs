@@ -97,3 +97,42 @@ fn the_error_of_the_earliest_failing_part_is_returned() {
     let err = probe.sign_columns(&preimages).unwrap_err();
     assert_eq!(err.to_string(), Error::consumer("column 7").to_string());
 }
+
+/// Fails for one preimage and panics for another, later one.
+struct FailThenPanic;
+
+impl SignatureProvider for FailThenPanic {
+    fn sign_column(&self, preimage: &[u8]) -> Result<Vec<u8>> {
+        match std::str::from_utf8(preimage).unwrap() {
+            "3" => Err(Error::consumer("column 3")),
+            "9999" => panic!("a later part panics"),
+            _ => Ok(preimage.to_vec()),
+        }
+    }
+    fn verify_column(&self, _preimage: &[u8], _sig: &JsonValue) -> Verdict {
+        Verdict::Valid
+    }
+    fn author_id(&self) -> AuthorId {
+        AuthorId::anonymous()
+    }
+}
+
+#[test]
+fn an_earlier_error_wins_over_a_later_panic() {
+    if cores() == 1 {
+        return;
+    }
+    let preimages: Vec<Vec<u8>> = (0..10_000).map(preimage).collect();
+    let err = FailThenPanic.sign_columns(&preimages).unwrap_err();
+    assert_eq!(err.to_string(), Error::consumer("column 3").to_string());
+}
+
+#[test]
+fn a_panic_without_an_earlier_error_is_resumed() {
+    if cores() == 1 {
+        return;
+    }
+    let preimages: Vec<Vec<u8>> = (4..10_000).map(preimage).collect();
+    let outcome = std::panic::catch_unwind(|| FailThenPanic.sign_columns(&preimages));
+    assert!(outcome.is_err());
+}

@@ -186,7 +186,13 @@ pub const PARALLEL_SIGNING_THRESHOLD: usize = 256;
 
 /// The default of [`SignatureProvider::sign_columns`]: below the threshold or
 /// on one core on the calling thread, otherwise one scoped thread per
-/// contiguous part, joined in order (spec 009, research R4).
+/// contiguous part, joined in order (spec 009, research R4). A part no thread
+/// could be started for is signed on the calling thread, in its place.
+///
+/// Every started thread is joined before the result is returned. The error
+/// of the earliest failing part wins; a thread's panic is resumed unless an
+/// earlier part failed, and no part after a failed one is signed on the
+/// calling thread.
 fn sign_each<P: SignatureProvider + ?Sized>(
     provider: &P,
     preimages: &[Vec<u8>],
@@ -200,20 +206,51 @@ fn sign_each<P: SignatureProvider + ?Sized>(
     if preimages.len() < PARALLEL_SIGNING_THRESHOLD || threads == 1 {
         return sign(preimages);
     }
+    /// A part signed on its own thread, or on the calling thread because
+    /// no thread could be started for it.
+    enum Part<'s, T> {
+        Spawned(std::thread::ScopedJoinHandle<'s, T>),
+        Here(&'s [Vec<u8>]),
+    }
     let part = preimages.len().div_ceil(threads);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = preimages
+        let mut spawning = true;
+        let parts: Vec<_> = preimages
             .chunks(part)
-            .map(|part| scope.spawn(move || sign(part)))
+            .map(|part| {
+                if spawning {
+                    match std::thread::Builder::new().spawn_scoped(scope, move || sign(part)) {
+                        Ok(handle) => return Part::Spawned(handle),
+                        Err(_) => spawning = false,
+                    }
+                }
+                Part::Here(part)
+            })
             .collect();
         let mut signatures = Vec::with_capacity(preimages.len());
-        for handle in handles {
-            match handle.join() {
-                Ok(part) => signatures.extend(part?),
-                Err(panic) => std::panic::resume_unwind(panic),
+        let mut failed = None;
+        for part in parts {
+            let signed = match part {
+                Part::Spawned(handle) => match handle.join() {
+                    Ok(signed) => signed,
+                    Err(panic) if failed.is_none() => std::panic::resume_unwind(panic),
+                    Err(_) => continue,
+                },
+                Part::Here(_) if failed.is_some() => continue,
+                Part::Here(part) => sign(part),
+            };
+            match signed {
+                Ok(part) if failed.is_none() => signatures.extend(part),
+                Ok(_) => {}
+                Err(error) => {
+                    failed.get_or_insert(error);
+                }
             }
         }
-        Ok(signatures)
+        match failed {
+            Some(error) => Err(error),
+            None => Ok(signatures),
+        }
     })
 }
 
