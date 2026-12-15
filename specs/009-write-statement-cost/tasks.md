@@ -116,26 +116,26 @@ tests show order, threshold and error.
 
 ### Tests for User Story 2
 
-- [ ] T016 [P] [US2] Tests of the default in `src/signature/tests/sign_columns.rs` (registered from
+- [X] T016 [P] [US2] Tests of the default in `src/signature/tests/sign_columns.rs` (registered from
   `src/signature/tests.rs`): (1) 10,000 preimages are signed in order, result `i` equals `sign_column(preimage i)`;
   (2) below 256 preimages every `sign_column` call runs on the calling thread (record the thread id); (3) at or above
   256 preimages and more than one core, more than one thread signs; (4) a provider that fails for two columns in
   different chunks returns the error of the earlier column's chunk; (5) a provider that overrides `sign_columns` is
   called once per commit with all preimages (through a commit in a store).
-- [ ] T017 [P] [US2] SC-003 test in `src/database/tests/statement_reuse.rs`: after a transaction of more than 256
+- [X] T017 [P] [US2] SC-003 test in `src/database/tests/statement_reuse.rs`: after a transaction of more than 256
   columns that reuses statements and signs on several threads, every stored signature equals the test signer's
   signature of that column's preimage as the row holds it.
 
 ### Implementation for User Story 2
 
-- [ ] T018 [US2] Implement the parallel default of `SignatureProvider::sign_columns` in `src/signature.rs` per research
+- [X] T018 [US2] Implement the parallel default of `SignatureProvider::sign_columns` in `src/signature.rs` per research
   R4: below 256 or on one core sign in order on the calling thread; otherwise contiguous chunks of
   `ceil(n / available_parallelism)` signed on `std::thread::scope` threads, joined in chunk order, earliest failing
   chunk's error returned, a panic propagates.
-- [ ] T019 [US2] Document the concurrent default on `sign_columns` in `src/signature.rs` per contracts/api.md: the
+- [X] T019 [US2] Document the concurrent default on `sign_columns` in `src/signature.rs` per contracts/api.md: the
   default may call `sign_column` from several threads at once; a provider that must not be called concurrently
   overrides `sign_columns`.
-- [ ] T020 [US2] Run `tests/write_cost.rs` in release (costly signer) and record the numbers after US2 in
+- [X] T020 [US2] Run `tests/write_cost.rs` in release (costly signer) and record the numbers after US2 in
   `specs/009-write-statement-cost/research.md`.
 
 **Checkpoint**: both feature sets pass; the costly-signer time is at most half of the baseline.

@@ -34,6 +34,7 @@ few per cent between runs). Fastest of five runs, three invocations, release mod
 | ----------------------------- | ------------------------- | --------------------------- | ---------------------------- |
 | baseline (`main`, = `v0.6.5`) | 0.721 s, 0.711 s, 0.738 s | 1.155 s, 1.211 s, 1.044 s   | 4.06 s, 3.89 s, 4.09 s       |
 | after US1 (reuse, cache)      | 0.259 s, 0.254 s, 0.268 s | 0.720 s, 0.718 s, 0.746 s   | 4.40 s, 3.95 s, 3.68 s       |
+| after US2 (parallel signing)  | 0.249 s, 0.245 s, 0.247 s | 0.275 s, 0.274 s, 0.277 s   | (not affected)               |
 
 The one-record transactions are dominated by the commit of each transaction (WAL write); their median varies with the
 disk, so only the fastest run is compared.
