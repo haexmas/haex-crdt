@@ -27,6 +27,9 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
+/// How many compiled statements a connection keeps.
+const STATEMENT_CACHE_CAPACITY: usize = 64;
+
 /// Opens (or creates) the SQLCipher database at `path`, applies the encryption
 /// key, enables foreign-key enforcement + WAL journaling, and installs the
 /// CRDT UDFs and per-transaction hooks. The `HlcService`, the signature
@@ -68,6 +71,10 @@ pub fn open_and_init_db(
             pragma: "key".to_string(),
             source,
         })?;
+
+    // A bulk write runs a handful of statements thousands of times; the
+    // cache keeps them and the crate's own statements compiled (spec 009).
+    conn.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
 
     // Foreign-key enforcement (required for PRAGMA defer_foreign_keys to work).
     conn.pragma_update(None, "foreign_keys", "ON")

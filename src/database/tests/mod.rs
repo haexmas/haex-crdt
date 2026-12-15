@@ -38,6 +38,8 @@
 //!   relay)
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
+//! - [`statement_reuse`] — a statement text that comes again in a transaction
+//!   is prepared once and gives what it gave before (spec 009)
 //! - [`guarded`] — `write_guarded` / `read_guarded`: authorizer window,
 //!   typed denial, statement tail, progress interrupt, column names
 //! - [`guarded_schema`] — schema changes in a guarded write: triggers,
@@ -116,6 +118,7 @@ mod signed_retry;
 mod signed_write_errors;
 mod signed_writes;
 mod stamp;
+mod statement_reuse;
 mod tx_control;
 mod unique_conflict;
 mod unique_index_shapes;

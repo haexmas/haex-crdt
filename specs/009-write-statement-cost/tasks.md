@@ -27,14 +27,14 @@ the change.
 **Purpose**: the cost test exists before any change, so its numbers on the unchanged code are the baseline for SC-001,
 SC-002 and SC-005.
 
-- [ ] T001 Create the ignored release measurement `tests/write_cost.rs` (module docs give the command of quickstart.md;
+- [X] T001 Create the ignored release measurement `tests/write_cost.rs` (module docs give the command of quickstart.md;
   pattern of `tests/statement_cost.rs` and `tests/sign_cost.rs`): the spec's workload (2000 records in one transaction:
   per record one `SELECT` by id, one `INSERT` of 8 columns, three `INSERT`s of 5 columns into synced tables), run with
   a free signer (fixed bytes) and with a signer whose cost is repeated SHA-256 over the preimage calibrated to about
   13 µs per column (`sha2`, no new dependency); plus 2000 one-row transactions with the free signer. Prints the times,
   asserts nothing absolute.
-- [ ] T002 Register `[[test]] name = "write_cost"` with `required-features = ["test-support"]` in `Cargo.toml`.
-- [ ] T003 Run `cargo test --release --features test-support --test write_cost -- --ignored --nocapture` on the
+- [X] T002 Register `[[test]] name = "write_cost"` with `required-features = ["test-support"]` in `Cargo.toml`.
+- [X] T003 Run `cargo test --release --features test-support --test write_cost -- --ignored --nocapture` on the
   unchanged code three times and record the baseline numbers (free signer, costly signer, one-row transactions) in
   `specs/009-write-statement-cost/research.md` under "Measurements behind the spec".
 
@@ -45,17 +45,17 @@ SC-002 and SC-005.
 **Purpose**: the transaction HLC fixed once (research R2) and the `write.rs` split. Both block US1; US2 and US3 do not
 depend on them.
 
-- [ ] T004 Turn `src/database/write.rs` into a module with a submodule directory `src/database/write/` (keep
+- [X] T004 Turn `src/database/write.rs` into a module with a submodule directory `src/database/write/` (keep
   `write.rs` as the module file, add `mod reuse;`) and move `run`'s exec closures into a small helper so that `write.rs`
   stays under 500 lines after US1. No behaviour change; `cargo test --all-features` passes.
-- [ ] T005 In `src/db/core/execute/mod.rs`, change `transform_write` to take the transaction's HLC (`Timestamp`)
+- [X] T005 In `src/db/core/execute/mod.rs`, change `transform_write` to take the transaction's HLC (`Timestamp`)
   instead of calling `tx_scoped_hlc`, and make `tx_scoped_hlc` the one-time step: read `current_hlc()`, align the
   `HlcService`, persist the timestamp and call `ConnectionContext::mark_write_pending`
   (`src/db/connection_context.rs`). Only caller: `CrdtTransaction::prepare`.
-- [ ] T006 In `src/database/write.rs`, add `transaction_hlc: Option<Timestamp>` to `CrdtTransaction` (constructor
+- [X] T006 In `src/database/write.rs`, add `transaction_hlc: Option<Timestamp>` to `CrdtTransaction` (constructor
   `run_write`) and a private `transaction_hlc()` that calls `tx_scoped_hlc` the first time and returns the stored value
   afterwards; `prepare` passes it to `transform_write`.
-- [ ] T007 Add `src/database/tests/statement_reuse.rs` (registered in `src/database/tests/mod.rs`) with the first test,
+- [X] T007 Add `src/database/tests/statement_reuse.rs` (registered in `src/database/tests/mod.rs`) with the first test,
   FR-005: a transaction whose first statement writes no row (an `UPDATE … WHERE` matching nothing), then writes to two
   synced tables, stamps one HLC on every written column and row, equal to the literal in the rewritten text.
 
@@ -73,10 +73,10 @@ machine of the measurements); the store-level tests show identical results with 
 
 ### Tests for User Story 1
 
-- [ ] T008 [P] [US1] Unit tests of the reuse table in `src/database/write/reuse_tests.rs`: a stored `SELECT` and a
+- [X] T008 [P] [US1] Unit tests of the reuse table in `src/database/write/reuse_tests.rs`: a stored `SELECT` and a
   stored write are found by their exact text; a lookup of another text misses; `clear` empties it; a write entry
   carries `charges = true`, a `SELECT` entry `charges = false`.
-- [ ] T009 [P] [US1] Store-level tests in `src/database/tests/statement_reuse.rs` for the acceptance scenarios of US1:
+- [X] T009 [P] [US1] Store-level tests in `src/database/tests/statement_reuse.rs` for the acceptance scenarios of US1:
   (1) the same `INSERT` 2000 times with different parameters gives the same rows, stamps and signatures as 2000
   separate statement texts; (2) a statement, then `ALTER TABLE … ADD COLUMN` and a rename of a column of a synced
   table, then the same statement again: the second run sees the new schema (writes the added column's stamp, the
@@ -87,19 +87,19 @@ machine of the measurements); the store-level tests show identical results with 
 
 ### Implementation for User Story 1
 
-- [ ] T010 [US1] Create the reuse table in `src/database/write/reuse.rs` (data-model.md): private map from statement
+- [X] T010 [US1] Create the reuse table in `src/database/write/reuse.rs` (data-model.md): private map from statement
   text to the prepared result (rewritten SQL and `charges: bool`), with `get`, `insert` and `clear`.
-- [ ] T011 [US1] Extend `CrdtTransaction::prepare` in `src/database/write.rs` per the plan's design: look up the table
+- [X] T011 [US1] Extend `CrdtTransaction::prepare` in `src/database/write.rs` per the plan's design: look up the table
   first (charge the call's parameters when `charges`); otherwise parse; store a `SELECT` unchanged; clear the table for
   any statement that is not `SELECT`, `INSERT`, `UPDATE` or `DELETE` and never store it; for the three write kinds run
   every 0.6.5 step (`reject_primary_key_update`, `charge`, `check_alter`, local-mode test, `transform_write` with
   `transaction_hlc()`) and store the result. A refused statement is never stored.
-- [ ] T012 [US1] Clear the reuse table in `copy_rows_verbatim` in `src/database/write.rs`.
-- [ ] T013 [US1] Run statements through `Connection::prepare_cached` in `run` (execute and `query_row` closures) in
+- [X] T012 [US1] Clear the reuse table in `copy_rows_verbatim` in `src/database/write.rs`.
+- [X] T013 [US1] Run statements through `Connection::prepare_cached` in `run` (execute and `query_row` closures) in
   `src/database/write.rs` and in `query_rows` in `src/database/read.rs`.
-- [ ] T014 [US1] Set the statement cache capacity to 64 when the connection is opened in `src/db/core/init.rs`
+- [X] T014 [US1] Set the statement cache capacity to 64 when the connection is opened in `src/db/core/init.rs`
   (`set_prepared_statement_cache_capacity`).
-- [ ] T015 [US1] Run `tests/write_cost.rs` in release (free signer) and record the numbers after US1 in
+- [X] T015 [US1] Run `tests/write_cost.rs` in release (free signer) and record the numbers after US1 in
   `specs/009-write-statement-cost/research.md`.
 
 **Checkpoint**: both feature sets pass; the free-signer time is measurably lower than the baseline.

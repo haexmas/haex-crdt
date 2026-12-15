@@ -118,7 +118,8 @@ impl Database {
     }
 }
 
-/// Prepares `sql` and maps every row, keeping the column names.
+/// Prepares `sql` through the connection's statement cache and maps every
+/// row, keeping the column names.
 pub(super) fn query_rows<T, P, F>(
     conn: &Connection,
     sql: &str,
@@ -129,7 +130,7 @@ where
     P: Params,
     F: FnMut(&Row<'_>) -> rusqlite::Result<T>,
 {
-    let mut statement = conn.prepare(sql)?;
+    let mut statement = conn.prepare_cached(sql)?;
     let columns = statement
         .column_names()
         .into_iter()

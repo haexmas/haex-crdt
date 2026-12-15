@@ -24,6 +24,20 @@ Sampling profile of `v0.6.5` with the free signer (share of all samples, inclusi
 | `sign_pending` at commit, without signing                | 24 %  |
 | of it: `write_signatures`                                | 12 %  |
 
+### The same workload in the crate (`tests/write_cost.rs`)
+
+`tests/write_cost.rs` runs the workload inside the crate with a provider that returns fixed bytes and with one that
+hashes the preimage until it costs about 13 µs per column (calibrated at the start of the run, so its cost varies by a
+few per cent between runs). Fastest of five runs, three invocations, release mode, same machine:
+
+| Code                          | Free signer               | Signer of ~13 µs per column | 2000 one-record transactions |
+| ----------------------------- | ------------------------- | --------------------------- | ---------------------------- |
+| baseline (`main`, = `v0.6.5`) | 0.721 s, 0.711 s, 0.738 s | 1.155 s, 1.211 s, 1.044 s   | 4.06 s, 3.89 s, 4.09 s       |
+| after US1 (reuse, cache)      | 0.259 s, 0.254 s, 0.268 s | 0.720 s, 0.718 s, 0.746 s   | 4.40 s, 3.95 s, 3.68 s       |
+
+The one-record transactions are dominated by the commit of each transaction (WAL write); their median varies with the
+disk, so only the fastest run is compared.
+
 ## R1: Reuse the crate's work per statement text within a transaction
 
 **Decision**: `CrdtTransaction` keeps a table from statement text to the result of `prepare` for statements that are a
@@ -54,7 +68,9 @@ persists the timestamp and marks the transaction's HLC slot as written (`Connect
 again.
 
 **Rationale**: the slot of `ConnectionContext` returns the same HLC only once `write_pending` is set; until a row is
-actually written, every `current_hlc()` call creates a new timestamp. Today every statement reads it again, so a
+actually written, every `current_hlc()` call creates a new timestamp. In 0.6.5 the persist that follows the read is itself a row write, so the
+preupdate hook already sets `write_pending` there; the explicit call makes the fixed HLC independent of that side
+effect. Today every statement reads it again, so a
 statement that wrote no row followed by another one gets a new HLC, and literal and trigger agree because both read
 after the last call. With reuse, a stored statement keeps the literal of its first rewrite: if a later statement drew
 a new HLC before it runs again, its literal and the HLC its triggers stamp would differ. Marking the slot as written

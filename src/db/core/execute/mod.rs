@@ -125,27 +125,29 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
     Ok(statement)
 }
 
-/// Stamps `statement` with the transaction-scoped HLC through the CRDT
-/// transformer and returns the HLC, the SQL to run and — for a `CREATE
-/// TABLE` or `ALTER TABLE` on a synced table — the (lowercased) name of the
-/// table whose schema the statement changes.
+/// Stamps `statement` with the transaction's HLC through the CRDT
+/// transformer and returns the SQL to run and — for a `CREATE TABLE` or
+/// `ALTER TABLE` on a synced table — the (lowercased) name of the table
+/// whose schema the statement changes.
 pub(crate) fn transform_write(
-    tx: &Transaction,
-    hlc_service: &HlcService,
     statement: &mut Statement,
-) -> Result<(Timestamp, String, Option<String>), DatabaseError> {
-    let hlc_timestamp = tx_scoped_hlc(tx, hlc_service)?;
+    hlc_timestamp: &Timestamp,
+) -> Result<(String, Option<String>), DatabaseError> {
     let schema_changed =
-        CrdtTransformer::new().transform_execute_statement(statement, &hlc_timestamp)?;
+        CrdtTransformer::new().transform_execute_statement(statement, hlc_timestamp)?;
     let sql = strip_main_schema_prefix(&statement.to_string());
-    Ok((hlc_timestamp, sql, schema_changed))
+    Ok((sql, schema_changed))
 }
 
 /// Reads the transaction-scoped HLC, aligns [`HlcService`] with it, and
-/// persists it to the HLC row in `haex_crdt_configs_no_sync`. Every write
-/// inside one transaction goes through this so the transformer's SQL literal
-/// and the `current_hlc()` UDF (used by triggers) return the same value.
-fn tx_scoped_hlc(tx: &Transaction, hlc_service: &HlcService) -> Result<Timestamp, DatabaseError> {
+/// persists it to the HLC row in `haex_crdt_configs_no_sync`. A transaction
+/// calls this once, at its first write, and stamps every write with the
+/// result, so the transformer's SQL literal and the `current_hlc()` UDF
+/// (used by triggers) return the same value.
+pub(crate) fn tx_scoped_hlc(
+    tx: &Transaction,
+    hlc_service: &HlcService,
+) -> Result<Timestamp, DatabaseError> {
     let hlc_str: Option<String> = tx
         .query_row(&format!("SELECT {HLC_FUNCTION_NAME}()"), [], |row| {
             row.get(0)

@@ -12,9 +12,8 @@
 //! changes, [`super::schema`]. The read path lives in [`super::read`].
 
 use crate::crdt::sign::commit::sign_pending;
-use rusqlite::types::{ToSqlOutput, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
-use sqlparser::ast::{ObjectType, Statement, TableFactor, TableObject};
+use sqlparser::ast::{ObjectType, Statement};
 
 use super::guard::{
     run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
@@ -23,12 +22,20 @@ use super::read::query_rows;
 use super::schema::{self, SchemaChange};
 use super::Database;
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations};
-use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::hlc::HlcService;
-use crate::db::core::execute::{assigned_columns, parse_crdt_write, transform_write};
+use crate::db::core::execute::{parse_crdt_write, transform_write, tx_scoped_hlc};
 use crate::db::core::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
+use key_update::reject_primary_key_update;
+use reuse::{ReuseTable, Reused};
+use uhlc::Timestamp;
+
+pub use bytes::serialized_parameter_bytes;
+
+mod bytes;
+mod key_update;
+mod reuse;
 
 /// One SQLite transaction on the CRDT write path, created by
 /// [`Database::write`] or [`Database::write_guarded`].
@@ -51,6 +58,11 @@ pub struct CrdtTransaction<'a> {
     guard: Option<&'a SqlGuard>,
     options: GuardedWriteOptions,
     aborted: Option<String>,
+    /// What earlier calls made of a statement text (spec 009, R1).
+    reuse: ReuseTable,
+    /// The HLC every write of the transaction stamps, taken at the first
+    /// rewritten write (spec 009, R2).
+    transaction_hlc: Option<Timestamp>,
 }
 
 /// The SQL to run for one statement, the schema change it makes and
@@ -64,7 +76,9 @@ struct PreparedStatement {
 impl CrdtTransaction<'_> {
     /// Runs one statement. Writes are stamped with the transaction HLC.
     pub fn execute(&mut self, sql: &str, params: &[&dyn ToSql]) -> Result<usize> {
-        self.run(sql, params, |conn, sql| conn.execute(sql, params))
+        self.run(sql, params, |conn, sql| {
+            conn.prepare_cached(sql)?.execute(params)
+        })
     }
 
     /// Runs one statement and maps every returned row: a `SELECT`, or a
@@ -97,7 +111,7 @@ impl CrdtTransaction<'_> {
         F: FnOnce(&Row<'_>) -> rusqlite::Result<T>,
     {
         self.run(sql, params, |conn, sql| {
-            conn.query_row(sql, params, f).optional()
+            conn.prepare_cached(sql)?.query_row(params, f).optional()
         })
     }
 
@@ -128,6 +142,7 @@ impl CrdtTransaction<'_> {
                 .into())
             }
         };
+        self.reuse.clear();
         let mut statement = parse_crdt_write(sql)?;
         schema::rewrite_rebuild_copy(&self.tx, &mut statement)?;
         self.charge(params)?;
@@ -240,14 +255,37 @@ impl CrdtTransaction<'_> {
     /// Parses `sql`, rejects writes to CRDT meta columns, and for a write
     /// charges its parameters against the size limit and stamps the HLC.
     /// Returns the SQL to run and the schema change it makes.
+    ///
+    /// A `SELECT`, `INSERT`, `UPDATE` or `DELETE` is kept for the rest of
+    /// the transaction: its next call is only charged. Any other statement
+    /// can change the schema, so it forgets every kept one and is never
+    /// kept itself.
     fn prepare(&mut self, sql: &str, params: &[&dyn ToSql]) -> Result<PreparedStatement> {
+        if let Some(Reused { sql, charges }) = self.reuse.get(sql).cloned() {
+            if charges {
+                self.charge(params)?;
+            }
+            return Ok(PreparedStatement {
+                sql,
+                schema: None,
+                drops_table: false,
+            });
+        }
         let mut statement = parse_crdt_write(sql)?;
         if matches!(statement, Statement::Query(_)) {
+            self.keep(sql, sql.to_string(), false);
             return Ok(PreparedStatement {
                 sql: sql.to_string(),
                 schema: None,
                 drops_table: false,
             });
+        }
+        let keep = matches!(
+            statement,
+            Statement::Insert(_) | Statement::Update(_) | Statement::Delete(_)
+        );
+        if !keep {
+            self.reuse.clear();
         }
         let drops_table = matches!(
             statement,
@@ -259,23 +297,49 @@ impl CrdtTransaction<'_> {
         reject_primary_key_update(&self.tx, &statement)?;
         self.charge(params)?;
         schema::check_alter(&statement)?;
+        let original = sql;
         if self.options.local && !schema::transforms_in_local_mode(&self.tx, &statement)? {
+            let sql = strip_main_schema_prefix(&statement.to_string());
+            if keep {
+                self.keep(original, sql.clone(), true);
+            }
             return Ok(PreparedStatement {
-                sql: strip_main_schema_prefix(&statement.to_string()),
+                sql,
                 schema: None,
                 drops_table,
             });
         }
-        let (_hlc, sql, changed) = transform_write(&self.tx, self.hlc, &mut statement)?;
+        let hlc = self.transaction_hlc()?;
+        let (sql, changed) = transform_write(&mut statement, &hlc)?;
         let mut schema = changed.and_then(|table| SchemaChange::of(&statement, table));
         if let Some(change) = &mut schema {
             change.resolve_stored_names(&self.tx)?;
+        }
+        if keep && schema.is_none() {
+            self.keep(original, sql.clone(), true);
         }
         Ok(PreparedStatement {
             sql,
             schema,
             drops_table,
         })
+    }
+
+    /// Keeps what `prepare` made of `original` for its next call.
+    fn keep(&mut self, original: &str, sql: String, charges: bool) {
+        self.reuse.insert(original, Reused { sql, charges });
+    }
+
+    /// The HLC of the transaction: read, persisted and fixed for the
+    /// triggers at the first rewritten write, the same value afterwards.
+    fn transaction_hlc(&mut self) -> Result<Timestamp> {
+        if let Some(hlc) = self.transaction_hlc {
+            return Ok(hlc);
+        }
+        let hlc = tx_scoped_hlc(&self.tx, self.hlc)?;
+        self.signing.mark_write_pending();
+        self.transaction_hlc = Some(hlc);
+        Ok(hlc)
     }
 
     /// Turns the result of the caller's statement into the crate's result:
@@ -388,6 +452,8 @@ impl Database {
             guard,
             options,
             aborted: None,
+            reuse: ReuseTable::default(),
+            transaction_hlc: None,
         };
         let value = f(&mut crdt_tx)?;
         crdt_tx.ensure_open()?;
@@ -402,95 +468,4 @@ impl Database {
         crdt_tx.tx.commit().map_err(DatabaseError::from)?;
         Ok(value)
     }
-}
-
-/// The canonical byte accounting for [`crate::DatabaseConfig::max_transaction_bytes`]:
-/// the sum of the stored sizes of all bind parameters — text and BLOB length,
-/// 8 bytes for an integer or real, 0 for NULL. SQL text, column names and HLC
-/// metadata do not count. A consumer that applies a transaction group from
-/// elsewhere measures it with the same function, so local writes and
-/// received groups are checked against the same size. Output that cannot be
-/// measured counts as over any limit.
-pub fn serialized_parameter_bytes(params: &[&dyn ToSql]) -> rusqlite::Result<usize> {
-    params.iter().try_fold(0usize, |total, param| {
-        Ok(total.saturating_add(param_bytes(*param)?))
-    })
-}
-
-fn param_bytes(param: &dyn ToSql) -> rusqlite::Result<usize> {
-    Ok(match param.to_sql()? {
-        ToSqlOutput::Borrowed(value) => value_bytes(value),
-        ToSqlOutput::Owned(value) => value_bytes(ValueRef::from(&value)),
-        _ => usize::MAX,
-    })
-}
-
-/// Returns the payload size used for transaction accounting: zero for NULL,
-/// eight bytes for numbers, and the byte length for text and BLOB values.
-fn value_bytes(value: ValueRef<'_>) -> usize {
-    match value {
-        ValueRef::Null => 0,
-        ValueRef::Integer(_) | ValueRef::Real(_) => 8,
-        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => bytes.len(),
-    }
-}
-
-/// An UPDATE (or an `ON CONFLICT DO UPDATE`) of a primary-key column of a
-/// synced table is not a rename: the peers key every column HLC and the
-/// delete log by the old key, so the row would fork. Use DELETE and INSERT
-/// instead. `rowid`, `oid` and `_rowid_` count as the key unless a real
-/// column carries that name: on a table whose key is an INTEGER PRIMARY KEY
-/// they are that key.
-fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Result<()> {
-    let name = match statement {
-        Statement::Update(update) => match &update.table.relation {
-            TableFactor::Table { name, .. } => name,
-            _ => return Ok(()),
-        },
-        Statement::Insert(insert) => match &insert.table {
-            TableObject::TableName(name) => name,
-            _ => return Ok(()),
-        },
-        _ => return Ok(()),
-    };
-    let Some(table) = name.0.last().and_then(|p| p.as_ident()) else {
-        return Ok(());
-    };
-    let assigned = assigned_columns(statement);
-    if assigned.is_empty() {
-        return Ok(());
-    }
-    let mut stmt = tx
-        .prepare("SELECT name, pk FROM pragma_table_info(?1)")
-        .map_err(DatabaseError::from)?;
-    let columns: Vec<(String, i64)> = stmt
-        .query_map([&table.value], |r| Ok((r.get(0)?, r.get(1)?)))
-        .map_err(DatabaseError::from)?
-        .collect::<rusqlite::Result<_>>()
-        .map_err(DatabaseError::from)?;
-    if !columns.iter().any(|(c, _)| c == HLC_TIMESTAMP_COLUMN) {
-        return Ok(());
-    }
-    let is_column = |name: &str| columns.iter().any(|(c, _)| c.eq_ignore_ascii_case(name));
-    let key = columns
-        .iter()
-        .find(|(c, pk)| *pk > 0 && assigned.contains(&c.to_ascii_lowercase()))
-        .map(|(c, _)| c.as_str())
-        .or_else(|| {
-            assigned
-                .iter()
-                .map(String::as_str)
-                .find(|c| ["rowid", "oid", "_rowid_"].contains(c) && !is_column(c))
-        });
-    if let Some(key) = key {
-        return Err(DatabaseError::UnsupportedStatement {
-            sql: statement.to_string(),
-            reason: format!(
-                "assigning primary-key column '{key}' would fork the row across peers; \
-                 DELETE and INSERT instead"
-            ),
-        }
-        .into());
-    }
-    Ok(())
 }
