@@ -69,7 +69,7 @@ as long as the first 500.
 - [X] T010 `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, file sizes ≤ 500 lines
 - [X] T011 Update the doc comments of `snapshot_signing` / `restore_signing` (schema statements only) and of the
       statement loop in `src/database/write.rs` and `src/db/connection_context.rs`
-- [ ] T012 Commit as `fix(sync): undo a failed statement's stamps without copying the pending state`. Push, open the
+- [X] T012 Commit as `fix(sync): undo a failed statement's stamps without copying the pending state`. Push, open the
       PR, trigger `@coderabbitai review`, and merge with a Conventional-Commits merge subject. release-plz then opens
       the PR for 0.6.2. Every outward step needs the operator's confirmation
 

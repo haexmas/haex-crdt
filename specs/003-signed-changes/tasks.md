@@ -631,7 +631,7 @@ overtakes the newer write.
   - `cargo test --doc` without `test-support`;
   - `python3 .code-checks/check.py`;
   - no source file over 500 lines.
-- [ ] T059 Commits and PR:
+- [X] T059 Commits and PR:
   - the breaking commits carry `!` and a `BREAKING CHANGE:` footer with
     the steps of T057, so release-plz raises the version to 0.7.0;
   - mark the tasks done here;
