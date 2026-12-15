@@ -110,6 +110,7 @@ mod resend_prune;
 mod resend_replay;
 mod resend_second_delete;
 mod resend_support;
+mod resign_rejected;
 mod served_progress;
 mod sign_upgrade;
 mod sign_upgrade_batches;
