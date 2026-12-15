@@ -374,7 +374,7 @@ impl Database {
     }
 
     /// Signs again, once per `key`, every value whose stored signature this store's provider answers
-    /// [`Verdict::Invalid`], under the HLC the value has, and queues it for resend (spec 010). Use
+    /// [`crate::signature::Verdict::Invalid`], under the HLC the value has, and queues it for resend (spec 010). Use
     /// it after a provider changed what it accepts: the upgrade pass that signed a store's values runs
     /// only once. A value whose signer the provider does not know, and a value that verifies, stay as
     /// they are. The first call for a key does the pass and records it; later calls return 0. Returns

@@ -40,6 +40,11 @@ pub(super) fn rejected(
                 let preimage = column_sig_preimage_from_parts(table, row_key, column, hlc, value);
                 provider.verify_column(&preimage, sig) == Verdict::Invalid
             });
+            row.stamped.retain(|column, _| {
+                row.columns
+                    .iter()
+                    .any(|(selected, _, _)| selected == column)
+            });
             row
         })
         .collect()
@@ -67,11 +72,13 @@ pub(in crate::database) fn resign_rejected(
         return Ok(0);
     }
     let cursor_prefix = format!("{TABLE_PREFIX}{key}:");
+    let mut cursor_keys = Vec::new();
     let mut signed = 0;
     #[cfg(test)]
     let mut batches = 0;
     for table in discover_crdt_tables(conn)? {
         let cursor_key = format!("{cursor_prefix}{table}");
+        cursor_keys.push(cursor_key.clone());
         let mut after = match config_value(conn, &cursor_key)? {
             Some(value) if value == TABLE_DONE => continue,
             Some(value) => Some(parse_cursor(&table, &value)?),
@@ -118,15 +125,13 @@ pub(in crate::database) fn resign_rejected(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(DatabaseError::from)?;
     set_config(&tx, &done_key, "complete")?;
-    // `substr` instead of `GLOB`: the key may hold characters GLOB reads as a pattern.
-    tx.execute(
-        &format!("DELETE FROM {TABLE_CRDT_CONFIGS} WHERE substr(key, 1, ?2) = ?1"),
-        rusqlite::params![
-            cursor_prefix,
-            i64::try_from(cursor_prefix.len()).unwrap_or(i64::MAX)
-        ],
-    )
-    .map_err(DatabaseError::from)?;
+    for cursor_key in cursor_keys {
+        tx.execute(
+            &format!("DELETE FROM {TABLE_CRDT_CONFIGS} WHERE key = ?1"),
+            [&cursor_key],
+        )
+        .map_err(DatabaseError::from)?;
+    }
     tx.commit().map_err(DatabaseError::from)?;
     Ok(signed)
 }

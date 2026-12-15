@@ -144,6 +144,58 @@ fn a_rejected_value_is_signed_again_under_its_hlc_and_queued() {
 }
 
 #[test]
+fn a_rejected_column_does_not_stamp_an_unselected_column() {
+    let fx = fixture();
+    store_with(&fx, &[("a", BAD, GOOD)]);
+    let conn = raw(&fx);
+    let (_, hlcs) = stored(&conn, "a");
+    let mut hlcs: JsonValue = serde_json::from_str(&hlcs).unwrap();
+    hlcs.as_object_mut().unwrap().remove("body");
+    conn.execute(
+        "UPDATE items SET haex_column_hlcs_no_sync = ?1 WHERE id = 'a'",
+        [hlcs.to_string()],
+    )
+    .unwrap();
+    drop(conn);
+
+    let before = stored(&raw(&fx), "a").1;
+    let db = Database::open(fx.config.clone()).unwrap();
+    assert_eq!(db.resign_rejected_once("attest-1").unwrap(), 1);
+    drop(db);
+
+    let after = stored(&raw(&fx), "a").1;
+    let before: JsonValue = serde_json::from_str(&before).unwrap();
+    let after: JsonValue = serde_json::from_str(&after).unwrap();
+    assert_eq!(
+        after, before,
+        "body was not selected and must remain unstamped"
+    );
+}
+
+#[test]
+fn completing_a_key_does_not_delete_a_longer_keys_cursor() {
+    let fx = fixture();
+    store_with(&fx, &[("a", GOOD, GOOD)]);
+    let conn = raw(&fx);
+    conn.execute(
+        &format!("INSERT INTO {TABLE_CRDT_CONFIGS} (key, type, value) VALUES (?1, 'system', ?2)"),
+        ["signatures_resigned_table:repair:next:items", "[\"a\"]"],
+    )
+    .unwrap();
+    drop(conn);
+
+    let db = Database::open(fx.config.clone()).unwrap();
+    assert_eq!(db.resign_rejected_once("repair").unwrap(), 0);
+    drop(db);
+
+    assert_eq!(
+        recorded(&raw(&fx), "signatures_resigned_table:repair:next:items").as_deref(),
+        Some("[\"a\"]"),
+        "the other pass keeps its committed cursor"
+    );
+}
+
+#[test]
 fn a_second_call_with_the_key_does_nothing_and_another_key_runs_again() {
     let fx = fixture();
     store_with(&fx, &[("a", BAD, GOOD)]);
