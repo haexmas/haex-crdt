@@ -165,12 +165,12 @@ tests show order, threshold and error.
 
 - [X] T023 [P] Describe the parallel default of `sign_columns` and the per-transaction reuse in `README.md`, where
   signing and the write path are described.
-- [ ] T024 Run the whole check of quickstart.md: `cargo test --all-features`,
+- [X] T024 Run the whole check of quickstart.md: `cargo test --all-features`,
   `cargo test --no-default-features --features test-support`, `cargo clippy --all-targets --all-features -- -D
   warnings`, `cargo fmt --check`, and the ignored cost tests `sign_cost`, `statement_cost` and `write_cost` in release.
-- [ ] T025 Check that every changed source file is under 500 lines (`wc -l`) and that no committed file holds a local
+- [X] T025 Check that every changed source file is under 500 lines (`wc -l`) and that no committed file holds a local
   absolute path or a secret.
-- [ ] T026 Record the final numbers against SC-001, SC-002 and SC-005 in `specs/009-write-statement-cost/research.md`.
+- [X] T026 Record the final numbers against SC-001, SC-002 and SC-005 in `specs/009-write-statement-cost/research.md`.
 
 ---
 

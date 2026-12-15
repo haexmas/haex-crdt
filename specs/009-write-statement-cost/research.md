@@ -40,6 +40,17 @@ few per cent between runs). Fastest of five runs, three invocations, release mod
 The one-record transactions are dominated by the commit of each transaction (WAL write); their median varies with the
 disk, so only the fastest run is compared.
 
+### Final numbers against the success criteria
+
+- SC-001: free signer 0.20 s (0.6.5: 0.72 s; before 0.6: 0.34 s). Met.
+- SC-002: signer of ~13 µs per column 0.22–0.28 s, a quarter of 0.6.5. Met.
+- SC-005: 2000 one-record transactions 3.7–4.4 s fastest, against 3.9–4.1 s in 0.6.5: within the noise of the
+  per-transaction commit. Met.
+- The cost tests of specs 003 and 006 still pass. `tests/sign_cost.rs` (10,000 rows × 10 columns) on the same machine:
+  `main` 863 ms unsigned, 1373 ms with a free signer, 1283 ms with the test signer; this branch 127 ms, 501 ms, 384 ms.
+  The relative overhead of signing grows (+59 % to +295 %) because everything around it got faster; its absolute cost
+  drops from about 510 ms to 375 ms.
+
 ## R1: Reuse the crate's work per statement text within a transaction
 
 **Decision**: `CrdtTransaction` keeps a table from statement text to the result of `prepare` for statements that are a
