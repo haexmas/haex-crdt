@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.7](https://github.com/haexmas/haex-crdt/compare/v0.6.6...v0.6.7) - 2026-12-15
+
+### Added
+
+- sign again the values a provider rejects
+
+### Fixed
+
+- *(sync)* preserve unrelated state when resigning rejected values
+
+### Other
+
+- Merge pull request #121 from haexmas/010-resign-unverified
+- *(specs)* mark the merged commit and PR tasks of 003, 006 and 008 done
+- Merge pull request #118 from haexmas/chore/update-spaex-atoms
+- *(spaex)* update atoms to bce961c
+
 ## [0.6.6](https://github.com/haexmas/haex-crdt/compare/v0.6.5...v0.6.6) - 2026-12-15
 
 ### Fixed
