@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.8](https://github.com/haexmas/haex-crdt/compare/v0.6.7...v0.6.8) - 2026-12-17
+
+### Fixed
+
+- *(read)* allow the data_version pragma FTS5 runs on every read
+
 ## [0.6.7](https://github.com/haexmas/haex-crdt/compare/v0.6.6...v0.6.7) - 2026-12-15
 
 ### Added
