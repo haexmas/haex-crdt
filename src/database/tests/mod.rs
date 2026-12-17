@@ -38,6 +38,8 @@
 //!   relay)
 //! - [`write`] — `write` / `read`: one HLC per transaction, rollback, size
 //!   limit, BLOB parameters, read-only guard
+//! - [`read_pragma`] — `read` / `read_guarded` allow the `data_version`
+//!   pragma FTS5 asks on every read and deny every other pragma
 //! - [`parallel_signing`] — a commit signed on several threads stores what
 //!   one thread would (spec 009)
 //! - [`statement_reuse`] — a statement text that comes again in a transaction
@@ -99,6 +101,7 @@ mod partial_row;
 mod pk_only;
 mod pk_update;
 mod progress;
+mod read_pragma;
 mod reinsert;
 mod renamed_columns;
 mod renamed_columns_two_stores;

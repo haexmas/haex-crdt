@@ -111,7 +111,9 @@ The rows keep their HLCs, so last-writer-wins is unchanged and every store that 
 `db.read(|connection| { ... })` runs a closure on a read-only query view. The
 view exposes `query_row` and `query_map`; SQLite's `query_only` mode and an
 authorizer reject writes, PRAGMA changes, and transaction control, so a read
-path cannot bypass the CRDT transformer.
+path cannot bypass the CRDT transformer. The one pragma a read allows is the
+read-only `PRAGMA data_version` without an argument, which FTS5 runs on every
+read of its table; a `read_guarded` authorizer sees it too.
 
 `db.write_guarded(&guard, |tx| { ... })` and `db.read_guarded(&guard, |connection| { ... })` do the same for SQL from a less trusted caller. The `SqlGuard` carries a SQLite authorizer and an optional progress callback; both are active only while the caller's statement is prepared and stepped, never around the crate's own statements (reading and persisting the HLC, trigger setup, the foreign key check). Trigger bodies are authorized with the trigger name (`z_dirty_<table>_*`) as accessor. On reads the authorizer is combined with the read-only rule. A denial is `SqlGuardDenied`, a second statement in the SQL `MultipleStatements`, and a progress callback returning `true` interrupts the statement (`SqlGuardInterrupted`) and rolls the whole transaction back. `SqlGuard::max_value_bytes` lowers the value limit for the caller's statement (never above `DatabaseConfig::max_value_bytes`); a larger value is `ValueTooLarge`. `query_with_columns` returns the column names also for an empty result.
 
