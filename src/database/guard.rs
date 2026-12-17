@@ -175,8 +175,9 @@ impl Database {
     }
 }
 
-/// The authorizer rule of [`Database::read`]: reads, function calls and
-/// recursive CTEs only.
+/// The authorizer rule of [`Database::read`]: reads, function calls,
+/// recursive CTEs and the read-only `data_version` pragma FTS5 asks on every
+/// read.
 pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
     match context.action {
         AuthAction::Function { function_name }
@@ -185,6 +186,10 @@ pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
         {
             Authorization::Deny
         }
+        AuthAction::Pragma {
+            pragma_name,
+            pragma_value: None,
+        } if pragma_name.eq_ignore_ascii_case("data_version") => Authorization::Allow,
         AuthAction::Read { .. }
         | AuthAction::Select
         | AuthAction::Function { .. }
