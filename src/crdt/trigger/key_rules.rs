@@ -50,6 +50,9 @@ pub(crate) fn check_unique_indexes(
     table_name: &str,
 ) -> Result<(), CrdtSetupError> {
     for index in unique_indexes(conn, table_name)? {
+        if index.redundant_with_primary_key {
+            continue;
+        }
         let reason = if index.partial {
             UniqueIndexReason::Partial
         } else if index.has_expression {

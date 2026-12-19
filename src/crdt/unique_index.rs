@@ -2,7 +2,7 @@
 //! shape both setup and apply need: setup refuses the ones no rule can
 //! resolve, apply resolves collisions on the others.
 
-use rusqlite::{Connection, Result};
+use rusqlite::{Connection, OptionalExtension, Result};
 
 /// Suffix of a merge index's name: its collisions merge two rows into one.
 const MERGE_INDEX_SUFFIX: &str = "_merge";
@@ -19,6 +19,8 @@ pub(crate) struct UniqueIndex {
     pub partial: bool,
     /// Whether one of the index's columns is an expression.
     pub has_expression: bool,
+    /// Whether this index adds no uniqueness beyond the table's key.
+    pub redundant_with_primary_key: bool,
     /// Whether the name ends in `_merge`. An inline `UNIQUE` is named
     /// `sqlite_autoindex_<table>_<n>` and so never is one.
     pub is_merge: bool,
@@ -32,6 +34,44 @@ pub(crate) struct UniqueColumn {
 
 /// The table's `UNIQUE` indexes, its primary key left out.
 pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<UniqueIndex>> {
+    let (primary_key, rowid_alias): (Vec<UniqueColumn>, bool) = {
+        let primary_key_index: Option<String> = conn
+            .query_row(
+                "SELECT name FROM pragma_index_list(?1) WHERE origin = 'pk'",
+                [table_name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match primary_key_index {
+            Some(name) => {
+                let mut stmt = conn.prepare(
+                    "SELECT name, coll FROM pragma_index_xinfo(?1) \
+                     WHERE key = 1 ORDER BY seqno",
+                )?;
+                let rows = stmt.query_map([name], |row| {
+                    Ok(UniqueColumn {
+                        name: row.get(0)?,
+                        collation: row.get(1)?,
+                    })
+                })?;
+                (rows.collect::<Result<_>>()?, false)
+            }
+            None => {
+                // SQLite omits a primary-key index for an INTEGER PRIMARY KEY
+                // rowid alias. Its values are integers, so an extra unique
+                // index on that same column cannot add a collation rule.
+                let mut stmt = conn
+                    .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")?;
+                let rows = stmt.query_map([table_name], |row| {
+                    Ok(UniqueColumn {
+                        name: row.get(0)?,
+                        collation: String::new(),
+                    })
+                })?;
+                (rows.collect::<Result<_>>()?, true)
+            }
+        }
+    };
     let listed: Vec<(String, bool)> = {
         let mut stmt = conn.prepare(
             "SELECT name, partial FROM pragma_index_list(?1) \
@@ -72,6 +112,15 @@ pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<
             .filter(|column| columns.iter().any(|c| &c.name == *column))
             .cloned()
             .collect();
+        let redundant_with_primary_key = !partial
+            && !has_expression
+            && columns.len() == primary_key.len()
+            && columns.iter().all(|column| {
+                primary_key.iter().any(|key| {
+                    column.name.eq_ignore_ascii_case(&key.name)
+                        && (rowid_alias || column.collation.eq_ignore_ascii_case(&key.collation))
+                })
+            });
         indexes.push(UniqueIndex {
             is_merge: name.ends_with(MERGE_INDEX_SUFFIX),
             name,
@@ -79,6 +128,7 @@ pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<
             nullable,
             partial,
             has_expression,
+            redundant_with_primary_key,
         });
     }
     Ok(indexes)

@@ -77,6 +77,28 @@ fn a_not_null_index_named_merge_sets_up() {
 }
 
 #[test]
+fn a_redundant_unique_index_on_the_primary_key_sets_up() {
+    assert_eq!(
+        refusal(
+            "CREATE TABLE items (id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL); \
+             CREATE UNIQUE INDEX items_id ON items (id COLLATE NOCASE);"
+        ),
+        None
+    );
+}
+
+#[test]
+fn a_unique_index_on_the_primary_key_with_a_different_collation_is_refused() {
+    assert_eq!(
+        refusal(
+            "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL); \
+             CREATE UNIQUE INDEX items_id ON items (id COLLATE NOCASE);"
+        ),
+        Some(("items_id".into(), UniqueIndexReason::NotNullWithoutMerge))
+    );
+}
+
+#[test]
 fn a_not_null_index_with_another_name_is_refused() {
     assert_eq!(
         refusal(&with_index(

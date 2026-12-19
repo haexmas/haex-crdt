@@ -70,10 +70,12 @@ HLCs, not with the record), nor on a store whose policy offers no `local_signer`
 There the record's group goes to the apply policy as a constraint, `SignatureApplyPolicy` holds it, and the ordinary
 retry applies it once the survivor is there. This reuses the hold of spec 002; nothing new waits elsewhere.
 
-**Rationale**: Stamping moved cells with a new HLC would let an old value beat a newer write that another store made to
-the survivor meanwhile (spec FR-007 was corrected for this). Every store derives the same result from the same record and
-the same HLCs, so the fan-out need not ship anything but the record. Removing the merged row without a tombstone avoids
-the resurrection rules: a late change cannot bring it back because it never reaches it.
+**Rationale**: Stamping moved cells with a new cell HLC would let an old value beat a newer write that another store made
+to the survivor meanwhile (spec FR-007 was corrected for this). Preserve each moved or rewritten cell's HLC, but queue
+it through the local write path under a new delivery HLC so peers receive it even when its original HLC predates their
+scan position. Every store derives the same values from the same record and HLCs; the resend queue carries the moved
+cells to peers that did not have them. Removing the merged row without a tombstone avoids the resurrection rules: a late
+change cannot bring it back because it never reaches it.
 
 **Alternatives**: The merging store ships all moved cells as its own writes with new HLCs. Rejected: breaks LWW, and every
 store that merges would ship the same cells again.

@@ -108,3 +108,21 @@ fn the_key_index_is_left_out() {
     );
     assert!(indexes("CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT);").is_empty());
 }
+
+#[test]
+fn a_separate_index_with_the_primary_keys_collation_is_redundant() {
+    let index = only(
+        "CREATE TABLE items (id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL); \
+         CREATE UNIQUE INDEX items_id ON items (id COLLATE NOCASE);",
+    );
+    assert!(index.redundant_with_primary_key);
+}
+
+#[test]
+fn a_separate_index_with_a_different_primary_key_collation_is_not_redundant() {
+    let index = only(
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL); \
+         CREATE UNIQUE INDEX items_id ON items (id COLLATE NOCASE);",
+    );
+    assert!(!index.redundant_with_primary_key);
+}
