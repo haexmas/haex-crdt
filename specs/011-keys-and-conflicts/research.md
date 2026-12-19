@@ -96,10 +96,11 @@ and therefore a separate conflict row. Using a composite key here is the first u
 
 ## R6 Clear and conflict travel as one group
 
-**Decision**: The conflict row's cells are stamped with the clear's stamp and queued under the clear's delivery HLC.
+**Decision**: The conflict row's cells are stamped with the clear's stamp and queued under the clear's delivery HLC. A later clear of the same losing row re-stamps its earlier conflict rows under the newer clear's stamp and delivery HLC too, because the resend queue holds only the latest value of each column.
 
 **Rationale**: `paginate_changes` and the hold machinery treat all changes of one transaction HLC as one group, applied or
-held whole. Sharing it gives FR-010 without new code.
+held whole. Sharing it gives FR-010; re-stamping earlier conflicts preserves that grouping if another local clear would
+otherwise replace the queued clear before a scan.
 
 ## R7 Telling the consumer which conflicts opened
 

@@ -21,7 +21,6 @@ use sha2::{Digest, Sha256};
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::columns::{CONFLICTS_TABLE, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::error::DatabaseError;
@@ -192,21 +191,23 @@ pub(super) fn record_conflicts(
         ];
         write_local_cells(tx, signer, &row, &cells, stamp)?;
     }
-    queue_conflicts_for_loser(tx, table_name, loser_pks, &stamp.delivery)
+    restamp_conflicts_for_loser(tx, signer, table_name, loser_pks, stamp)
 }
 
-/// A later clear of the same row can replace the earlier clear's queued cell
-/// before a scan. Requeue all of that row's conflicts with the latest clear,
-/// so each conflict and its clear remain in one delivery group.
-fn queue_conflicts_for_loser(
+/// A later clear of the same row can replace the earlier clear before a
+/// scan. Re-stamp every conflict for the row under the latest clear so a
+/// full scan and a resend scan both keep the pair in one delivery group.
+fn restamp_conflicts_for_loser(
     tx: &Transaction<'_>,
+    signer: &dyn SignatureProvider,
     table_name: &str,
     loser_pks: &str,
-    delivery_hlc: &str,
+    stamp: &LocalStamp,
 ) -> Result<()> {
     let rows = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT index_name, claim_hlc, claim_digest FROM {CONFLICTS_TABLE} \
+            "SELECT index_name, claim_hlc, claim_digest, winner_pks, displaced, \
+             COALESCE({HLC_TIMESTAMP_COLUMN}, '') FROM {CONFLICTS_TABLE} \
              WHERE table_name = ?1 AND loser_pks = ?2"
         ))?;
         let rows = stmt
@@ -215,12 +216,15 @@ fn queue_conflicts_for_loser(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows
     };
-    for (index_name, claim_hlc, claim_digest) in rows {
+    for (index_name, claim_hlc, claim_digest, winner_pks, displaced, row_hlc) in rows {
         let values = [
             table_name,
             &index_name,
@@ -229,10 +233,29 @@ fn queue_conflicts_for_loser(
             &claim_digest,
         ]
         .map(|value| JsonValue::String(value.to_string()));
+        let key_map: Map<String, JsonValue> = KEY_COLUMNS
+            .iter()
+            .map(|column| column.to_string())
+            .zip(values.iter().cloned())
+            .collect();
+        let (where_clause, pk_values) =
+            build_pk_where_from_map(&key_map).ok_or_else(|| DatabaseError::ValidationError {
+                reason: format!("unusable conflict key for '{table_name}'"),
+            })?;
         let row_key = row_key_json(KEY_COLUMNS.into_iter().zip(values.iter()))?;
-        for column in ["winner_pks", "displaced"] {
-            resend::queue_local_write(tx, CONFLICTS_TABLE, &row_key, column, delivery_hlc)?;
-        }
+        let row = LocalRow {
+            table_name: CONFLICTS_TABLE,
+            row_key: &row_key,
+            where_clause: &where_clause,
+            pk_values: &pk_values,
+            row_hlc: &row_hlc,
+            has_sigs_column: true,
+        };
+        let cells = [
+            ("winner_pks".to_string(), SqlValue::Text(winner_pks)),
+            ("displaced".to_string(), SqlValue::Text(displaced)),
+        ];
+        write_local_cells(tx, signer, &row, &cells, stamp)?;
     }
     Ok(())
 }
