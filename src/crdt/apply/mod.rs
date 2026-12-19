@@ -22,6 +22,7 @@ mod attempt;
 mod delete_propagation;
 mod engine;
 mod grouping;
+mod local_write;
 mod phase;
 mod policy;
 mod policy_types;

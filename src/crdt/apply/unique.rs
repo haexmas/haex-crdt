@@ -27,21 +27,17 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
+use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::row::parse_column_hlcs;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
-use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
-use crate::crdt::sign::commit::sign_stored_columns;
-use crate::crdt::sign::pending::PendingColumn;
 use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
 use crate::db::core::ValueConverter;
-use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
-use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 /// What resolving one collision left to do once the write lands.
 #[derive(Default)]
@@ -141,42 +137,28 @@ pub(super) fn stamp_cleared(
     let Some(newest_seen) = cleared.newest_seen else {
         return Ok(0);
     };
-    let stamp = hlc_service
-        .timestamp_after_and_persist(tx, &newest_seen)
-        .map_err(DatabaseError::from)?
-        .to_string();
-    clear_and_stamp(tx, plan, &cleared.columns, &stamp)?;
-    let delivery = hlc_service
-        .new_timestamp_and_persist(tx)
-        .map_err(DatabaseError::from)?
-        .to_string();
+    let stamp = LocalStamp::after(tx, hlc_service, &newest_seen)?;
     let row_key = row_key_json(
         plan.schema
             .iter()
             .filter(|c| c.is_pk)
             .filter_map(|c| Some((c.name.as_str(), plan.row_pks.get(&c.name)?))),
     )?;
-    for column in &cleared.columns {
-        resend::queue_local_write(tx, plan.table_name, &row_key, column, &delivery)?;
-    }
-    if plan.has_sigs_column {
-        let row_key = row_key_json(
-            plan.schema
-                .iter()
-                .filter(|c| c.is_pk)
-                .filter_map(|c| Some((c.name.as_str(), plan.row_pks.get(&c.name)?))),
-        )?;
-        sign_stored_columns(
-            tx,
-            signer,
-            cleared.columns.iter().map(|column| PendingColumn {
-                table: plan.table_name.to_string(),
-                row_key: row_key.clone(),
-                column: column.clone(),
-            }),
-        )?;
-    }
-    Ok(cleared.columns.len())
+    let row = LocalRow {
+        table_name: plan.table_name,
+        row_key: &row_key,
+        where_clause: &plan.where_clause,
+        pk_values: &plan.pk_values,
+        row_hlc: &plan.row_hlc,
+        has_sigs_column: plan.has_sigs_column,
+    };
+    let cells: Vec<(String, SqlValue)> = cleared
+        .columns
+        .iter()
+        .map(|column| (column.clone(), SqlValue::Null))
+        .collect();
+    write_local_cells(tx, signer, &row, &cells, &stamp)?;
+    Ok(cells.len())
 }
 
 /// The values `plan` writes into `index`'s columns, and the HLC of that
@@ -308,58 +290,6 @@ fn holder_of(
     }))
     .map(str::to_string);
     Ok(Some(Holder { claim_hlc }))
-}
-
-/// Sets `columns` of the written row to `NULL` with `stamp` as their HLC,
-/// raises the row HLC to `stamp` if it is newer, and marks the table for
-/// the next scan, which ships the clear. The signatures are written after.
-fn clear_and_stamp(
-    tx: &Transaction<'_>,
-    plan: &PlannedWrite<'_>,
-    columns: &[String],
-    stamp: &str,
-) -> Result<()> {
-    let row_hlc = hlc_max(
-        [stamp, plan.row_hlc.as_str()]
-            .into_iter()
-            .filter(|hlc| !hlc.is_empty()),
-    )
-    .unwrap_or(stamp);
-    // `?1` is the row HLC and `?2` the stamp; the bare `?` of the WHERE
-    // clause number on from 3.
-    let cleared: String = columns
-        .iter()
-        .map(|c| format!("\"{c}\" = NULL, "))
-        .collect();
-    let paths: String = columns.iter().map(|c| format!(", '$.{c}', ?2")).collect();
-    let sql = format!(
-        "UPDATE \"{}\" SET {cleared}{HLC_TIMESTAMP_COLUMN} = ?1, \
-         {COLUMN_HLCS_COLUMN} = json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'){paths}) \
-         WHERE {}",
-        plan.table_name, plan.where_clause
-    );
-    let pk_params = ValueConverter::convert_params(&plan.pk_values)?;
-    let mut params: Vec<&dyn ToSql> = vec![&row_hlc, &stamp];
-    params.extend(pk_params.iter().map(|v| v as &dyn ToSql));
-    let changed = tx.execute(&sql, params.as_slice())?;
-    if changed != 1 {
-        return Err(DatabaseError::ValidationError {
-            reason: format!(
-                "UNIQUE clear expected to update one row in '{}' but updated {changed}",
-                plan.table_name
-            ),
-        }
-        .into());
-    }
-    tx.execute(
-        &format!(
-            "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
-             VALUES (?1, datetime('now')) \
-             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified"
-        ),
-        [plan.table_name],
-    )?;
-    Ok(())
 }
 
 fn quote_identifier(identifier: &str) -> String {
