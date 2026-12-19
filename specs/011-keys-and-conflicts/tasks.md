@@ -67,10 +67,10 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 1
 
-- [ ] T004 [P] [US1] Rewrite `src/crdt/trigger/tests/key_rules.rs`: a key of several columns and a key column that is a
+- [x] T004 [P] [US1] Rewrite `src/crdt/trigger/tests/key_rules.rs`: a key of several columns and a key column that is a
   foreign key now set up; a missing key and a key column that admits `NULL` are still refused with
   `PrimaryKeyMissing` / `PrimaryKeyNullable`.
-- [ ] T005 [P] [US1] New `src/database/tests/composite_keys.rs` (register in `src/database/tests/mod.rs`): table
+- [x] T005 [P] [US1] New `src/database/tests/composite_keys.rs` (register in `src/database/tests/mod.rs`): table
   `note_tags (note_id TEXT NOT NULL REFERENCES notes(id), tag_id TEXT NOT NULL REFERENCES tags(id), label TEXT,
   PRIMARY KEY (note_id, tag_id))`; two stores insert the same key with different `label`, exchange, both hold one row
   with the newer `label` and verifying signatures; a delete on one store and a newer re-insert on the other converge to
@@ -78,11 +78,11 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 1
 
-- [ ] T006 [US1] In `src/crdt/trigger/key_rules.rs` accept keys of several columns and foreign-key key columns; keep the
+- [x] T006 [US1] In `src/crdt/trigger/key_rules.rs` accept keys of several columns and foreign-key key columns; keep the
   `NULL` check on every key column. Remove `CrdtSetupError::PrimaryKeyComposite` and `PrimaryKeyForeignKey` from
   `src/crdt/trigger/mod.rs` and rewrite the doc comments: a row's key values travel as the crate ships them, hiding them
   is the transport's task. This commit is `feat(setup)!: ...` with a `BREAKING CHANGE:` footer (FR-017).
-- [ ] T007 [US1] Update `src/database/tests/key_rules_on_open.rs` to the new rule (composite and foreign keys open, a
+- [x] T007 [US1] Update `src/database/tests/key_rules_on_open.rs` to the new rule (composite and foreign keys open, a
   nullable key column still fails the open).
 - [ ] T008 [US1] Add a composite-key join table to the sync model: `tests/sync_model/schema.rs` (`MIGRATIONS`, `TABLES`)
   and operations inserting, editing and deleting join rows in `tests/sync_model/ops.rs`; run

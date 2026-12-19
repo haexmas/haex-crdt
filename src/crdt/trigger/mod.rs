@@ -53,28 +53,6 @@ pub enum CrdtSetupError {
     #[error("table '{table_name}' has no primary key")]
     PrimaryKeyMissing { table_name: String },
 
-    /// The primary key spans more than one column. A synced table keys its
-    /// rows by one column holding an id without user data: keys travel
-    /// unencrypted, so a sync server could read them. Natural keys belong
-    /// in a `UNIQUE` index.
-    #[error(
-        "table '{table_name}' has a primary key of several columns ({columns}); \
-         key it by one id column and enforce the rest with a UNIQUE index"
-    )]
-    PrimaryKeyComposite { table_name: String, columns: String },
-
-    /// The primary-key column is also a foreign key. Keys travel
-    /// unencrypted, so a key that refers to another row would show a sync
-    /// server how rows relate.
-    #[error(
-        "primary-key column '{column_name}' of table '{table_name}' is a foreign key; \
-         key the table by its own id and keep the reference in another column"
-    )]
-    PrimaryKeyForeignKey {
-        table_name: String,
-        column_name: String,
-    },
-
     /// A primary-key column admits `NULL`. SQLite allows that in a table
     /// with a rowid unless the column is declared `NOT NULL` (or is the
     /// table's `INTEGER PRIMARY KEY`), but a key holding `NULL` names no
@@ -156,9 +134,10 @@ pub fn is_safe_identifier(name: &str) -> bool {
 ///
 /// Primary-key columns are also skipped.
 ///
-/// The table must be keyed by one column that is not a foreign key and
-/// admits no `NULL`: keys travel unencrypted, so they hold an id, never
-/// user data or a reference to another row, and a `NULL` names no row.
+/// The table must have a primary key, of one or several columns, none of
+/// which admits `NULL`: a `NULL` names no row. Key columns may hold user
+/// data or references to other rows; the key's values travel as the crate
+/// ships them, and hiding them from a sync server is the transport's task.
 ///
 /// The BEFORE-DELETE trigger records the delete as an event row in
 /// [`DELETED_ROWS_TABLE`] on every hard-delete; that table itself is exempt

@@ -1,6 +1,7 @@
-//! A table is set up for sync only when one column keys it, that column is
-//! no foreign key, and it admits no `NULL`: keys travel unencrypted, so they
-//! hold an id, never user data or a reference, and a `NULL` names no row.
+//! A table is set up for sync when it has a primary key and no key column
+//! admits `NULL`: a `NULL` names no row. The key may span several columns
+//! and hold references to other rows; its values travel as the crate ships
+//! them, and hiding them from a sync server is the transport's task.
 
 use super::*;
 
@@ -14,11 +15,13 @@ fn setup(create: &str) -> Result<TriggerSetupResult, CrdtSetupError> {
     setup_triggers_for_table(&tx, "items", false)
 }
 
+/// The column a key error names, `missing` for a table without a key, or
+/// `None` when setup succeeds.
 fn refused_column(create: &str) -> Option<String> {
     match setup(create) {
-        Err(CrdtSetupError::PrimaryKeyComposite { columns, .. }) => Some(columns),
-        Err(CrdtSetupError::PrimaryKeyForeignKey { column_name, .. }) => {
-            Some(format!("fk:{column_name}"))
+        Err(CrdtSetupError::PrimaryKeyMissing { table_name }) => {
+            assert_eq!(table_name, "items");
+            Some("missing".into())
         }
         Err(CrdtSetupError::PrimaryKeyNullable {
             table_name,
@@ -33,6 +36,14 @@ fn refused_column(create: &str) -> Option<String> {
 }
 
 #[test]
+fn a_table_without_a_primary_key_is_refused() {
+    assert_eq!(
+        refused_column("CREATE TABLE items (title TEXT);"),
+        Some("missing".into())
+    );
+}
+
+#[test]
 fn a_key_column_without_not_null_is_refused() {
     assert_eq!(
         refused_column("CREATE TABLE items (id TEXT PRIMARY KEY, title TEXT);"),
@@ -41,37 +52,60 @@ fn a_key_column_without_not_null_is_refused() {
 }
 
 #[test]
-fn a_key_of_several_columns_is_refused() {
+fn a_key_of_several_columns_is_accepted() {
     assert_eq!(
         refused_column(
             "CREATE TABLE items (a TEXT NOT NULL, b TEXT NOT NULL, title TEXT, \
              PRIMARY KEY (a, b));"
         ),
-        Some("a, b".into())
+        None
     );
 }
 
 #[test]
-fn a_key_that_is_a_foreign_key_is_refused() {
+fn a_key_of_several_columns_with_one_that_admits_null_is_refused() {
+    assert_eq!(
+        refused_column(
+            "CREATE TABLE items (a TEXT NOT NULL, b TEXT, title TEXT, PRIMARY KEY (a, b));"
+        ),
+        Some("b".into())
+    );
+}
+
+#[test]
+fn an_integer_column_in_a_key_of_several_columns_must_be_not_null() {
+    // Only a single-column `INTEGER PRIMARY KEY` aliases the rowid.
+    assert_eq!(
+        refused_column(
+            "CREATE TABLE items (a INTEGER, b TEXT NOT NULL, title TEXT, PRIMARY KEY (a, b));"
+        ),
+        Some("a".into())
+    );
+}
+
+#[test]
+fn a_key_that_is_a_foreign_key_is_accepted() {
     assert_eq!(
         refused_column(
             "CREATE TABLE parents (id TEXT PRIMARY KEY NOT NULL); \
              CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL REFERENCES parents(id), \
              title TEXT);"
         ),
-        Some("fk:id".into())
+        None
     );
 }
 
 #[test]
-fn a_key_named_in_a_table_level_foreign_key_is_refused() {
+fn a_key_of_two_foreign_keys_is_accepted() {
     assert_eq!(
         refused_column(
-            "CREATE TABLE parents (id TEXT PRIMARY KEY NOT NULL); \
-             CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT, \
-             FOREIGN KEY (id) REFERENCES parents(id));"
+            "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL); \
+             CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL); \
+             CREATE TABLE items (note_id TEXT NOT NULL REFERENCES notes(id), \
+             tag_id TEXT NOT NULL, title TEXT, PRIMARY KEY (note_id, tag_id), \
+             FOREIGN KEY (tag_id) REFERENCES tags(id));"
         ),
-        Some("fk:id".into())
+        None
     );
 }
 

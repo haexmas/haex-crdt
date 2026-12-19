@@ -10,6 +10,8 @@
 //! - [`derived_id_rows`] — a migration re-keys rows to derived ids (signed again),
 //!   stores creating the same natural key converge (spec 005)
 //! - [`clock`] — a remote timestamp survives a restart
+//! - [`composite_keys`] — a table keyed by the two references it joins
+//!   merges one key's writes into one row (spec 011)
 //! - [`noop_upsert`] — an upsert keeping a value still ships its new column HLC
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
 //! - [`delete_conflict`] — a delete against a concurrent update of its row
@@ -66,6 +68,7 @@ use crate::signature::{AuthorId, SignatureProvider, TestSigner, Verdict};
 
 mod added_column_baseline;
 mod clock;
+mod composite_keys;
 mod crate_objects;
 mod delegates;
 mod delete_conflict;
