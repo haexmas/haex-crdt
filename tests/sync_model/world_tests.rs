@@ -112,3 +112,61 @@ fn a_merge_shipped_with_its_survivor_cells_is_not_held_over_the_relay() {
     }
     assert_eq!(world.replicas[0].state(), world.replicas[1].state());
 }
+
+#[test]
+fn a_contact_recreated_under_a_merged_key_is_a_new_row_on_every_replica() {
+    let mut world = World::new(3);
+    world.run(&Step::Write {
+        replica: 0,
+        ops: seed(),
+    });
+    world.settle_peers();
+    for (replica, id) in [(1, 1), (0, 0)] {
+        world.run(&Step::Write {
+            replica,
+            ops: vec![Op::AddContact {
+                id,
+                email: 0,
+                name: Some(replica),
+            }],
+        });
+    }
+    world.run(&Step::Exchange { from: 1, to: 0 });
+    let merged = world.replicas[0].state().0;
+    let merged = &merged.iter().find(|(t, _)| *t == "contacts").unwrap().1;
+    assert_eq!(merged.len(), 1, "c1 merged into c0: {merged:?}");
+    world.run(&Step::Write {
+        replica: 0,
+        ops: vec![
+            Op::RecreateContact {
+                id: 1,
+                email: 1,
+                name: None,
+            },
+            Op::Link {
+                note: 0,
+                contact: 1,
+            },
+        ],
+    });
+    world.settle_relay();
+    let contacts: Vec<_> = world
+        .replicas
+        .iter()
+        .map(|r| {
+            r.state()
+                .0
+                .into_iter()
+                .find(|(t, _)| *t == "contacts")
+                .unwrap()
+                .1
+        })
+        .collect();
+    assert_eq!(contacts[0].len(), 2, "c0 and the new c1: {:?}", contacts[0]);
+    assert!(contacts.iter().all(|c| *c == contacts[0]), "{contacts:#?}");
+    assert!(world.references_to_merged_rows().is_empty());
+    for replica in &world.replicas {
+        assert!(replica.held().is_empty());
+        assert!(replica.unsigned_or_invented(&world.written).is_empty());
+    }
+}
