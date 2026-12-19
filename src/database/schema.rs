@@ -73,6 +73,11 @@ pub(crate) enum SchemaChange {
     Created {
         table: String,
     },
+    /// A `UNIQUE` index was created on the table: its triggers are set up
+    /// again, so the index rules run in the same transaction.
+    Indexed {
+        table: String,
+    },
     Altered {
         table: String,
         renamed_to: Option<String>,
@@ -90,6 +95,7 @@ impl SchemaChange {
             Statement::CreateTable(create) if !create.temporary => {
                 Some(SchemaChange::Created { table })
             }
+            Statement::CreateIndex(_) => Some(SchemaChange::Indexed { table }),
             Statement::AlterTable(alter) => Some(SchemaChange::Altered {
                 table,
                 renamed_to: renamed_to(&alter.operations),
@@ -109,7 +115,7 @@ impl SchemaChange {
                 renamed_columns,
                 ..
             } => renamed_columns::resolve_stored_names(tx, table, renamed_columns),
-            SchemaChange::Created { .. } => Ok(()),
+            SchemaChange::Created { .. } | SchemaChange::Indexed { .. } => Ok(()),
         }
     }
 }
@@ -186,7 +192,7 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
             Ok(None) => Ok(()),
             Err(error) => Err(error),
         },
-        SchemaChange::Created { .. } => Ok(()),
+        SchemaChange::Created { .. } | SchemaChange::Indexed { .. } => Ok(()),
     };
     dropped.inspect_err(|_| rollback(tx))
 }
@@ -196,7 +202,9 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 /// only after any table-identity re-signing also succeeds.
 pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
     let (table, added, renamed) = match change {
-        SchemaChange::Created { table } => (table, &[][..], &[][..]),
+        SchemaChange::Created { table } | SchemaChange::Indexed { table } => {
+            (table, &[][..], &[][..])
+        }
         SchemaChange::Altered {
             table,
             renamed_to,
