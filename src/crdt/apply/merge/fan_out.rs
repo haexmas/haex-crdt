@@ -193,6 +193,8 @@ pub(super) fn absorb(
         return Ok(None);
     }
     let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+    validate_key(table, &schema, from)?;
+    validate_key(table, &schema, to)?;
     let columns = data_columns(&schema);
     let Some(taken) = take(tx, table, &schema, &columns, from)? else {
         return Ok(None);
@@ -223,6 +225,26 @@ pub(super) fn absorb(
         moving.into_iter().map(|i| columns[i].to_string()),
     )?;
     Ok(Some(from_hlc))
+}
+
+/// A merge key must name exactly one complete row. In particular, never
+/// take the source before rejecting a partial or otherwise malformed
+/// destination key: `build_pk_where_from_map` can form a valid SQL clause
+/// from a partial map, which would otherwise update multiple rows.
+fn validate_key(table: &str, schema: &[ColumnInfo], key: &Key) -> Result<()> {
+    let expected: BTreeSet<&str> = schema
+        .iter()
+        .filter(|column| column.is_pk)
+        .map(|column| column.name.as_str())
+        .collect();
+    let provided: BTreeSet<&str> = key.keys().map(String::as_str).collect();
+    if expected.is_empty() || expected != provided {
+        return Err(DatabaseError::ValidationError {
+            reason: format!("invalid merge row key for {table}"),
+        }
+        .into());
+    }
+    Ok(())
 }
 
 /// Reads row `key` of `table` and deletes it, with its resend entries.
