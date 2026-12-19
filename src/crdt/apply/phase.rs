@@ -167,6 +167,10 @@ fn resolve_unique<'g>(
                 if !merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome)? {
                     return Ok(None);
                 }
+                // Clears were planned for the row that collided. If the
+                // merge retargeted the write to another row, those columns
+                // must be resolved again against that row before stamping.
+                cleared = Cleared::default();
             }
         }
         let plan = refused.plan;

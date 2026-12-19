@@ -92,24 +92,26 @@ pub(super) fn resolve(
                 holder: holder.row_key,
             });
         }
+        // A claim made entirely from primary-key columns has no cell HLC.
+        // That is enough to identify a merge collision, but not enough to
+        // choose an older ordinary UNIQUE claim to clear.
+        let Some(claim_hlc) = claim.hlc.as_deref() else {
+            return Ok(Resolution::Unresolved);
+        };
         if index.nullable.is_empty() {
             return Ok(Resolution::Unresolved);
         }
-        let newest_seen = hlc_max(
-            [claim.hlc.as_str()]
-                .into_iter()
-                .chain(holder.claim_hlc.as_deref()),
-        )
-        .unwrap_or(&claim.hlc)
-        .to_string();
+        let newest_seen = hlc_max([claim_hlc].into_iter().chain(holder.claim_hlc.as_deref()))
+            .unwrap_or(claim_hlc)
+            .to_string();
         let incoming_wins = holder
             .claim_hlc
             .as_deref()
-            .is_none_or(|held| hlc_is_newer(&claim.hlc, held));
+            .is_none_or(|held| hlc_is_newer(claim_hlc, held));
         if holder
             .claim_hlc
             .as_deref()
-            .is_some_and(|held| compare_hlc_strings(&claim.hlc, held).is_eq())
+            .is_some_and(|held| compare_hlc_strings(claim_hlc, held).is_eq())
         {
             // Equal claims cannot be resolved symmetrically: both replicas
             // would clear their own row. Let the policy hold the collision.
@@ -126,7 +128,7 @@ pub(super) fn resolve(
                 .into_iter()
                 .filter(|cell| index.nullable.contains(&cell.column))
                 .collect(),
-            claim_hlc: claim.hlc,
+            claim_hlc: claim_hlc.to_string(),
         });
         for staged in plan.staged.iter_mut() {
             if index.nullable.contains(&staged.change.column_name) {
@@ -219,12 +221,12 @@ pub(super) fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> 
     )?)
 }
 
-/// The cells `plan` writes into `index`'s columns, and the HLC of that
-/// claim; `None` if the write claims nothing there (it touches none of the
-/// columns, or one of them stays `NULL`).
+/// The non-NULL cells `plan` writes into `index`'s columns and, when those
+/// cells have one, the HLC of that claim. A merge-index claim may have no
+/// HLC when all its columns are primary-key columns.
 struct Claim {
     cells: Vec<DisplacedCell>,
-    hlc: String,
+    hlc: Option<String>,
 }
 
 impl Claim {
@@ -274,7 +276,7 @@ fn incoming_claim(
         cells.push(cell);
     }
     let hlc = hlc_max(cells.iter().filter_map(|cell| cell.hlc.as_deref())).map(str::to_string);
-    Ok(hlc.map(|hlc| Claim { cells, hlc }))
+    Ok(Some(Claim { cells, hlc }))
 }
 
 /// The stored cell `column` of the row `plan` writes, with the HLC the
