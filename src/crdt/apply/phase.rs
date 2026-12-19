@@ -167,7 +167,7 @@ fn resolve_unique<'g>(
                     unique::stamp_cleared(tx, hlc_service, signer, &plan, &cleared)?
                 {
                     outcome.report.unique_cleared += cleared.columns.len();
-                    let loser_pks = unique::written_row_key(&plan)?;
+                    let loser_pks = unique::written_row_key(tx, &plan)?;
                     conflict::record_conflicts(
                         tx,
                         signer,

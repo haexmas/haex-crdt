@@ -156,7 +156,7 @@ pub(super) fn stamp_cleared(
         return Ok(None);
     };
     let stamp = LocalStamp::after(tx, hlc_service, newest_seen)?;
-    let row_key = written_row_key(plan)?;
+    let row_key = written_row_key(tx, plan)?;
     let row = LocalRow {
         table_name: plan.table_name,
         row_key: &row_key,
@@ -174,13 +174,31 @@ pub(super) fn stamp_cleared(
     Ok(Some(stamp))
 }
 
-/// The canonical row key of the row `plan` writes.
-pub(super) fn written_row_key(plan: &PlannedWrite<'_>) -> Result<String> {
+/// The canonical row key as SQLite stored it after applying `plan`.
+pub(super) fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> Result<String> {
+    let keys: Vec<_> = plan.schema.iter().filter(|column| column.is_pk).collect();
+    let columns = keys
+        .iter()
+        .map(|column| format!("\"{}\"", column.name.replace('\"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {columns} FROM \"{}\" WHERE {} LIMIT 1",
+        plan.table_name, plan.where_clause
+    );
+    let params = ValueConverter::convert_params(&plan.pk_values)?;
+    let values: Vec<SqlValue> =
+        tx.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+            (0..keys.len()).map(|index| row.get(index)).collect()
+        })?;
+    let values: Vec<JsonValue> = values
+        .iter()
+        .map(ValueConverter::rusqlite_value_to_json)
+        .collect();
     Ok(row_key_json(
-        plan.schema
-            .iter()
-            .filter(|c| c.is_pk)
-            .filter_map(|c| Some((c.name.as_str(), plan.row_pks.get(&c.name)?))),
+        keys.iter()
+            .map(|column| column.name.as_str())
+            .zip(values.iter()),
     )?)
 }
 

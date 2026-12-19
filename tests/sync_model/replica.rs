@@ -158,12 +158,12 @@ impl Replica {
 
     /// Every conflict this store holds, open or resolved, as its key, the
     /// winning row and the displaced cells (spec 011).
-    pub fn conflicts(&self) -> Vec<[String; 6]> {
+    pub fn conflicts(&self) -> Vec<[String; 7]> {
         self.db()
             .read(|ro| {
                 ro.query_map(
-                    "SELECT table_name, index_name, loser_pks, claim_hlc, winner_pks, displaced \
-                     FROM haex_conflicts ORDER BY table_name, index_name, loser_pks, claim_hlc",
+                    "SELECT table_name, index_name, loser_pks, claim_hlc, claim_digest, winner_pks, displaced \
+                     FROM haex_conflicts ORDER BY table_name, index_name, loser_pks, claim_hlc, claim_digest",
                     [],
                     |row| {
                         Ok([
@@ -173,6 +173,7 @@ impl Replica {
                             row.get(3)?,
                             row.get(4)?,
                             row.get(5)?,
+                            row.get(6)?,
                         ])
                     },
                 )

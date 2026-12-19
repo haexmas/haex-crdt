@@ -82,15 +82,15 @@ store that merges would ship the same cells again.
 
 ## R5 Conflict identity and "resolved stays resolved"
 
-**Decision**: A conflict row is keyed by `(table_name, index_name, loser_pks, claim_hlc)`, where `claim_hlc` is the HLC of
-the displaced claim. Detection writes every column except `resolved` and stamps only those; `resolved` is written only by
+**Decision**: A conflict row is keyed by `(table_name, index_name, loser_pks, claim_hlc, claim_digest)`, where `claim_hlc` is the HLC of
+the displaced claim and `claim_digest` is the SHA-256 digest of its canonical displaced-cell JSON. Detection writes every column except `resolved` and stamps only those; `resolved` is written only by
 a resolve. A conflict is open while `resolved` is `NULL`.
 
-**Rationale**: Two stores detecting the same collision compute the same key, since the displaced claim is the same cells
-with the same HLCs, and write the same values, so they merge into one row (FR-011). Because detection never writes
-`resolved`, a late detection cannot reopen it (FR-012), however new its stamp. A new collision of the same row on the same
-index displaces a different claim, so it gets a different key and is a new conflict. Using a composite key here is the
-first use of FR-001 by the crate itself.
+**Rationale**: The maximum cell HLC alone does not identify a composite claim: stores may have different older values
+for another indexed cell while sharing the same newest cell HLC. Hashing the canonical displaced cells keeps those
+histories distinct. Two stores detecting the same displaced claim compute the same digest and converge on one row (FR-011). Because detection never writes
+`resolved`, a late detection cannot reopen it (FR-012), however new its stamp. A distinct displaced snapshot gets a distinct digest
+and therefore a separate conflict row. Using a composite key here is the first use of FR-001 by the crate itself.
 
 **Alternatives**: Deleting a conflict on resolve. Rejected: a later detection with a newer stamp would insert it again.
 
@@ -118,8 +118,9 @@ and fails with a new error when the key's table is not among `tables`. An empty 
 nothing.
 
 **Rationale**: The filter is mandatory in the signature, so a consumer cannot forget it; the crate stays unaware of who
-owns which table. The guard's `is_crate_table` list gains both new tables, so a consumer's guarded SQL cannot read or
-write them directly.
+owns which table. The caller is the authorization boundary and must not grant a reused table name to a new owner while
+old conflict history remains. The guard's `is_crate_table` list gains both new tables, so a consumer's guarded SQL cannot
+read or write them directly.
 
 ## R9 Setup rule
 

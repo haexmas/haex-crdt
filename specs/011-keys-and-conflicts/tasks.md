@@ -153,10 +153,10 @@ values (quickstart scenario 1).
   it to `is_crate_table` in `src/database/guard.rs`.
 - [x] T016 [US3] New migration `src/db/migrations/sql/0007_conflicts.sql`, registered in
   `src/db/migrations/bootstrap.rs` (`CRATE_MIGRATIONS`), creating exactly: `table_name TEXT NOT NULL`,
-  `index_name TEXT NOT NULL`, `loser_pks TEXT NOT NULL`, `claim_hlc TEXT NOT NULL`, `winner_pks TEXT NOT NULL`,
+  `index_name TEXT NOT NULL`, `loser_pks TEXT NOT NULL`, `claim_hlc TEXT NOT NULL`, `claim_digest TEXT NOT NULL`, `winner_pks TEXT NOT NULL`,
   `displaced TEXT NOT NULL`, `resolved TEXT` (nullable: "`NULL` while open"), `haex_hlc_no_sync TEXT`,
   `haex_column_hlcs_no_sync TEXT NOT NULL DEFAULT '{}'`, `haex_column_sigs_no_sync TEXT NOT NULL DEFAULT '{}'`,
-  `PRIMARY KEY (table_name, index_name, loser_pks, claim_hlc)`. Assert the table in `src/db/migrations/tests.rs`.
+  `PRIMARY KEY (table_name, index_name, loser_pks, claim_hlc, claim_digest)`. Assert the table in `src/db/migrations/tests.rs`.
 - [x] T017 [US3] In `src/crdt/apply/unique.rs` let `resolve` also capture what a conflict needs: the index name, the
   claim HLC, the holder's canonical row key (`Holder` gains it) and the displaced cells with the HLC and signature they
   carried (staged cells from the incoming change, unstaged ones from `haex_column_sigs_no_sync`). `Cleared` holds one
@@ -310,3 +310,11 @@ Within a story: tests first and failing, then table/types, then logic, then the 
 2. US3 + US4 → second pull request: no displaced value is lost, and consumers learn of conflicts table by table.
 3. US2 → third pull request: rows found to be one merge.
 4. Polish and the haex-vault check close the feature.
+
+
+## Review follow-up (PR #127)
+
+- [x] Preserve provider-owned JSON signatures in `DisplacedValue` and treat absent or `null` signatures as missing.
+- [x] Deny guarded conflict-log reads regardless of CTE/accessor name; keep the view-spoofing guard.
+- [x] Include a canonical displaced-cell digest in conflict identity so different snapshots with one maximum HLC cannot overwrite each other.
+- [x] Track every generated clear by `(row, HLC)` and require a distinct older displaced claim in the sync-model retention oracle, with a negative regression case.

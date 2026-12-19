@@ -16,10 +16,12 @@ use std::collections::HashSet;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::Transaction;
 use serde_json::{json, Map, Value as JsonValue};
+use sha2::{Digest, Sha256};
 
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::columns::{CONFLICTS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::error::DatabaseError;
@@ -27,7 +29,13 @@ use crate::error::Result;
 use crate::signature::SignatureProvider;
 
 /// The key columns of [`CONFLICTS_TABLE`], in schema order.
-const KEY_COLUMNS: [&str; 4] = ["table_name", "index_name", "loser_pks", "claim_hlc"];
+const KEY_COLUMNS: [&str; 5] = [
+    "table_name",
+    "index_name",
+    "loser_pks",
+    "claim_hlc",
+    "claim_digest",
+];
 
 /// What names one conflict: the displaced claim.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,6 +48,9 @@ pub struct ConflictKey {
     pub loser_pks: String,
     /// HLC of the displaced claim: the newest HLC among its cells.
     pub claim_hlc: String,
+    /// SHA-256 digest of the displaced cells, distinguishing different
+    /// snapshots that share the same newest cell HLC.
+    pub claim_digest: String,
 }
 
 /// An open conflict, as [`crate::Database::conflicts`] returns it.
@@ -62,7 +73,7 @@ pub struct DisplacedValue {
     /// The HLC the cell carried.
     pub hlc: String,
     /// The signature the cell carried.
-    pub signature: Option<String>,
+    pub signature: Option<JsonValue>,
 }
 
 /// A conflict that became open on this store during an apply call or a
@@ -105,20 +116,28 @@ pub(super) fn record_conflicts(
     opened: &mut Vec<OpenedConflict>,
 ) -> Result<()> {
     for claim in displaced {
-        let key = [table_name, &claim.index_name, loser_pks, &claim.claim_hlc]
-            .map(|value| JsonValue::String(value.to_string()));
         let displaced = displaced_json(&claim.cells)?;
+        let claim_digest = displaced_digest(&displaced);
+        let key = [
+            table_name,
+            &claim.index_name,
+            loser_pks,
+            &claim.claim_hlc,
+            &claim_digest,
+        ]
+        .map(|value| JsonValue::String(value.to_string()));
         let inserted = tx.execute(
             &format!(
                 "INSERT OR IGNORE INTO {CONFLICTS_TABLE} \
-                 (table_name, index_name, loser_pks, claim_hlc, winner_pks, displaced) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+                 (table_name, index_name, loser_pks, claim_hlc, claim_digest, winner_pks, displaced) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
             ),
             (
                 table_name,
                 &claim.index_name,
                 loser_pks,
                 &claim.claim_hlc,
+                &claim_digest,
                 &claim.winner_pks,
                 &displaced,
             ),
@@ -130,6 +149,7 @@ pub(super) fn record_conflicts(
                     index_name: claim.index_name.clone(),
                     loser_pks: loser_pks.to_string(),
                     claim_hlc: claim.claim_hlc.clone(),
+                    claim_digest: claim_digest.clone(),
                 },
             });
         }
@@ -145,9 +165,16 @@ pub(super) fn record_conflicts(
         let row_hlc: String = tx.query_row(
             &format!(
                 "SELECT COALESCE({HLC_TIMESTAMP_COLUMN}, '') FROM {CONFLICTS_TABLE} \
-                 WHERE table_name = ?1 AND index_name = ?2 AND loser_pks = ?3 AND claim_hlc = ?4"
+                 WHERE table_name = ?1 AND index_name = ?2 AND loser_pks = ?3 AND claim_hlc = ?4 \
+                 AND claim_digest = ?5"
             ),
-            (table_name, &claim.index_name, loser_pks, &claim.claim_hlc),
+            (
+                table_name,
+                &claim.index_name,
+                loser_pks,
+                &claim.claim_hlc,
+                &claim_digest,
+            ),
             |row| row.get(0),
         )?;
         let row_key = row_key_json(KEY_COLUMNS.into_iter().zip(key.iter()))?;
@@ -164,6 +191,48 @@ pub(super) fn record_conflicts(
             ("displaced".to_string(), SqlValue::Text(displaced)),
         ];
         write_local_cells(tx, signer, &row, &cells, stamp)?;
+    }
+    queue_conflicts_for_loser(tx, table_name, loser_pks, &stamp.delivery)
+}
+
+/// A later clear of the same row can replace the earlier clear's queued cell
+/// before a scan. Requeue all of that row's conflicts with the latest clear,
+/// so each conflict and its clear remain in one delivery group.
+fn queue_conflicts_for_loser(
+    tx: &Transaction<'_>,
+    table_name: &str,
+    loser_pks: &str,
+    delivery_hlc: &str,
+) -> Result<()> {
+    let rows = {
+        let mut stmt = tx.prepare(&format!(
+            "SELECT index_name, claim_hlc, claim_digest FROM {CONFLICTS_TABLE} \\
+             WHERE table_name = ?1 AND loser_pks = ?2"
+        ))?;
+        let rows = stmt
+            .query_map((table_name, loser_pks), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (index_name, claim_hlc, claim_digest) in rows {
+        let values = [
+            table_name,
+            &index_name,
+            loser_pks,
+            &claim_hlc,
+            &claim_digest,
+        ]
+        .map(|value| JsonValue::String(value.to_string()));
+        let row_key = row_key_json(KEY_COLUMNS.into_iter().zip(values.iter()))?;
+        for column in ["winner_pks", "displaced"] {
+            resend::queue_local_write(tx, CONFLICTS_TABLE, &row_key, column, delivery_hlc)?;
+        }
     }
     Ok(())
 }
@@ -184,7 +253,10 @@ pub(crate) fn parse_displaced(text: &str) -> Result<Vec<DisplacedValue>> {
                 .map(JsonValue::take)
                 .unwrap_or_default(),
             hlc: cell["hlc"].as_str().unwrap_or_default().to_string(),
-            signature: cell["sig"].as_str().map(str::to_string),
+            signature: cell
+                .get("sig")
+                .filter(|signature| !signature.is_null())
+                .cloned(),
         })
         .collect())
 }
@@ -204,6 +276,10 @@ fn displaced_json(cells: &[DisplacedCell]) -> Result<String> {
     Ok(JsonValue::Object(map).to_string())
 }
 
+pub(super) fn displaced_digest(displaced: &str) -> String {
+    format!("{:x}", Sha256::digest(displaced.as_bytes()))
+}
+
 /// The conflict a remote write inserts into `table_name` at `row_pks`: one
 /// received from another store. `None` for any other write.
 pub(super) fn received(
@@ -221,6 +297,7 @@ pub(super) fn received(
             index_name: text("index_name")?,
             loser_pks: text("loser_pks")?,
             claim_hlc: text("claim_hlc")?,
+            claim_digest: text("claim_digest")?,
         },
     })
 }
@@ -238,13 +315,15 @@ pub(super) fn keep_open(tx: &Transaction<'_>, opened: &mut Vec<OpenedConflict>) 
         let open: bool = tx.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM {CONFLICTS_TABLE} WHERE table_name = ?1 \
-                 AND index_name = ?2 AND loser_pks = ?3 AND claim_hlc = ?4 AND resolved IS NULL)"
+                 AND index_name = ?2 AND loser_pks = ?3 AND claim_hlc = ?4 \
+                 AND claim_digest = ?5 AND resolved IS NULL)"
             ),
             (
                 &key.table_name,
                 &key.index_name,
                 &key.loser_pks,
                 &key.claim_hlc,
+                &key.claim_digest,
             ),
             |row| row.get(0),
         )?;

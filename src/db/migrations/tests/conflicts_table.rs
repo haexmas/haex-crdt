@@ -44,6 +44,7 @@ fn a_fresh_store_has_the_conflict_table_with_crdt_triggers() {
             column("index_name", true, None, 2),
             column("loser_pks", true, None, 3),
             column("claim_hlc", true, None, 4),
+            column("claim_digest", true, None, 5),
             column("winner_pks", true, None, 0),
             column("displaced", true, None, 0),
             column("resolved", false, None, 0),

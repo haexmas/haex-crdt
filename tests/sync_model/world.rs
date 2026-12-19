@@ -48,9 +48,8 @@ impl World {
     /// holds since the write; a clear's HLC is new when it is first seen.
     fn record_clears(&mut self, replica: usize) {
         for (row, hlc) in self.replicas[replica].clears() {
-            if self.written.insert(hlc.clone()) {
-                self.cleared.insert((row, hlc));
-            }
+            self.written.insert(hlc.clone());
+            self.cleared.insert((row, hlc));
         }
     }
 
@@ -69,7 +68,7 @@ impl World {
             }
             // (loser row, column, HLC of the displaced value)
             let mut displaced: Vec<(String, String, String)> = Vec::new();
-            for [_, _, loser, _, _, cells] in &conflicts {
+            for [_, _, loser, _, _, _, cells] in &conflicts {
                 let cells: serde_json::Map<String, serde_json::Value> =
                     serde_json::from_str(cells).expect("displaced is a JSON object");
                 for (column, cell) in cells {
@@ -81,16 +80,13 @@ impl World {
             if distinct.len() != displaced.len() {
                 broken.push(format!("replica {index} holds one value in two conflicts"));
             }
-            // The clear of a row displaced a claim older than itself.
-            for (row, clear) in &self.cleared {
-                let found = displaced.iter().any(|(loser, column, hlc)| {
-                    loser == row && column == "slug" && hlc_is_newer(clear, hlc)
-                });
-                if !found {
-                    broken.push(format!(
-                        "replica {index} has no conflict for the clear of {row} at {clear}"
-                    ));
-                }
+            // Match each clear to a distinct displaced claim, newest eligible
+            // claim first. One old conflict cannot account for two clears.
+            let missing = missing_clear_conflicts(&self.cleared, &displaced);
+            for (row, clear) in missing {
+                broken.push(format!(
+                    "replica {index} has no conflict for the clear of {row} at {clear}"
+                ));
             }
         }
         broken
@@ -238,3 +234,34 @@ impl World {
             .collect()
     }
 }
+
+/// Finds clears that do not have a distinct, older displaced `slug` claim.
+fn missing_clear_conflicts(
+    cleared: &HashSet<(String, String)>,
+    displaced: &[(String, String, String)],
+) -> Vec<(String, String)> {
+    let mut clears: Vec<_> = cleared.iter().cloned().collect();
+    clears.sort_by(|(_, a), (_, b)| compare_hlc_strings(a, b));
+    let mut available = displaced.to_vec();
+    let mut missing = Vec::new();
+    for (row, clear) in clears {
+        let candidate = available
+            .iter()
+            .enumerate()
+            .filter(|(_, (loser, column, claim))| {
+                loser == &row && column == "slug" && hlc_is_newer(&clear, claim)
+            })
+            .max_by(|(_, (_, _, a)), (_, (_, _, b))| compare_hlc_strings(a, b))
+            .map(|(index, _)| index);
+        if let Some(index) = candidate {
+            available.remove(index);
+        } else {
+            missing.push((row, clear));
+        }
+    }
+    missing
+}
+
+#[cfg(test)]
+#[path = "world_tests.rs"]
+mod tests;

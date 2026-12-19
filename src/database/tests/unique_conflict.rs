@@ -259,6 +259,46 @@ fn the_older_claim_received_again_after_the_clear_changes_nothing() {
     nothing_held(&[&b]);
 }
 
+#[test]
+fn a_later_clear_requeues_earlier_conflicts_with_the_clear() {
+    let (a, b) = shared(NULLABLE);
+    claim_concurrently(&a, &b);
+    exchange(&a, &b);
+    assert_eq!(conflicts(&b).len(), 1);
+
+    write(&a, "UPDATE items SET slug = 't' WHERE id = 'x'");
+    write(&b, "INSERT INTO items (id, slug, n) VALUES ('z', 't', 0)");
+    let clear = own_changes(&a);
+    assert_eq!(apply(&b, clear).report.unique_cleared, 1);
+
+    let delivered = own_changes(&b);
+    let clear_delivery = delivered
+        .iter()
+        .find(|change| {
+            change.table_name == "items"
+                && change.row_pks.contains("\"x\"")
+                && change.column_name == "slug"
+                && change.value.is_null()
+        })
+        .expect("the second clear is queued")
+        .delivery_hlc()
+        .to_string();
+    let conflict_deliveries: HashSet<_> = delivered
+        .iter()
+        .filter(|change| {
+            change.table_name == CONFLICTS_TABLE
+                && change.row_pks.contains("\\\"x\\\"")
+                && ["winner_pks", "displaced"].contains(&change.column_name.as_str())
+        })
+        .map(ColumnChange::delivery_hlc)
+        .collect();
+
+    assert_eq!(
+        conflict_deliveries,
+        HashSet::from([clear_delivery.as_str()])
+    );
+}
+
 /// `b` moves the value `x` from row `x` to row `y` in two transactions;
 /// `a` receives the second one first. No store clears anything: the
 /// release arrives and frees the value.

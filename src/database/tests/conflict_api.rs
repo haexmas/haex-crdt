@@ -99,7 +99,7 @@ fn a_read_returns_only_the_conflicts_of_the_tables_it_names() {
             column: "slug".into(),
             value: json!("s"),
             hlc: claim.hlc_timestamp.clone(),
-            signature: claim.sig.as_ref().and_then(|s| s.as_str()).map(Into::into),
+            signature: claim.sig.clone(),
         }]
     );
     assert_eq!(b.db.conflicts(&BOTH).unwrap().len(), 2);

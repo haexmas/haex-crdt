@@ -243,7 +243,7 @@ fn reads_conflicts(context: &AuthContext<'_>) -> bool {
     matches!(
         context.action,
         AuthAction::Read { table_name, .. } if table_name.eq_ignore_ascii_case(CONFLICTS_TABLE)
-    ) && !context.accessor.is_some_and(is_crdt_trigger)
+    )
 }
 
 fn is_crate_table(name: &str) -> bool {

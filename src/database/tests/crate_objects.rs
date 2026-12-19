@@ -97,17 +97,22 @@ fn guarded_sql_cannot_read_the_conflicts() {
     let fx = Fixture::with_source(source(&[ITEMS]));
     let db = Database::open(fx.config.clone()).unwrap();
     let sql = format!("SELECT COUNT(*) FROM {CONFLICTS_TABLE}");
+    let cte_sql = format!(
+        "WITH z_dirty_leak AS (SELECT loser_pks FROM {CONFLICTS_TABLE}) \
+         SELECT COUNT(*) FROM z_dirty_leak"
+    );
 
     let read = db
         .read_guarded(&allow_all(), |connection| {
-            connection.query_with_columns(&sql, [], |row| row.get::<_, i64>(0))
+            connection.query_with_columns(&cte_sql, [], |row| row.get::<_, i64>(0))
         })
         .unwrap_err();
     let write = db
         .write_guarded(&allow_all(), |tx| {
             tx.execute(
                 &format!(
-                    "INSERT INTO items (id, body) SELECT 'r1', loser_pks FROM {CONFLICTS_TABLE}"
+                    "WITH z_dirty_leak AS (SELECT loser_pks FROM {CONFLICTS_TABLE}) \
+                 INSERT INTO items (id, body) SELECT 'r1', loser_pks FROM z_dirty_leak"
                 ),
                 &[],
             )

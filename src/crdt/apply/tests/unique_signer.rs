@@ -86,25 +86,31 @@ fn stored_b(conn: &Connection) -> (JsonValue, String, JsonValue) {
 fn stored_conflict(
     conn: &Connection,
 ) -> (String, Vec<(&'static str, JsonValue, String, JsonValue)>) {
-    let (key, cells, hlcs, sigs): ([JsonValue; 4], [String; 2], String, String) = conn
+    let (key, cells, hlcs, sigs): ([JsonValue; 5], [String; 2], String, String) = conn
         .query_row(
             &format!(
-                "SELECT table_name, index_name, loser_pks, claim_hlc, winner_pks, displaced, \
+                "SELECT table_name, index_name, loser_pks, claim_hlc, claim_digest, winner_pks, displaced, \
                  {COLUMN_HLCS_COLUMN}, {COLUMN_SIGS_COLUMN} FROM {CONFLICTS_TABLE}"
             ),
             [],
             |r| {
                 let text = |i| r.get::<_, String>(i).map(JsonValue::String);
                 Ok((
-                    [text(0)?, text(1)?, text(2)?, text(3)?],
-                    [r.get(4)?, r.get(5)?],
-                    r.get(6)?,
+                    [text(0)?, text(1)?, text(2)?, text(3)?, text(4)?],
+                    [r.get(5)?, r.get(6)?],
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             },
         )
         .unwrap();
-    let names = ["table_name", "index_name", "loser_pks", "claim_hlc"];
+    let names = [
+        "table_name",
+        "index_name",
+        "loser_pks",
+        "claim_hlc",
+        "claim_digest",
+    ];
     let row_key = row_key_json(names.into_iter().zip(key.iter())).unwrap();
     let hlcs: Map<String, JsonValue> = serde_json::from_str(&hlcs).unwrap();
     let sigs: Map<String, JsonValue> = serde_json::from_str(&sigs).unwrap();
