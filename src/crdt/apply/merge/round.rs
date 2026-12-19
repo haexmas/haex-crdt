@@ -108,7 +108,10 @@ impl Merges {
         survivor: &str,
     ) -> Result<bool> {
         let Some(survivor) = last_survivor(tx, table, survivor)? else {
-            return Ok(false);
+            return Err(DatabaseError::ValidationError {
+                reason: format!("merge survivor for {table} is not available yet"),
+            }
+            .into());
         };
         if &survivor == key || !self.absorb(tx, table, key, &survivor)? {
             return Ok(false);
