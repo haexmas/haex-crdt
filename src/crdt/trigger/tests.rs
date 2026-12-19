@@ -10,6 +10,7 @@ mod firing;
 mod key_rules;
 mod no_sync;
 mod null_column_hlcs;
+mod unique_rules;
 mod upsert_dirty_conflict;
 
 use super::*;

@@ -1,7 +1,8 @@
 //! Open lifecycle step 6: rows the bootstrap hook writes before the HLC
 //! exists are stamped with an HLC and a full column-HLC map, so the scanner
 //! ships them whole. Shape mirrors haex-vault's device registry, the row that
-//! motivated the pass.
+//! motivated the pass; its unique device id admits `NULL`, so a collision on
+//! it has a resolution and the table passes setup.
 
 use std::collections::BTreeSet;
 
@@ -15,7 +16,7 @@ use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
 
 const KNOWN_DEVICES: &str = "CREATE TABLE known_devices (
     installation_uuid TEXT PRIMARY KEY NOT NULL,
-    vault_device_uuid TEXT NOT NULL UNIQUE,
+    vault_device_uuid TEXT UNIQUE,
     alias TEXT,
     first_seen TEXT NOT NULL,
     local_note_no_sync TEXT

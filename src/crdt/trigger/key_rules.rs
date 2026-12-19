@@ -1,9 +1,10 @@
-//! The rules a synced table's key must meet, checked at every trigger setup
-//! and on every open.
+//! The rules a synced table's key and `UNIQUE` indexes must meet, checked
+//! at every trigger setup and on every open.
 
 use rusqlite::{Connection, Result as RusqliteResult};
 
-use super::{ColumnInfo, CrdtSetupError};
+use super::{ColumnInfo, CrdtSetupError, UniqueIndexReason};
+use crate::crdt::unique_index::unique_indexes;
 
 /// Checks that `table_name`, with the columns `columns`, has a primary key
 /// and that no key column admits `NULL`, and returns the key's columns in
@@ -36,6 +37,35 @@ pub(crate) fn check_primary_key(
         }
     }
     Ok(pks)
+}
+
+/// Checks that every `UNIQUE` index of `table_name` other than its key can
+/// resolve a collision of two stores: a plain index needs a nullable column
+/// whose claim can be cleared, or a name ending in `_merge` so the rows
+/// merge. A partial or expression index is refused either way: a `NULL`
+/// cannot be relied on to end a collision there. Runs where
+/// [`check_primary_key`] runs.
+pub(crate) fn check_unique_indexes(
+    conn: &Connection,
+    table_name: &str,
+) -> Result<(), CrdtSetupError> {
+    for index in unique_indexes(conn, table_name)? {
+        let reason = if index.partial {
+            UniqueIndexReason::Partial
+        } else if index.has_expression {
+            UniqueIndexReason::Expression
+        } else if !index.is_merge && index.nullable.is_empty() {
+            UniqueIndexReason::NotNullWithoutMerge
+        } else {
+            continue;
+        };
+        return Err(CrdtSetupError::UniqueIndexUnresolvable {
+            table_name: table_name.to_string(),
+            index_name: index.name,
+            reason,
+        });
+    }
+    Ok(())
 }
 
 /// Whether the key column `key` of `table_name` admits `NULL`. A `WITHOUT

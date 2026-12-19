@@ -23,6 +23,7 @@ use crate::crdt::columns::{
 };
 use rusqlite::{Connection, Result as RusqliteResult, Row, Transaction};
 use serde::Serialize;
+use std::fmt;
 use thiserror::Error;
 
 /// Prefix of every trigger the crate installs.
@@ -66,9 +67,49 @@ pub enum CrdtSetupError {
         column_name: String,
     },
 
+    /// A `UNIQUE` index other than the key whose collisions the crate cannot
+    /// resolve: no column of it can be cleared and it is no merge index, or
+    /// it is partial or covers an expression. Two stores could then hold a
+    /// collision on it for good.
+    #[error("UNIQUE index '{index_name}' of table '{table_name}' cannot be synced: {reason}")]
+    UniqueIndexUnresolvable {
+        table_name: String,
+        index_name: String,
+        reason: UniqueIndexReason,
+    },
+
     /// A table column name would be unsafe to interpolate into trigger SQL.
     #[error("column '{name}' is not a safe SQL identifier")]
     UnsafeIdentifier { name: String },
+}
+
+/// Why a `UNIQUE` index cannot be synced; see
+/// [`CrdtSetupError::UniqueIndexUnresolvable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UniqueIndexReason {
+    /// All columns are `NOT NULL` and the name does not end in `_merge`.
+    NotNullWithoutMerge,
+    /// The index has a `WHERE` clause.
+    Partial,
+    /// The index covers an expression.
+    Expression,
+}
+
+impl fmt::Display for UniqueIndexReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            UniqueIndexReason::NotNullWithoutMerge => {
+                "all its columns are NOT NULL, so no claim can be cleared; move the columns \
+                 into the primary key, make one of them nullable, or declare the index as \
+                 `CREATE UNIQUE INDEX <name>_merge` to merge colliding rows \
+                 (an inline UNIQUE cannot be a merge index)"
+            }
+            UniqueIndexReason::Partial => "it has a WHERE clause, so a NULL cannot end a collision",
+            UniqueIndexReason::Expression => {
+                "it covers an expression, so a NULL cannot end a collision"
+            }
+        })
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +179,9 @@ pub fn is_safe_identifier(name: &str) -> bool {
 /// which admits `NULL`: a `NULL` names no row. Key columns may hold user
 /// data or references to other rows; the key's values travel as the crate
 /// ships them, and hiding them from a sync server is the transport's task.
+/// Every `UNIQUE` index other than the key must have a resolution: a
+/// nullable column, or a name ending in `_merge`; partial and expression
+/// `UNIQUE` indexes are refused.
 ///
 /// The BEFORE-DELETE trigger records the delete as an event row in
 /// [`DELETED_ROWS_TABLE`] on every hard-delete; that table itself is exempt
@@ -161,6 +205,7 @@ pub fn setup_triggers_for_table(
     }
 
     let pks = check_primary_key(tx, table_name, &columns)?;
+    check_unique_indexes(tx, table_name)?;
 
     // D-4 (revised): skip PKs and `_no_sync` columns — a column that never
     // ships must not advance the row's bookkeeping either, or writing it
@@ -371,7 +416,7 @@ pub(crate) fn has_all_triggers(conn: &Connection, table_name: &str) -> rusqlite:
 mod key_rules;
 mod sql;
 
-pub(crate) use key_rules::check_primary_key;
+pub(crate) use key_rules::{check_primary_key, check_unique_indexes};
 use sql::{
     drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,
     generate_update_trigger_sql,

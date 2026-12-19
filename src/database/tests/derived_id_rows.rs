@@ -1,6 +1,8 @@
 //! Derived ids in a store (spec 005): a migration re-keys a table with
 //! existing rows to a derived id, and stores that create the same natural
-//! key concurrently land on one row.
+//! key concurrently land on one row. The natural key is a merge index
+//! (`_merge`): setup refuses a `UNIQUE` index of `NOT NULL` columns under any
+//! other name, and rows under one derived id never collide on it.
 
 use rusqlite::types::Value;
 use serde_json::{Map, Value as JsonValue};
@@ -27,7 +29,9 @@ fn rekey() -> (&'static str, String) {
     (
         "0002_prefs_id",
         format!(
-            "CREATE TABLE prefs_new (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL UNIQUE, value TEXT);
+            "CREATE TABLE prefs_new (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, value TEXT);
+--> statement-breakpoint
+             CREATE UNIQUE INDEX prefs_name_merge ON prefs_new (name);
 --> statement-breakpoint
              INSERT INTO prefs_new (id, name, value, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN})
                SELECT crdt_derived_id('{NS}', name), name, value, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}
@@ -197,7 +201,9 @@ fn an_empty_store_receives_the_rows_of_a_rebuilt_table_whole() {
 const SETTINGS: (&str, &str) = (
     "0001_settings",
     "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, device TEXT NOT NULL, \
-     name TEXT NOT NULL, value TEXT, UNIQUE (device, name));",
+     name TEXT NOT NULL, value TEXT);
+--> statement-breakpoint
+     CREATE UNIQUE INDEX items_device_name_merge ON items (device, name);",
 );
 
 fn set(db: &Database, value: &str) {

@@ -2,17 +2,17 @@
 //! claim keeps the value and the older one is cleared on every store; a
 //! store that meets the newer claim first holds it until the clear arrives.
 //! A value moved between rows in two transactions arrives without a clear.
-//! A `NOT NULL` column cannot be cleared, so its collision stays held.
+//! A `NOT NULL` column cannot be cleared, so setup refuses its index.
 //!
 //! Other index shapes (several indexes, composite, partial, expression) are
 //! in `unique_index_shapes`.
 
 use super::super::*;
 use super::{source, Fixture};
-use crate::crdt::apply::ConstraintKind;
 use crate::crdt::scanner::{ColumnChange, ScanFilters};
+use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
+use crate::db::error::DatabaseError;
 use crate::ApplyOutcome;
-use crate::HeldReason;
 
 pub(super) type Schema = (&'static str, &'static str);
 
@@ -213,31 +213,25 @@ fn a_value_moved_between_rows_arrives_without_a_clear() {
     }
 }
 
+/// Spec 004 held such a collision for good; spec 011 (FR-003, FR-015)
+/// refuses the index at setup instead.
 #[test]
-fn a_collision_on_a_not_null_unique_column_stays_held() {
-    let (a, b) = shared(NOT_NULL);
-    claim_concurrently(&a, &b);
+fn a_not_null_unique_column_is_refused_at_setup() {
+    let err = Database::open(Fixture::with_source(source(&[NOT_NULL])).config)
+        .err()
+        .expect("the open must fail");
 
-    let cleared = exchange(&a, &b);
-
-    assert_eq!(
-        rows(&a),
-        vec![row("x", Some("s"), 1), row("y", Some("y"), 0)]
+    assert!(
+        matches!(
+            &err,
+            Error::Database(DatabaseError::CrdtSetup(
+                CrdtSetupError::UniqueIndexUnresolvable {
+                    table_name,
+                    reason: UniqueIndexReason::NotNullWithoutMerge,
+                    ..
+                }
+            )) if table_name == "items"
+        ),
+        "{err:?}"
     );
-    assert_eq!(
-        rows(&b),
-        vec![row("x", Some("x"), 0), row("y", Some("s"), 2)]
-    );
-    assert_eq!(cleared, (0, 0));
-    for store in [&a, &b] {
-        let held = store.held_groups().unwrap();
-        assert_eq!(held.len(), 1);
-        assert_eq!(
-            held[0].reason,
-            HeldReason::Constraint {
-                table: "items".into(),
-                kind: ConstraintKind::Unique,
-            }
-        );
-    }
 }

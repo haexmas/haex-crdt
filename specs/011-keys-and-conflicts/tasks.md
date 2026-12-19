@@ -100,7 +100,7 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 5
 
-- [ ] T009 [P] [US5] New `src/crdt/trigger/tests/unique_rules.rs`, one test per row of the setup table in
+- [x] T009 [P] [US5] New `src/crdt/trigger/tests/unique_rules.rs`, one test per row of the setup table in
   [data-model.md](data-model.md): plain with a nullable column → sets up; all `NOT NULL` named `..._merge` → sets up;
   all `NOT NULL` other name, including an inline `UNIQUE` → `UniqueIndexUnresolvable` with
   `UniqueIndexReason::NotNullWithoutMerge`; nullable named `_merge` → sets up; partial → `Partial`; expression →
@@ -109,15 +109,15 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 5
 
-- [ ] T010 [US5] Add `CrdtSetupError::UniqueIndexUnresolvable { table_name, index_name, reason }` and
+- [x] T010 [US5] Add `CrdtSetupError::UniqueIndexUnresolvable { table_name, index_name, reason }` and
   `UniqueIndexReason { NotNullWithoutMerge, Partial, Expression }` in `src/crdt/trigger/mod.rs`, exported from
   `src/lib.rs`. The message for `NotNullWithoutMerge` says to move the columns into the key, make one nullable, or
   declare `CREATE UNIQUE INDEX <name>_merge`, and that an inline `UNIQUE` cannot be a merge index. The commit that
   makes setup refuse these tables (T010 with T011) is `feat(setup)!: ...` with a `BREAKING CHANGE:` footer.
-- [ ] T011 [US5] Implement `check_unique_indexes` in `src/crdt/trigger/key_rules.rs` on top of
+- [x] T011 [US5] Implement `check_unique_indexes` in `src/crdt/trigger/key_rules.rs` on top of
   `src/crdt/unique_index.rs`, and call it right after `check_primary_key` in `src/db/init.rs`
   (`ensure_triggers_for_all_tables`) and in the trigger setup.
-- [ ] T012 [US5] Sweep the test schemas the new rule refuses: run `cargo test --all-features`, and for each failing
+- [x] T012 [US5] Sweep the test schemas the new rule refuses: run `cargo test --all-features`, and for each failing
   schema with an unresolvable `UNIQUE` index keep the test's intent by moving the columns into the key, making one
   nullable, or naming the index `_merge` (candidates: `src/database/tests/held_constraint.rs`, `held_lifecycle.rs`,
   `held_unique_delete.rs`, `derived_id_rows.rs`, `insert_replace.rs`, `install_crdt.rs`, `write.rs`, `stamp.rs`,
