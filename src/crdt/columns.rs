@@ -58,6 +58,11 @@ pub const DELETED_ROWS_TABLE: &str = "haex_deleted_rows";
 /// crate table, so every store holds the same conflicts.
 pub const CONFLICTS_TABLE: &str = "haex_conflicts";
 
+/// Merge records (spec 011): one row per row a merge index merged into a
+/// survivor, naming both by their canonical row keys. A synced crate table,
+/// so every store moves the merged row and redirects its late changes.
+pub const MERGED_ROWS_TABLE: &str = "haex_merged_rows";
+
 /// UDF that returns a fresh UUIDv4, exposed on every SQLCipher connection.
 pub const UUID_FUNCTION_NAME: &str = "gen_uuid";
 
