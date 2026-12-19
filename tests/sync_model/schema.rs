@@ -8,12 +8,14 @@
 //! - `attachments`: a BLOB primary key, an `owner` two stores may set
 //!   apart for one key, and a BLOB value that can be empty, which is not
 //!   the same as NULL.
+//! - `note_tags`: a join table keyed by the note and the tag it joins, both
+//!   foreign keys with `ON DELETE CASCADE`, and a nullable `label`.
 
 use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::Row;
 
 /// The consumer migrations, one statement each.
-pub const MIGRATIONS: [(&str, &str); 3] = [
+pub const MIGRATIONS: [(&str, &str); 4] = [
     (
         "0001_notes",
         "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, n INTEGER, \
@@ -29,16 +31,27 @@ pub const MIGRATIONS: [(&str, &str); 3] = [
         "CREATE TABLE attachments (hash BLOB PRIMARY KEY NOT NULL, owner TEXT NOT NULL, \
          body BLOB, size INTEGER);",
     ),
+    (
+        "0004_note_tags",
+        "CREATE TABLE note_tags (\
+         note_id TEXT NOT NULL REFERENCES notes(id) ON DELETE CASCADE, \
+         tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE, \
+         label TEXT, PRIMARY KEY (note_id, tag_id));",
+    ),
 ];
 
 /// Every synced table with the query that reads all its rows in a fixed
 /// order.
-pub const TABLES: [(&str, &str); 3] = [
+pub const TABLES: [(&str, &str); 4] = [
     ("notes", "SELECT id, title, n, slug FROM notes ORDER BY id"),
     ("tags", "SELECT id, note_id, label FROM tags ORDER BY id"),
     (
         "attachments",
         "SELECT hash, owner, body, size FROM attachments ORDER BY hash",
+    ),
+    (
+        "note_tags",
+        "SELECT note_id, tag_id, label FROM note_tags ORDER BY note_id, tag_id",
     ),
 ];
 

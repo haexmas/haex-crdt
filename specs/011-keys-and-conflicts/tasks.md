@@ -84,7 +84,7 @@ values (quickstart scenario 1).
   is the transport's task. This commit is `feat(setup)!: ...` with a `BREAKING CHANGE:` footer (FR-017).
 - [x] T007 [US1] Update `src/database/tests/key_rules_on_open.rs` to the new rule (composite and foreign keys open, a
   nullable key column still fails the open).
-- [ ] T008 [US1] Add a composite-key join table to the sync model: `tests/sync_model/schema.rs` (`MIGRATIONS`, `TABLES`)
+- [x] T008 [US1] Add a composite-key join table to the sync model: `tests/sync_model/schema.rs` (`MIGRATIONS`, `TABLES`)
   and operations inserting, editing and deleting join rows in `tests/sync_model/ops.rs`; run
   `cargo test --test sync_model`.
 

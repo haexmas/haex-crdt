@@ -94,6 +94,11 @@ pub fn seed() -> Vec<Op> {
         note: id,
         label: 0,
     });
+    let join = Op::Join {
+        note: 0,
+        tag: 0,
+        label: Some(0),
+    };
     let slug = Op::SetSlug {
         id: 0,
         slug: Some(0),
@@ -105,7 +110,7 @@ pub fn seed() -> Vec<Op> {
     });
     notes
         .chain(tags)
-        .chain(std::iter::once(slug))
+        .chain([join, slug])
         .chain(attachments)
         .collect()
 }
