@@ -12,6 +12,7 @@
 //! needs to correlate a skip back to its own bookkeeping (e.g. a recovery
 //! marker keyed by row identity).
 
+use crate::crdt::apply::conflict::OpenedConflict;
 use crate::crdt::hold::GroupOutcome;
 
 /// Per-call apply outcome. All fields count individual `ColumnChange` records
@@ -94,6 +95,10 @@ pub struct ApplyOutcome {
     /// The transaction groups this call held, released, discarded or
     /// refused (spec 002).
     pub groups: GroupOutcome,
+    /// Conflicts that became open on this store during this call, detected
+    /// here or received (spec 011). A conflict resolved before the call
+    /// ends is not among them.
+    pub conflicts: Vec<OpenedConflict>,
 }
 
 impl ApplyOutcome {

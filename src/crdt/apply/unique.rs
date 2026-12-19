@@ -18,6 +18,9 @@
 //! claiming it before its release arrives, and a clear stamped now would
 //! override that release.
 //!
+//! The clear records the values it displaced as a conflict ([`super::conflict`])
+//! in the same local write, so the two travel together.
+//!
 //! A claim can only be cleared through a nullable column, since `NULL`s
 //! never collide. An index whose columns are all `NOT NULL`, a partial
 //! index and an expression index are left alone: their collision keeps
@@ -28,15 +31,16 @@ use rusqlite::types::Value as SqlValue;
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
+use crate::crdt::apply::conflict::{DisplacedCell, DisplacedClaim};
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::row::parse_column_hlcs;
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
 use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
-use crate::db::core::ValueConverter;
+use crate::db::core::{convert_value_ref_to_json, ValueConverter};
 use crate::error::Result;
 use crate::signature::SignatureProvider;
 
@@ -47,6 +51,8 @@ pub(super) struct Cleared {
     /// to be stamped as a local write, newer than `newest_seen`.
     pub columns: Vec<String>,
     pub newest_seen: Option<String>,
+    /// One per resolved index: the claim the clear displaced.
+    pub displaced: Vec<DisplacedClaim>,
 }
 
 /// Resolves the collision that refused `plan` on one of its table's
@@ -66,7 +72,7 @@ pub(super) fn resolve(
         let Some(claim) = incoming_claim(tx, plan, &index)? else {
             continue;
         };
-        let Some(holder) = holder_of(tx, plan, &index, &claim.values)? else {
+        let Some(holder) = holder_of(tx, plan, &index, &claim.values())? else {
             continue;
         };
         if index.nullable.is_empty() {
@@ -95,6 +101,16 @@ pub(super) fn resolve(
         if incoming_wins {
             return Ok(false);
         }
+        cleared.displaced.push(DisplacedClaim {
+            index_name: index.name.clone(),
+            winner_pks: holder.row_key,
+            cells: claim
+                .cells
+                .into_iter()
+                .filter(|cell| index.nullable.contains(&cell.column))
+                .collect(),
+            claim_hlc: claim.hlc,
+        });
         for staged in plan.staged.iter_mut() {
             if index.nullable.contains(&staged.change.column_name) {
                 staged.value = SqlValue::Null;
@@ -127,24 +143,20 @@ pub(super) fn resolve(
 
 /// Sets the cleared columns of the written row to `NULL`, stamps them as a
 /// write of this store and signs them with `signer`; see [`Cleared`].
-/// Returns how many cells it cleared.
+/// Returns the stamp, for the conflicts the clear records, or `None` if it
+/// cleared nothing.
 pub(super) fn stamp_cleared(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
     signer: &dyn SignatureProvider,
     plan: &PlannedWrite<'_>,
-    cleared: Cleared,
-) -> Result<usize> {
-    let Some(newest_seen) = cleared.newest_seen else {
-        return Ok(0);
+    cleared: &Cleared,
+) -> Result<Option<LocalStamp>> {
+    let Some(newest_seen) = &cleared.newest_seen else {
+        return Ok(None);
     };
-    let stamp = LocalStamp::after(tx, hlc_service, &newest_seen)?;
-    let row_key = row_key_json(
-        plan.schema
-            .iter()
-            .filter(|c| c.is_pk)
-            .filter_map(|c| Some((c.name.as_str(), plan.row_pks.get(&c.name)?))),
-    )?;
+    let stamp = LocalStamp::after(tx, hlc_service, newest_seen)?;
+    let row_key = written_row_key(tx, plan)?;
     let row = LocalRow {
         table_name: plan.table_name,
         row_key: &row_key,
@@ -159,15 +171,49 @@ pub(super) fn stamp_cleared(
         .map(|column| (column.clone(), SqlValue::Null))
         .collect();
     write_local_cells(tx, signer, &row, &cells, &stamp)?;
-    Ok(cells.len())
+    Ok(Some(stamp))
 }
 
-/// The values `plan` writes into `index`'s columns, and the HLC of that
+/// The canonical row key as SQLite stored it after applying `plan`.
+pub(super) fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> Result<String> {
+    let keys: Vec<_> = plan.schema.iter().filter(|column| column.is_pk).collect();
+    let columns = keys
+        .iter()
+        .map(|column| format!("\"{}\"", column.name.replace('\"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {columns} FROM \"{}\" WHERE {} LIMIT 1",
+        plan.table_name, plan.where_clause
+    );
+    let params = ValueConverter::convert_params(&plan.pk_values)?;
+    let values: Vec<SqlValue> =
+        tx.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+            (0..keys.len()).map(|index| row.get(index)).collect()
+        })?;
+    let values: Vec<JsonValue> = values
+        .iter()
+        .map(ValueConverter::rusqlite_value_to_json)
+        .collect();
+    Ok(row_key_json(
+        keys.iter()
+            .map(|column| column.name.as_str())
+            .zip(values.iter()),
+    )?)
+}
+
+/// The cells `plan` writes into `index`'s columns, and the HLC of that
 /// claim; `None` if the write claims nothing there (it touches none of the
 /// columns, or one of them stays `NULL`).
 struct Claim {
-    values: Vec<SqlValue>,
+    cells: Vec<DisplacedCell>,
     hlc: String,
+}
+
+impl Claim {
+    fn values(&self) -> Vec<SqlValue> {
+        self.cells.iter().map(|cell| cell.value.clone()).collect()
+    }
 }
 
 fn incoming_claim(
@@ -175,8 +221,7 @@ fn incoming_claim(
     plan: &PlannedWrite<'_>,
     index: &UniqueIndex,
 ) -> Result<Option<Claim>> {
-    let mut values = Vec::with_capacity(index.columns.len());
-    let mut hlcs: Vec<String> = Vec::new();
+    let mut cells = Vec::with_capacity(index.columns.len());
     for column in &index.columns {
         if plan.unique_clear_columns.contains(&column.name) {
             return Ok(None);
@@ -185,62 +230,74 @@ fn incoming_claim(
             .staged
             .iter()
             .find(|s| s.change.column_name == column.name);
-        let value = match staged {
-            Some(staged) => {
-                hlcs.push(staged.change.hlc_timestamp.clone());
-                staged.value.clone()
-            }
-            None if plan.exists => {
-                let (value, hlc) = stored_cell(tx, plan, &column.name)?;
-                hlcs.extend(hlc);
-                value
-            }
-            None if plan.exists => unreachable!("existing unstaged columns are read above"),
-            None => match plan.row_pks.get(&column.name) {
-                Some(value) => ValueConverter::convert_params(std::slice::from_ref(value))?
-                    .into_iter()
-                    .next()
-                    .unwrap_or(SqlValue::Null),
-                None => SqlValue::Null,
+        let cell = match staged {
+            Some(staged) => DisplacedCell {
+                column: column.name.clone(),
+                value: staged.value.clone(),
+                hlc: Some(staged.change.hlc_timestamp.clone()),
+                sig: staged.change.sig.clone(),
+            },
+            None if plan.exists => stored_cell(tx, plan, &column.name)?,
+            None => DisplacedCell {
+                column: column.name.clone(),
+                value: match plan.row_pks.get(&column.name) {
+                    Some(value) => ValueConverter::convert_params(std::slice::from_ref(value))?
+                        .into_iter()
+                        .next()
+                        .unwrap_or(SqlValue::Null),
+                    None => SqlValue::Null,
+                },
+                hlc: None,
+                sig: None,
             },
         };
-        if value == SqlValue::Null {
+        if cell.value == SqlValue::Null {
             return Ok(None);
         }
-        values.push(value);
+        cells.push(cell);
     }
-    Ok(hlc_max(hlcs.iter().map(String::as_str)).map(|hlc| Claim {
-        values,
-        hlc: hlc.to_string(),
-    }))
+    let hlc = hlc_max(cells.iter().filter_map(|cell| cell.hlc.as_deref())).map(str::to_string);
+    Ok(hlc.map(|hlc| Claim { cells, hlc }))
 }
 
-/// The stored value of `column` in the row `plan` writes, with the HLC the
-/// scanner ships for it.
+/// The stored cell `column` of the row `plan` writes, with the HLC the
+/// scanner ships for it and its signature.
 fn stored_cell(
     tx: &Transaction<'_>,
     plan: &PlannedWrite<'_>,
     column: &str,
-) -> Result<(SqlValue, Option<String>)> {
+) -> Result<DisplacedCell> {
     let params = ValueConverter::convert_params(&plan.pk_values)?;
     let refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
-    let (value, row_hlc, map): (SqlValue, Option<String>, Option<String>) = tx.query_row(
-        &format!(
-            "SELECT \"{column}\", {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN} FROM \"{}\" WHERE {}",
-            plan.table_name, plan.where_clause
-        ),
-        refs.as_slice(),
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
+    let (value, row_hlc, map, sigs): (SqlValue, Option<String>, Option<String>, Option<String>) =
+        tx.query_row(
+            &format!(
+                "SELECT \"{column}\", {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}, \
+                 {COLUMN_SIGS_COLUMN} FROM \"{}\" WHERE {}",
+                plan.table_name, plan.where_clause
+            ),
+            refs.as_slice(),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )?;
     let map = parse_column_hlcs(map.as_deref(), plan.table_name)?;
     let own = map.get(column).and_then(JsonValue::as_str);
     let hlc = shipped_hlc(own, row_hlc.as_deref(), map.is_empty()).map(str::to_string);
-    Ok((value, hlc))
+    let sig = sigs
+        .and_then(|sigs| serde_json::from_str::<serde_json::Map<String, JsonValue>>(&sigs).ok())
+        .and_then(|mut sigs| sigs.remove(column))
+        .filter(|sig| !sig.is_null());
+    Ok(DisplacedCell {
+        column: column.to_string(),
+        value,
+        hlc,
+        sig,
+    })
 }
 
-/// Another row holding `values` in `index`'s columns, by the HLC of its
-/// claim (`None` if it carries none).
+/// Another row holding `values` in `index`'s columns: its canonical row key
+/// and the HLC of its claim (`None` if it carries none).
 struct Holder {
+    row_key: String,
     claim_hlc: Option<String>,
 }
 
@@ -263,8 +320,18 @@ fn holder_of(
             )
         })
         .collect();
+    let keys: Vec<&str> = plan
+        .schema
+        .iter()
+        .filter(|c| c.is_pk)
+        .map(|c| c.name.as_str())
+        .collect();
+    let key_list: String = keys
+        .iter()
+        .map(|key| format!(", {}", quote_identifier(key)))
+        .collect();
     let sql = format!(
-        "SELECT {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN} FROM \"{}\" \
+        "SELECT {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}{key_list} FROM \"{}\" \
          WHERE {} AND NOT ({}) LIMIT 1",
         plan.table_name,
         matches.join(" AND "),
@@ -274,12 +341,16 @@ fn holder_of(
     let mut params: Vec<&dyn ToSql> = values.iter().map(|v| v as &dyn ToSql).collect();
     params.extend(pk_params.iter().map(|v| v as &dyn ToSql));
     let found = tx.query_row(&sql, params.as_slice(), |row| {
+        let key_values = (0..keys.len())
+            .map(|i| Ok(convert_value_ref_to_json(row.get_ref(i + 2)?)))
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok((
             row.get::<_, Option<String>>(0)?,
             row.get::<_, Option<String>>(1)?,
+            key_values,
         ))
     });
-    let (row_hlc, map) = match found {
+    let (row_hlc, map, key_values) = match found {
         Ok(found) => found,
         Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
         Err(err) => return Err(err.into()),
@@ -290,7 +361,11 @@ fn holder_of(
         shipped_hlc(own, row_hlc.as_deref(), map.is_empty())
     }))
     .map(str::to_string);
-    Ok(Some(Holder { claim_hlc }))
+    let key_values = key_values
+        .into_iter()
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let row_key = row_key_json(keys.into_iter().zip(key_values.iter()))?;
+    Ok(Some(Holder { row_key, claim_hlc }))
 }
 
 fn quote_identifier(identifier: &str) -> String {

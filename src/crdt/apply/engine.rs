@@ -67,6 +67,7 @@ use rusqlite::{Connection, Transaction, TransactionBehavior};
 use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::attempt::write_ready;
+use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::phase::{fold_resend_deliveries, PlannedWrite};
@@ -191,6 +192,7 @@ pub(crate) fn run_batch(
         let (written, max) =
             write_ready(&tx, hlc_service, policy, &mut ready, &mut held, &mut budget)?;
         outcome = written;
+        conflict::keep_open(&tx, &mut outcome.conflicts)?;
         max_accepted_hlc = max;
         fold_resend_deliveries(&ready, &outcome, &mut max_accepted_hlc);
         settle(&tx, &ready, &held, &budget, &mut outcome)?;

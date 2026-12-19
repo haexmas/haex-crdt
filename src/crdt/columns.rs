@@ -53,6 +53,11 @@ pub const COLUMN_SIGS_COLUMN: &str = "haex_column_sigs_no_sync";
 /// so the scanner can propagate the delete on the next sync.
 pub const DELETED_ROWS_TABLE: &str = "haex_deleted_rows";
 
+/// Conflict table (spec 011): one row per collision on a `UNIQUE` index that
+/// is not a merge index, holding the values the clear displaced. A synced
+/// crate table, so every store holds the same conflicts.
+pub const CONFLICTS_TABLE: &str = "haex_conflicts";
+
 /// UDF that returns a fresh UUIDv4, exposed on every SQLCipher connection.
 pub const UUID_FUNCTION_NAME: &str = "gen_uuid";
 

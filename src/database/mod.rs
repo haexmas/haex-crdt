@@ -53,6 +53,7 @@
 //!    stamped the same way. Rows that already carry an HLC are left alone.
 
 pub mod config;
+mod conflicts;
 pub mod guard;
 mod held;
 mod install;

@@ -22,6 +22,7 @@ use serde_json::Value as JsonValue;
 use uhlc::Timestamp;
 
 use crate::crdt::apply::attempt::RowHold;
+use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::engine::plan_row_group;
 use crate::crdt::apply::policy::ApplyPolicy;
@@ -162,8 +163,21 @@ fn resolve_unique<'g>(
                             .to_string(),
                     })
                 })?;
-                outcome.report.unique_cleared +=
-                    unique::stamp_cleared(tx, hlc_service, signer, &plan, cleared)?;
+                if let Some(stamp) =
+                    unique::stamp_cleared(tx, hlc_service, signer, &plan, &cleared)?
+                {
+                    outcome.report.unique_cleared += cleared.columns.len();
+                    let loser_pks = unique::written_row_key(tx, &plan)?;
+                    conflict::record_conflicts(
+                        tx,
+                        signer,
+                        plan.table_name,
+                        &loser_pks,
+                        &stamp,
+                        cleared.displaced,
+                        &mut outcome.conflicts,
+                    )?;
+                }
                 return Ok(None);
             }
             (Attempt::Refused(again), _) if again.kind == ConstraintKind::Unique => {
@@ -253,6 +267,11 @@ fn attempt_inner<'g>(
             for s in &plan.staged {
                 fold_max_accepted_hlc(max_accepted_hlc, &s.change.hlc_timestamp);
             }
+            outcome.conflicts.extend(conflict::received(
+                plan.table_name,
+                plan.exists,
+                &plan.row_pks,
+            ));
             return Ok((Attempt::Written, Some(plan)));
         }
         WriteOutcome::SqlFailure(error) => error,

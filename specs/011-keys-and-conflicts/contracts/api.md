@@ -64,6 +64,7 @@ pub struct ConflictKey {
     pub index_name: String,
     pub loser_pks: String,   // canonical row key (JSON object)
     pub claim_hlc: String,
+    pub claim_digest: String, // SHA-256 of canonical displaced-cell JSON
 }
 
 pub struct Conflict {
@@ -77,7 +78,7 @@ pub struct DisplacedValue {
     pub column: String,
     pub value: serde_json::Value,   // spelled as the crate spells values (BLOB as {"$blob_hex": ...})
     pub hlc: String,
-    pub signature: Option<String>,
+    pub signature: Option<serde_json::Value>, // provider-owned JSON signature
 }
 
 impl Database {

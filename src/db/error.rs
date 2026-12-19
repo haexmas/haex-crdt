@@ -194,6 +194,12 @@ pub enum DatabaseError {
     /// count.
     #[error("Foreign key check failed in tables {tables:?}")]
     ForeignKeyCheckFailed { tables: Vec<String> },
+
+    /// [`crate::Database::resolve_conflict`] was asked to resolve a
+    /// conflict of a table not among the tables named with it; nothing
+    /// changed.
+    #[error("Conflict of table '{table_name}' is outside the tables named")]
+    ConflictOutOfScope { table_name: String },
 }
 
 impl DatabaseError {

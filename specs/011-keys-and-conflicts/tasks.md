@@ -137,36 +137,36 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 3
 
-- [ ] T013 [P] [US3] Extend `src/database/tests/unique_conflict.rs`: after spec 004's two-store collision both stores
+- [x] T013 [P] [US3] Extend `src/database/tests/unique_conflict.rs`: after spec 004's two-store collision both stores
   hold one identical open conflict (table, index, `loser_pks`, `claim_hlc`, `winner_pks`, displaced value with its HLC
   and signature); the scan ships the clear and the conflict under one transaction HLC; two stores that both detect the
   collision end with one conflict row; the two-transaction move of spec 004 US2 records none; replaying the older claim
   after the clear records none; a policy without `local_signer` records none; a receiving store whose policy holds the
   group that carries the clear holds the conflict with it, and after release holds both (FR-010).
-- [ ] T014 [P] [US3] New `src/database/tests/conflict_lifecycle.rs`: three stores; A resolves the conflict, then C's late
+- [x] T014 [P] [US3] New `src/database/tests/conflict_lifecycle.rs`: three stores; A resolves the conflict, then C's late
   detection arrives at A and B: it stays resolved everywhere; a new collision of the same row on the same index later
   opens a second conflict with another `claim_hlc`.
 
 ### Implementation for User Story 3
 
-- [ ] T015 [US3] Add `CONFLICTS_TABLE = "haex_conflicts"` in `src/crdt/columns.rs` beside `DELETED_ROWS_TABLE` and add
+- [x] T015 [US3] Add `CONFLICTS_TABLE = "haex_conflicts"` in `src/crdt/columns.rs` beside `DELETED_ROWS_TABLE` and add
   it to `is_crate_table` in `src/database/guard.rs`.
-- [ ] T016 [US3] New migration `src/db/migrations/sql/0007_conflicts.sql`, registered in
+- [x] T016 [US3] New migration `src/db/migrations/sql/0007_conflicts.sql`, registered in
   `src/db/migrations/bootstrap.rs` (`CRATE_MIGRATIONS`), creating exactly: `table_name TEXT NOT NULL`,
-  `index_name TEXT NOT NULL`, `loser_pks TEXT NOT NULL`, `claim_hlc TEXT NOT NULL`, `winner_pks TEXT NOT NULL`,
+  `index_name TEXT NOT NULL`, `loser_pks TEXT NOT NULL`, `claim_hlc TEXT NOT NULL`, `claim_digest TEXT NOT NULL`, `winner_pks TEXT NOT NULL`,
   `displaced TEXT NOT NULL`, `resolved TEXT` (nullable: "`NULL` while open"), `haex_hlc_no_sync TEXT`,
   `haex_column_hlcs_no_sync TEXT NOT NULL DEFAULT '{}'`, `haex_column_sigs_no_sync TEXT NOT NULL DEFAULT '{}'`,
-  `PRIMARY KEY (table_name, index_name, loser_pks, claim_hlc)`. Assert the table in `src/db/migrations/tests.rs`.
-- [ ] T017 [US3] In `src/crdt/apply/unique.rs` let `resolve` also capture what a conflict needs: the index name, the
+  `PRIMARY KEY (table_name, index_name, loser_pks, claim_hlc, claim_digest)`. Assert the table in `src/db/migrations/tests.rs`.
+- [x] T017 [US3] In `src/crdt/apply/unique.rs` let `resolve` also capture what a conflict needs: the index name, the
   claim HLC, the holder's canonical row key (`Holder` gains it) and the displaced cells with the HLC and signature they
   carried (staged cells from the incoming change, unstaged ones from `haex_column_sigs_no_sync`). `Cleared` holds one
   such entry per resolved index.
-- [ ] T018 [US3] New `src/crdt/apply/conflict.rs`: `record_conflicts` writes one `haex_conflicts` row per entry through
+- [x] T018 [US3] New `src/crdt/apply/conflict.rs`: `record_conflicts` writes one `haex_conflicts` row per entry through
   `src/crdt/apply/local_write.rs`, stamping and signing only the detection columns and never `resolved`
   (research R5), with `displaced` as a JSON object column → `{value, hlc, sig}`, values spelled as the crate spells
   them (`convert_value_ref_to_json`), under the clear's stamp and delivery HLC (research R6). Call it from
   `stamp_cleared`'s caller in `src/crdt/apply/phase.rs`.
-- [ ] T019 [US3] Sync model: after every scenario, every value a collision cleared is found in exactly one conflict on
+- [x] T019 [US3] Sync model: after every scenario, every value a collision cleared is found in exactly one conflict on
   every store (SC-002) — check in `tests/sync_model/world.rs`, reported from `tests/sync_model/main.rs`.
 
 ---
@@ -179,7 +179,7 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 4
 
-- [ ] T020 [P] [US4] New `src/database/tests/conflict_api.rs`: conflicts on two tables, a read naming one returns only
+- [x] T020 [P] [US4] New `src/database/tests/conflict_api.rs`: conflicts on two tables, a read naming one returns only
   its conflicts; resolving the other table's conflict fails with `ConflictOutOfScope` and changes nothing; empty
   `tables` returns nothing and changes nothing; the detecting store and a store that only receives the conflict both
   list it in `ApplyOutcome::conflicts`; a group held and released by `retry_held` lists it in the retry outcome; a
@@ -188,15 +188,15 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 4
 
-- [ ] T021 [US4] Add `ConflictKey`, `Conflict`, `DisplacedValue` and `OpenedConflict` as in
+- [x] T021 [US4] Add `ConflictKey`, `Conflict`, `DisplacedValue` and `OpenedConflict` as in
   [contracts/api.md](contracts/api.md) to `src/crdt/apply/conflict.rs`, add `conflicts: Vec<OpenedConflict>` to
   `ApplyOutcome` in `src/crdt/apply/report.rs`, export the types from `src/lib.rs`. Commit as `feat(apply)!: ...`
   with a `BREAKING CHANGE:` footer (a new public field breaks struct literals).
-- [ ] T022 [US4] Collect opened conflicts during apply: remember the `haex_conflicts` keys an apply inserts (received,
+- [x] T022 [US4] Collect opened conflicts during apply: remember the `haex_conflicts` keys an apply inserts (received,
   in the write path of `src/crdt/apply/write.rs`) or records (T018), and at the end of the call keep those whose
   `resolved IS NULL`; fill `ApplyOutcome::conflicts` in `src/crdt/apply/engine.rs` and the retry outcome in
   `src/crdt/hold` (`GroupOutcome`).
-- [ ] T023 [US4] New `src/database/conflicts.rs` with `Database::conflicts(&[&str])` and
+- [x] T023 [US4] New `src/database/conflicts.rs` with `Database::conflicts(&[&str])` and
   `Database::resolve_conflict(&[&str], &ConflictKey)`, shaped like `src/database/held.rs` (`with_locked_conn`); add
   `DatabaseError::ConflictOutOfScope { table_name }` in `src/db/error.rs`. `resolve_conflict` sets `resolved` with an
   `UPDATE` the crate's triggers stamp and sign, so it ships like any write; an unknown or already resolved key is no
@@ -310,3 +310,11 @@ Within a story: tests first and failing, then table/types, then logic, then the 
 2. US3 + US4 → second pull request: no displaced value is lost, and consumers learn of conflicts table by table.
 3. US2 → third pull request: rows found to be one merge.
 4. Polish and the haex-vault check close the feature.
+
+
+## Review follow-up (PR #127)
+
+- [x] Preserve provider-owned JSON signatures in `DisplacedValue` and treat absent or `null` signatures as missing.
+- [x] Deny guarded conflict-log reads regardless of CTE/accessor name; keep the view-spoofing guard.
+- [x] Include a canonical displaced-cell digest in conflict identity so different snapshots with one maximum HLC cannot overwrite each other.
+- [x] Track every generated clear by `(row, HLC)` and require a distinct older displaced claim in the sync-model retention oracle, with a negative regression case.

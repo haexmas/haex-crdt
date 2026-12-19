@@ -1,7 +1,8 @@
 //! The clear that ends a `UNIQUE` collision is a write of this store: it is
 //! stamped just after the claims it decides between and signed with the
-//! policy's local signer, so it verifies on every peer. A policy without a
-//! local signer clears nothing; the collision goes to its `on_constraint`.
+//! policy's local signer, so it verifies on every peer. The conflict it
+//! records is the same write. A policy without a local signer clears
+//! nothing and records nothing; the collision goes to its `on_constraint`.
 
 use std::time::Duration;
 
@@ -13,9 +14,10 @@ use crate::crdt::apply::{
     apply_remote_changes, column_sig_preimage_from_parts, ApplyPolicy, ConstraintDecision,
     ConstraintKind, ConstraintViolation, RowDecision, RowInput, RowWrite, SignatureApplyPolicy,
 };
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, CONFLICTS_TABLE};
 use crate::crdt::hlc::{hlc_is_from_node, hlc_is_newer, HlcService};
 use crate::crdt::hold::HeldReason;
+use crate::crdt::scanner::row_key::row_key_json;
 use crate::error::Result;
 use crate::signature::{RemoteChanges, SignatureProvider, TestSigner, Verdict};
 use crate::ApplyOutcome;
@@ -79,6 +81,63 @@ fn stored_b(conn: &Connection) -> (JsonValue, String, JsonValue) {
     )
 }
 
+/// The conflict's cells, each with the HLC and signature it holds, and the
+/// conflict's canonical row key.
+fn stored_conflict(
+    conn: &Connection,
+) -> (String, Vec<(&'static str, JsonValue, String, JsonValue)>) {
+    let (key, cells, hlcs, sigs): ([JsonValue; 5], [String; 2], String, String) = conn
+        .query_row(
+            &format!(
+                "SELECT table_name, index_name, loser_pks, claim_hlc, claim_digest, winner_pks, displaced, \
+                 {COLUMN_HLCS_COLUMN}, {COLUMN_SIGS_COLUMN} FROM {CONFLICTS_TABLE}"
+            ),
+            [],
+            |r| {
+                let text = |i| r.get::<_, String>(i).map(JsonValue::String);
+                Ok((
+                    [text(0)?, text(1)?, text(2)?, text(3)?, text(4)?],
+                    [r.get(5)?, r.get(6)?],
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            },
+        )
+        .unwrap();
+    let names = [
+        "table_name",
+        "index_name",
+        "loser_pks",
+        "claim_hlc",
+        "claim_digest",
+    ];
+    let row_key = row_key_json(names.into_iter().zip(key.iter())).unwrap();
+    let hlcs: Map<String, JsonValue> = serde_json::from_str(&hlcs).unwrap();
+    let sigs: Map<String, JsonValue> = serde_json::from_str(&sigs).unwrap();
+    let cells = ["winner_pks", "displaced"]
+        .into_iter()
+        .zip(cells)
+        .map(|(column, value)| {
+            (
+                column,
+                JsonValue::String(value),
+                hlcs[column].as_str().unwrap().to_string(),
+                sigs[column].clone(),
+            )
+        })
+        .collect();
+    (row_key, cells)
+}
+
+fn conflict_count(conn: &Connection) -> i64 {
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM {CONFLICTS_TABLE}"),
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
 #[test]
 fn the_clear_is_stamped_after_the_claims_and_signed_by_this_store() {
     let (mut conn, hlc, device) = make_fixture();
@@ -98,6 +157,15 @@ fn the_clear_is_stamped_after_the_claims_and_signed_by_this_store() {
     let preimage =
         column_sig_preimage_from_parts("items", r#"{"id":"b"}"#, "email", &stamp, &value);
     assert_eq!(signer.verify_column(&preimage, &sig), Verdict::Valid);
+
+    let (row_key, cells) = stored_conflict(&conn);
+    assert_eq!(cells.len(), 2);
+    for (column, value, hlc, sig) in cells {
+        assert_eq!(hlc, stamp, "the conflict is stamped as the clear");
+        let preimage =
+            column_sig_preimage_from_parts(CONFLICTS_TABLE, &row_key, column, &hlc, &value);
+        assert_eq!(signer.verify_column(&preimage, &sig), Verdict::Valid);
+    }
 }
 
 #[test]
@@ -175,4 +243,5 @@ fn a_policy_without_a_local_signer_holds_the_collision_instead_of_clearing_it() 
         }
     );
     assert_eq!(stored_b(&conn).0, json!("y"));
+    assert_eq!(conflict_count(&conn), 0);
 }

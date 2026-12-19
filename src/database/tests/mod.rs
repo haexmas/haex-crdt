@@ -16,7 +16,12 @@
 //! - [`no_sync_edit`] — a `_no_sync`-only edit cannot shield a row from a remote delete
 //! - [`delete_conflict`] — a delete against a concurrent update of its row
 //! - [`partial_row`] — a local write on a row that has not fully arrived
-//! - [`unique_conflict`] — two stores claiming one UNIQUE value for different rows
+//! - [`unique_conflict`] — two stores claiming one UNIQUE value for different rows,
+//!   and the conflict that keeps the displaced value (spec 011)
+//! - [`conflict_api`] — the conflicts an apply opens, read and resolved by
+//!   table (spec 011)
+//! - [`conflict_lifecycle`] — a resolved conflict stays resolved on every
+//!   store; a new collision opens a new one (spec 011)
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
@@ -69,6 +74,8 @@ use crate::signature::{AuthorId, SignatureProvider, TestSigner, Verdict};
 mod added_column_baseline;
 mod clock;
 mod composite_keys;
+mod conflict_api;
+mod conflict_lifecycle;
 mod crate_objects;
 mod delegates;
 mod delete_conflict;

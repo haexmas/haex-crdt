@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use rusqlite::Connection;
 
+mod conflicts_table;
 mod held_tables;
 mod legacy;
 mod resend_table;
