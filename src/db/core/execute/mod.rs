@@ -126,9 +126,9 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
 }
 
 /// Stamps `statement` with the transaction's HLC through the CRDT
-/// transformer and returns the SQL to run and — for a `CREATE TABLE` or
-/// `ALTER TABLE` on a synced table — the (lowercased) name of the table
-/// whose schema the statement changes.
+/// transformer and returns the SQL to run and — for a `CREATE TABLE`,
+/// `ALTER TABLE` or `CREATE UNIQUE INDEX` on a synced table — the
+/// (lowercased) name of the table whose schema the statement changes.
 pub(crate) fn transform_write(
     statement: &mut Statement,
     hlc_timestamp: &Timestamp,

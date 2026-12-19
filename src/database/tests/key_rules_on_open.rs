@@ -1,7 +1,8 @@
 //! A store whose synced table breaks the key rules does not open, also when
 //! its triggers are current and no migration is pending. A key of several
 //! columns, and one holding references to other rows, opens. A `UNIQUE`
-//! index no rule can resolve refuses the open like a key that breaks them.
+//! index no rule can resolve refuses the open like a key that breaks them,
+//! and a write that creates one is refused.
 
 use super::super::*;
 use super::sign_upgrade::raw;
@@ -123,4 +124,51 @@ fn a_unique_index_without_a_resolution_refuses_the_open_of_a_current_store() {
         ),
         "{err:?}"
     );
+}
+
+const ITEMS_WITH_EMAIL: (&str, &str) = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL);",
+);
+
+#[test]
+fn a_write_creating_a_unique_index_without_a_resolution_is_refused() {
+    let fx = Fixture::with_source(source(&[ITEMS_WITH_EMAIL]));
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    let err = db
+        .write(|tx| tx.execute("CREATE UNIQUE INDEX items_email ON items (email)", &[]))
+        .expect_err("the write must fail");
+
+    assert!(
+        matches!(
+            &err,
+            crate::Error::Database(DatabaseError::CrdtSetup(
+                CrdtSetupError::UniqueIndexUnresolvable {
+                    index_name,
+                    reason: UniqueIndexReason::NotNullWithoutMerge,
+                    ..
+                }
+            )) if index_name == "items_email"
+        ),
+        "{err:?}"
+    );
+    drop(db);
+    Database::open(fx.config.clone()).expect("the refused index left nothing behind");
+}
+
+#[test]
+fn a_write_creating_a_merge_index_succeeds() {
+    let fx = Fixture::with_source(source(&[ITEMS_WITH_EMAIL]));
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    db.write(|tx| {
+        tx.execute(
+            "CREATE UNIQUE INDEX items_email_merge ON items (email)",
+            &[],
+        )
+    })
+    .expect("a merge index is accepted");
+    drop(db);
+    Database::open(fx.config.clone()).expect("and the store opens again");
 }

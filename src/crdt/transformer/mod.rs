@@ -241,7 +241,8 @@ impl CrdtTransformer {
 
     /// Transformiert ein SQL Statement für CRDT-Synchronisation
     ///
-    /// Gibt `Some(table_name)` zurück wenn das Schema modifiziert wurde (CREATE TABLE, ALTER TABLE)
+    /// Gibt `Some(table_name)` zurück wenn das Schema modifiziert wurde (CREATE TABLE, ALTER TABLE,
+    /// CREATE UNIQUE INDEX)
     /// Gibt `None` zurück für Daten-Operationen (INSERT, UPDATE, DELETE)
     pub fn transform_execute_statement(
         &self,
@@ -329,10 +330,16 @@ impl CrdtTransformer {
                     Ok(None)
                 }
             }
-            Statement::CreateIndex(_) => {
-                // No partial-index rewrite anymore — UNIQUE indexes stay full so
-                // they remain FK-parent-eligible.
-                Ok(None)
+            Statement::CreateIndex(index) => {
+                // A UNIQUE index on a synced table must pass the setup rules
+                // in the write that creates it, not first at the next open.
+                if index.unique && self.is_crdt_sync_table(&index.table_name) {
+                    Ok(Some(
+                        self.normalize_table_name(&index.table_name).into_owned(),
+                    ))
+                } else {
+                    Ok(None)
+                }
             }
             _ => Ok(None),
         }
