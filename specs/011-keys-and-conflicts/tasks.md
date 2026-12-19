@@ -35,7 +35,7 @@ No setup: the crate, its toolchain and its test harness exist. Work happens in t
 **Purpose**: the three "Extended" entries of the plan's Reuse section that later stories build on. Each leaves every
 existing test green and changes no behaviour.
 
-- [ ] T001 Move `check_primary_key`, `is_foreign_key` and `key_admits_null` from `src/crdt/trigger/mod.rs` into the new
+- [x] T001 Move `check_primary_key`, `is_foreign_key` and `key_admits_null` from `src/crdt/trigger/mod.rs` into the new
   `src/crdt/trigger/key_rules.rs` unchanged and re-export them from `src/crdt/trigger/mod.rs`; callers
   `src/db/init.rs` (`ensure_triggers_for_all_tables`) and the trigger setup keep compiling unchanged. Run
   `cargo test --all-features`.
