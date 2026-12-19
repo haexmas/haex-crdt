@@ -22,8 +22,9 @@
 //!   UNIQUE update can fail while another row's competing change has not
 //!   arrived yet. The core retries a UNIQUE conflict that a later row in
 //!   the same batch resolves, and clears the older of two concurrent
-//!   claims on a nullable index itself, signed with this policy's provider
-//!   as [`super::ApplyPolicy::local_signer`] (see
+//!   claims on a nullable index itself and merges the rows of a merge
+//!   index, signed with this policy's provider as
+//!   [`super::ApplyPolicy::local_signer`] (see
 //!   [`super::ApplyPolicy::on_constraint`]); what reaches this policy is
 //!   held until the value is released or the clear arrives.
 

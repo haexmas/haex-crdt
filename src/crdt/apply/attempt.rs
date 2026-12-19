@@ -24,9 +24,11 @@ use uuid::Uuid;
 
 use crate::crdt::apply::delete_propagation::{
     canonical_row_key, collect_inbound_delete_log_ids, collect_inbound_delete_targets,
-    load_delete_shadow_map, propagate_deleted_rows_to_target_tables, stored_row_identity,
+    load_delete_shadow_map, merge_delete_ids, propagate_deleted_rows_to_target_tables,
+    stored_row_identity,
 };
 use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
+use crate::crdt::apply::merge::Merges;
 use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
@@ -228,6 +230,8 @@ fn run_phases(
         .into_iter()
         .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
 
+    let mut merges = Merges::default();
+    let can_merge = policy.local_signer().is_some();
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
@@ -235,6 +239,7 @@ fn run_phases(
         policy,
         &log_groups,
         &log_shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -299,6 +304,12 @@ fn run_phases(
         };
         stage.extend(ids.iter().cloned());
     }
+    // A merge's delete fans out last, after the batch's writes have brought
+    // its survivor: a row it still finds here merges into the survivor
+    // before it goes (spec 011, research R4).
+    let merge_ids = merge_delete_ids(tx, &inbound_delete_ids)?;
+    early_delete_ids.retain(|id| !merge_ids.contains(id));
+    last_delete_ids.extend(merge_ids);
     let late_delete_ids: HashSet<String> = inbound_delete_ids
         .iter()
         .filter(|id| !early_delete_ids.contains(*id) && !last_delete_ids.contains(*id))
@@ -310,6 +321,8 @@ fn run_phases(
         hlc_service,
         &early_delete_ids,
         &mut delivery,
+        &mut merges,
+        can_merge,
         &mut outcome.report,
     )?;
 
@@ -323,6 +336,7 @@ fn run_phases(
         policy,
         &target_updates,
         &shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -336,6 +350,8 @@ fn run_phases(
         hlc_service,
         &late_delete_ids,
         &mut delivery,
+        &mut merges,
+        can_merge,
         &mut outcome.report,
     )?;
 
@@ -346,6 +362,7 @@ fn run_phases(
         policy,
         &remaining_groups,
         &shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -359,6 +376,18 @@ fn run_phases(
         hlc_service,
         &last_delete_ids,
         &mut delivery,
+        &mut merges,
+        can_merge,
         &mut outcome.report,
+    )?;
+
+    // The round's merges point the rows referring to the merged rows at
+    // their survivors and log the deletes last, once every row they refer
+    // from has landed (spec 011, US2).
+    merges.finish(
+        tx,
+        hlc_service,
+        policy.local_signer(),
+        max_accepted_hlc.as_deref(),
     )
 }

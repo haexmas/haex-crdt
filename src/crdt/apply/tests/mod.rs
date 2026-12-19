@@ -16,6 +16,7 @@ mod delete;
 mod delivery_clock;
 mod drift;
 mod lww;
+mod merge;
 mod no_wedge;
 mod policy;
 mod reserved_columns;
@@ -94,6 +95,10 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0007_conflicts.sql"
     ))
     .expect("conflicts");
+    conn.execute_batch(include_str!(
+        "../../../db/migrations/sql/0008_merged_into.sql"
+    ))
+    .expect("merged into");
 }
 
 pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {

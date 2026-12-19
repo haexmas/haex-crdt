@@ -82,6 +82,11 @@ pub struct ApplyReport {
     /// Each clear is stamped as a local write: the next scan ships it. The
     /// incoming changes of those cells still count in [`Self::applied`].
     pub unique_cleared: usize,
+    /// Rows this call merged into a survivor: rows that collided on a
+    /// merge index (`_merge`), and rows a received merge's delete found
+    /// here. The moved cells, the rewritten references and the merged
+    /// rows' deletes are local writes the next scan ships.
+    pub merged: usize,
 }
 
 /// [`ApplyReport`] plus the indexed detail a consumer needs to correlate a

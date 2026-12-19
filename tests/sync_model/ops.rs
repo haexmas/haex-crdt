@@ -13,6 +13,11 @@ const SLUGS: [&str; 2] = ["p", "q"];
 pub const HASHES: [&[u8]; 2] = [&[0x01], &[0xab, 0xcd]];
 /// Attachment bodies, the empty one included.
 pub const BODIES: [&[u8]; 3] = [&[], &[0x00], &[0xff, 0x00, 0x10]];
+/// Few emails, so contacts made apart often share one and merge.
+const EMAILS: [&str; 2] = ["e0", "e1"];
+const NAMES: [&str; 2] = ["m", "o"];
+/// The contacts the other contact operations name: the first ones made.
+const CONTACTS: usize = 4;
 
 #[derive(Debug, Clone)]
 pub enum Op {
@@ -89,6 +94,31 @@ pub enum Op {
         note: usize,
         tag: usize,
     },
+    /// Adds contact `id` unless a contact here has `email` or `id`, as an
+    /// application looks a contact up before it adds one. Every contact
+    /// gets a new `id` ([`number_contacts`]): a random id is never reused.
+    AddContact {
+        id: usize,
+        email: usize,
+        name: Option<usize>,
+    },
+    /// Adds contact `id` again, one of the first ones made, under the same
+    /// condition as [`Op::AddContact`]: after a merge, the merged key comes
+    /// back as a new row.
+    RecreateContact {
+        id: usize,
+        email: usize,
+        name: Option<usize>,
+    },
+    SetContactName {
+        id: usize,
+        name: Option<usize>,
+    },
+    /// Points note `note` at contact `contact` if the contact exists here.
+    Link {
+        note: usize,
+        contact: usize,
+    },
 }
 
 fn text(values: &[&str], index: usize) -> Value {
@@ -97,6 +127,10 @@ fn text(values: &[&str], index: usize) -> Value {
 
 fn optional_text(values: &[&str], index: Option<usize>) -> Value {
     index.map_or(Value::Null, |index| text(values, index))
+}
+
+fn contact(id: usize) -> Value {
+    Value::Text(format!("c{id}"))
 }
 
 fn integer(n: Option<i64>) -> Value {
@@ -199,6 +233,20 @@ impl Op {
                 "DELETE FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
                 join(on, by),
             ),
+            Op::AddContact { id, email, name } | Op::RecreateContact { id, email, name } => (
+                "INSERT INTO contacts (id, email, name) SELECT ?1, ?2, ?3 \
+                 WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE email = ?2 OR id = ?1)",
+                vec![contact(id), text(&EMAILS, email), optional_text(&NAMES, name)],
+            ),
+            Op::SetContactName { id, name } => (
+                "UPDATE contacts SET name = ?2 WHERE id = ?1",
+                vec![contact(id), optional_text(&NAMES, name)],
+            ),
+            Op::Link { note: on, contact: to } => (
+                "UPDATE notes SET contact_id = ?2 WHERE id = ?1 \
+                 AND EXISTS (SELECT 1 FROM contacts WHERE id = ?2)",
+                vec![note(on), contact(to)],
+            ),
         }
     }
 }
@@ -213,6 +261,7 @@ pub fn op() -> impl Strategy<Value = Op> {
     let hash = 0..HASHES.len();
     let body = proptest::option::of(0..BODIES.len());
     let join_label = proptest::option::of(0..LABELS.len());
+    let name = proptest::option::of(0..NAMES.len());
     prop_oneof![
         3 => (id.clone(), title.clone(), n.clone()).prop_map(|(id, title, n)| Op::Insert { id, title, n }),
         1 => (id.clone(), title.clone()).prop_map(|(id, title)| Op::Upsert { id, title }),
@@ -228,6 +277,21 @@ pub fn op() -> impl Strategy<Value = Op> {
         1 => (id.clone(), hash).prop_map(|(owner, hash)| Op::Detach { owner, hash }),
         2 => (id.clone(), tag.clone(), join_label.clone()).prop_map(|(note, tag, label)| Op::Join { note, tag, label }),
         2 => (id.clone(), tag.clone(), join_label).prop_map(|(note, tag, label)| Op::SetJoinLabel { note, tag, label }),
-        1 => (id, tag).prop_map(|(note, tag)| Op::Unjoin { note, tag }),
+        1 => (id.clone(), tag).prop_map(|(note, tag)| Op::Unjoin { note, tag }),
+        2 => (0..EMAILS.len(), name.clone()).prop_map(|(email, name)| Op::AddContact { id: 0, email, name }),
+        1 => (0..CONTACTS, 0..EMAILS.len(), name.clone()).prop_map(|(id, email, name)| Op::RecreateContact { id, email, name }),
+        1 => (0..CONTACTS, name).prop_map(|(id, name)| Op::SetContactName { id, name }),
+        2 => (id, 0..CONTACTS).prop_map(|(note, contact)| Op::Link { note, contact }),
     ]
+}
+
+/// Gives every [`Op::AddContact`] of `ops`, in order, the next contact id
+/// from `next`.
+pub fn number_contacts<'a>(ops: impl IntoIterator<Item = &'a mut Op>, next: &mut usize) {
+    for op in ops {
+        if let Op::AddContact { id, .. } = op {
+            *id = *next;
+            *next += 1;
+        }
+    }
 }

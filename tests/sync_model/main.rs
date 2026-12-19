@@ -1,17 +1,19 @@
 //! Model-based sync tests: random local writes, restarts and sync steps
 //! between two or three replicas, over a relay and peer to peer.
 //!
-//! Four properties are checked for every generated scenario:
+//! Five properties are checked for every generated scenario:
 //!
 //! - **Convergence.** Once every replica has received everything, all
 //!   replicas hold the same rows, however the writes overlapped and in
 //!   whatever order and page size the batches arrived.
 //! - **Signed and written.** Every value every replica offers verifies,
 //!   and carries an HLC one of the scenario's writes made, or a store's
-//!   clear of a `UNIQUE` collision: nothing else is stamped or signed anew
-//!   on the way.
+//!   clear of a `UNIQUE` collision or merge: nothing else is stamped
+//!   anew on the way.
 //! - **No displaced value lost.** Every value a `UNIQUE` collision cleared
 //!   is in exactly one conflict, the same on every replica.
+//! - **No reference to a merged row.** Once synced, no note refers to a
+//!   contact that merged into another on the merge index.
 //! - **Sequential equivalence.** When every replica catches up before it
 //!   writes, so no two writes are concurrent, the replicas end with exactly
 //!   the rows a plain SQLite store holds after running the same writes in
@@ -88,10 +90,18 @@ fn check_no_value_lost(world: &World) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// No row refers to a merged row once synced (spec 011, SC-003).
+fn check_no_merged_reference(world: &World) -> Result<(), TestCaseError> {
+    let broken = world.references_to_merged_rows();
+    prop_assert!(broken.is_empty(), "{:#?}", broken);
+    Ok(())
+}
+
 fn check_converged(world: &World) -> Result<(), TestCaseError> {
     check_nothing_held(world)?;
     check_signed_and_written(world)?;
     check_no_value_lost(world)?;
+    check_no_merged_reference(world)?;
     let first = world.replicas[0].state();
     for (index, replica) in world.replicas.iter().enumerate().skip(1) {
         prop_assert_eq!(
@@ -142,6 +152,7 @@ fn sequential_run(scenario: &Scenario, relay: bool) -> Result<(), TestCaseError>
     check_nothing_held(&world)?;
     check_signed_and_written(&world)?;
     check_no_value_lost(&world)?;
+    check_no_merged_reference(&world)?;
     let expected = reference.state();
     for (index, replica) in world.replicas.iter().enumerate() {
         prop_assert_eq!(

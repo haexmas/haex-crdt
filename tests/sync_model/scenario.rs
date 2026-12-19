@@ -5,7 +5,7 @@
 use haex_crdt::rusqlite::{params_from_iter, Connection};
 use proptest::prelude::*;
 
-use crate::ops::{op, Op, BODIES, HASHES, IDS, TAG_IDS, TITLES};
+use crate::ops::{number_contacts, op, Op, BODIES, HASHES, IDS, TAG_IDS, TITLES};
 use crate::schema::{values, State, MIGRATIONS, TABLES};
 
 #[derive(Debug, Clone)]
@@ -117,10 +117,18 @@ pub fn seed() -> Vec<Op> {
 
 pub fn scenario(relay: bool) -> impl Strategy<Value = Scenario> {
     (2usize..=3, any::<bool>()).prop_flat_map(move |(replicas, seeded)| {
-        proptest::collection::vec(step(replicas, relay), 1..30).prop_map(move |steps| Scenario {
-            replicas,
-            seeded,
-            steps,
+        proptest::collection::vec(step(replicas, relay), 1..30).prop_map(move |mut steps| {
+            let mut next = 0;
+            for step in &mut steps {
+                if let Step::Write { ops, .. } = step {
+                    number_contacts(ops, &mut next);
+                }
+            }
+            Scenario {
+                replicas,
+                seeded,
+                steps,
+            }
         })
     })
 }

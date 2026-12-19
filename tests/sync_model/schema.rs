@@ -1,7 +1,8 @@
 //! The consumer schema the model syncs, and the state compared across
 //! stores.
 //!
-//! - `notes`: nullable columns and a `UNIQUE` `slug`.
+//! - `notes`: nullable columns, a `UNIQUE` `slug`, and a `contact_id`
+//!   referring to a contact.
 //! - `tags`: a NOT NULL `note_id` referencing a note with `ON DELETE
 //!   CASCADE`, so a deleted note takes its tags along locally while a peer
 //!   applies with foreign keys off.
@@ -10,16 +11,18 @@
 //!   the same as NULL.
 //! - `note_tags`: a join table keyed by the note and the tag it joins, both
 //!   foreign keys with `ON DELETE CASCADE`, and a nullable `label`.
+//! - `contacts`: a `NOT NULL` `email` under the merge index
+//!   `contacts_email_merge`, so two contacts given one email merge.
 
 use haex_crdt::rusqlite::types::Value;
 use haex_crdt::rusqlite::Row;
 
 /// The consumer migrations, one statement each.
-pub const MIGRATIONS: [(&str, &str); 4] = [
+pub const MIGRATIONS: [(&str, &str); 6] = [
     (
         "0001_notes",
         "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, title TEXT, n INTEGER, \
-         slug TEXT UNIQUE);",
+         slug TEXT UNIQUE, contact_id TEXT REFERENCES contacts(id));",
     ),
     (
         "0002_tags",
@@ -38,12 +41,23 @@ pub const MIGRATIONS: [(&str, &str); 4] = [
          tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE, \
          label TEXT, PRIMARY KEY (note_id, tag_id));",
     ),
+    (
+        "0005_contacts",
+        "CREATE TABLE contacts (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL, name TEXT);",
+    ),
+    (
+        "0006_contacts_email_merge",
+        "CREATE UNIQUE INDEX contacts_email_merge ON contacts (email);",
+    ),
 ];
 
 /// Every synced table with the query that reads all its rows in a fixed
 /// order.
-pub const TABLES: [(&str, &str); 4] = [
-    ("notes", "SELECT id, title, n, slug FROM notes ORDER BY id"),
+pub const TABLES: [(&str, &str); 5] = [
+    (
+        "notes",
+        "SELECT id, title, n, slug, contact_id FROM notes ORDER BY id",
+    ),
     ("tags", "SELECT id, note_id, label FROM tags ORDER BY id"),
     (
         "attachments",
@@ -52,6 +66,10 @@ pub const TABLES: [(&str, &str); 4] = [
     (
         "note_tags",
         "SELECT note_id, tag_id, label FROM note_tags ORDER BY note_id, tag_id",
+    ),
+    (
+        "contacts",
+        "SELECT id, email, name FROM contacts ORDER BY id",
     ),
 ];
 

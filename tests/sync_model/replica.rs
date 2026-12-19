@@ -156,6 +156,52 @@ impl Replica {
             .collect()
     }
 
+    /// The HLCs of the merges this store wrote: like a clear, a merge is a
+    /// write the crate makes while it applies (spec 011). One stamp covers a
+    /// merge's deletes, which name the survivor in `merged_into`, and the
+    /// references it rewrote; a store that merges on a received delete
+    /// writes only the rewritten references.
+    pub fn merge_writes(&self) -> Vec<String> {
+        let filters = ScanFilters {
+            origin_node: Some(self.device),
+            ..ScanFilters::default()
+        };
+        let db = self.db();
+        let deletes = db
+            .scan_table_for_local_changes("haex_deleted_rows", None, filters)
+            .expect("scan the delete log")
+            .into_iter()
+            .filter(|c| c.column_name == "merged_into" && !c.value.is_null());
+        let references = db
+            .scan_table_for_local_changes("notes", None, filters)
+            .expect("scan notes")
+            .into_iter()
+            .filter(|c| c.column_name == "contact_id");
+        deletes
+            .chain(references)
+            .filter(|c| c.delivered_at.is_none())
+            .map(|c| c.hlc_timestamp)
+            .collect()
+    }
+
+    /// Every note that refers to a contact absent here that a merge's
+    /// delete names as merged, as the note's id and the merged contact's id.
+    pub fn references_to_merged(&self) -> Vec<(String, String)> {
+        self.db()
+            .read(|ro| {
+                ro.query_map(
+                    "SELECT DISTINCT n.id, n.contact_id FROM notes n JOIN haex_deleted_rows d \
+                     ON d.table_name = 'contacts' AND d.merged_into IS NOT NULL \
+                     AND d.row_pks = json_object('id', n.contact_id) \
+                     WHERE NOT EXISTS (SELECT 1 FROM contacts c WHERE c.id = n.contact_id)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(haex_crdt::Error::from)
+            })
+            .expect("read references to merged contacts")
+    }
+
     /// Every conflict this store holds, open or resolved, as its key, the
     /// winning row and the displaced cells (spec 011).
     pub fn conflicts(&self) -> Vec<[String; 7]> {

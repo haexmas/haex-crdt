@@ -8,6 +8,7 @@ use rusqlite::Connection;
 mod conflicts_table;
 mod held_tables;
 mod legacy;
+mod merged_into;
 mod resend_table;
 mod statements;
 

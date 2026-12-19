@@ -420,6 +420,7 @@ pub(super) fn plan_row_group<'g>(
         pk_values,
         exists: row_exists,
         has_sigs_column,
+        into_survivor: false,
     }))
 }
 

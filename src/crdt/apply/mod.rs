@@ -24,6 +24,7 @@ mod delete_propagation;
 mod engine;
 mod grouping;
 mod local_write;
+mod merge;
 mod phase;
 mod policy;
 mod policy_types;

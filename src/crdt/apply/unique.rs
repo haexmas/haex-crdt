@@ -22,10 +22,11 @@
 //! in the same local write, so the two travel together.
 //!
 //! A claim can only be cleared through a nullable column, since `NULL`s
-//! never collide. An index whose columns are all `NOT NULL`, a partial
-//! index and an expression index are left alone: their collision keeps
-//! going to the apply policy, which holds the row. Setup refuses all of
-//! them but an all-`NOT NULL` merge index (`_merge`).
+//! never collide. A collision on a merge index (`_merge`) is never cleared
+//! and records no conflict: the two rows merge ([`super::merge`]). An index
+//! whose columns are all `NOT NULL`, a partial index and an expression
+//! index are left alone: their collision keeps going to the apply policy,
+//! which holds the row. Setup refuses all of them.
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{ToSql, Transaction};
@@ -55,16 +56,27 @@ pub(super) struct Cleared {
     pub displaced: Vec<DisplacedClaim>,
 }
 
+/// How one collision of a planned write can be resolved.
+pub(super) enum Resolution {
+    /// The claim `plan` writes is the older one and is written as `NULL`.
+    Cleared,
+    /// The collision is on a merge index: the rows merge, `holder` being
+    /// the canonical key of the stored row (see [`super::merge`]).
+    Merge { holder: String },
+    /// Nothing this store may resolve; the write goes to the apply policy.
+    Unresolved,
+}
+
 /// Resolves the collision that refused `plan` on one of its table's
-/// `UNIQUE` indexes, if the claim `plan` writes is the older one: it is
-/// written as `NULL` instead, and `cleared` collects those columns to stamp
-/// once the write has landed. Returns `false` if there is nothing this
-/// store may resolve; the write then goes to the apply policy as before.
+/// `UNIQUE` indexes. On a merge index the two rows merge, whatever their
+/// claims' HLCs. On any other index, if the claim `plan` writes is the
+/// older one, it is written as `NULL` instead, and `cleared` collects those
+/// columns to stamp once the write has landed.
 pub(super) fn resolve(
     tx: &Transaction<'_>,
     plan: &mut PlannedWrite<'_>,
     cleared: &mut Cleared,
-) -> Result<bool> {
+) -> Result<Resolution> {
     let resolvable = unique_indexes(tx, plan.table_name)?
         .into_iter()
         .filter(|index| !index.partial && !index.has_expression);
@@ -75,31 +87,38 @@ pub(super) fn resolve(
         let Some(holder) = holder_of(tx, plan, &index, &claim.values())? else {
             continue;
         };
-        if index.nullable.is_empty() {
-            return Ok(false);
+        if index.is_merge {
+            return Ok(Resolution::Merge {
+                holder: holder.row_key,
+            });
         }
-        let newest_seen = hlc_max(
-            [claim.hlc.as_str()]
-                .into_iter()
-                .chain(holder.claim_hlc.as_deref()),
-        )
-        .unwrap_or(&claim.hlc)
-        .to_string();
+        // A claim made entirely from primary-key columns has no cell HLC.
+        // That is enough to identify a merge collision, but not enough to
+        // choose an older ordinary UNIQUE claim to clear.
+        let Some(claim_hlc) = claim.hlc.as_deref() else {
+            return Ok(Resolution::Unresolved);
+        };
+        if index.nullable.is_empty() {
+            return Ok(Resolution::Unresolved);
+        }
+        let newest_seen = hlc_max([claim_hlc].into_iter().chain(holder.claim_hlc.as_deref()))
+            .unwrap_or(claim_hlc)
+            .to_string();
         let incoming_wins = holder
             .claim_hlc
             .as_deref()
-            .is_none_or(|held| hlc_is_newer(&claim.hlc, held));
+            .is_none_or(|held| hlc_is_newer(claim_hlc, held));
         if holder
             .claim_hlc
             .as_deref()
-            .is_some_and(|held| compare_hlc_strings(&claim.hlc, held).is_eq())
+            .is_some_and(|held| compare_hlc_strings(claim_hlc, held).is_eq())
         {
             // Equal claims cannot be resolved symmetrically: both replicas
             // would clear their own row. Let the policy hold the collision.
-            return Ok(false);
+            return Ok(Resolution::Unresolved);
         }
         if incoming_wins {
-            return Ok(false);
+            return Ok(Resolution::Unresolved);
         }
         cleared.displaced.push(DisplacedClaim {
             index_name: index.name.clone(),
@@ -109,7 +128,7 @@ pub(super) fn resolve(
                 .into_iter()
                 .filter(|cell| index.nullable.contains(&cell.column))
                 .collect(),
-            claim_hlc: claim.hlc,
+            claim_hlc: claim_hlc.to_string(),
         });
         for staged in plan.staged.iter_mut() {
             if index.nullable.contains(&staged.change.column_name) {
@@ -136,9 +155,9 @@ pub(super) fn resolve(
                 .chain(cleared.newest_seen.as_deref()),
         )
         .map(str::to_string);
-        return Ok(true);
+        return Ok(Resolution::Cleared);
     }
-    Ok(false)
+    Ok(Resolution::Unresolved)
 }
 
 /// Sets the cleared columns of the written row to `NULL`, stamps them as a
@@ -202,12 +221,12 @@ pub(super) fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> 
     )?)
 }
 
-/// The cells `plan` writes into `index`'s columns, and the HLC of that
-/// claim; `None` if the write claims nothing there (it touches none of the
-/// columns, or one of them stays `NULL`).
+/// The non-NULL cells `plan` writes into `index`'s columns and, when those
+/// cells have one, the HLC of that claim. A merge-index claim may have no
+/// HLC when all its columns are primary-key columns.
 struct Claim {
     cells: Vec<DisplacedCell>,
-    hlc: String,
+    hlc: Option<String>,
 }
 
 impl Claim {
@@ -257,7 +276,7 @@ fn incoming_claim(
         cells.push(cell);
     }
     let hlc = hlc_max(cells.iter().filter_map(|cell| cell.hlc.as_deref())).map(str::to_string);
-    Ok(hlc.map(|hlc| Claim { cells, hlc }))
+    Ok(Some(Claim { cells, hlc }))
 }
 
 /// The stored cell `column` of the row `plan` writes, with the HLC the

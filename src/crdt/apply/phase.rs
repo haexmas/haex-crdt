@@ -10,7 +10,8 @@
 //! fails then gets one more chance: a UNIQUE collision with a row another
 //! store wrote is decided by LWW ([`super::unique`]). Only a write that
 //! still fails goes to [`ApplyPolicy::on_constraint`]. NOT NULL and CHECK
-//! depend on the row alone and go to the hook at once.
+//! depend on the row alone and go to the hook at once. A collision on a
+//! merge index instead merges the two rows ([`super::merge`]).
 //!
 //! Within a phase no other group writes the same row, so a retried write
 //! carries the same LWW decision it was planned with.
@@ -25,13 +26,14 @@ use crate::crdt::apply::attempt::RowHold;
 use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::engine::plan_row_group;
+use crate::crdt::apply::merge::{self, Merges};
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{ConstraintDecision, RowWrite, WrittenColumn};
 use crate::crdt::apply::report::{
     ApplyOutcome, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason, SkippedChange,
 };
 use crate::crdt::apply::row::StagedColumn;
-use crate::crdt::apply::unique::{self, Cleared};
+use crate::crdt::apply::unique::{self, Cleared, Resolution};
 use crate::crdt::apply::write::{
     classify_constraint, rollback_row_savepoint, write_insert, write_update, WriteOutcome,
 };
@@ -62,6 +64,9 @@ pub(super) struct PlannedWrite<'g> {
     pub pk_values: Vec<JsonValue>,
     pub exists: bool,
     pub has_sigs_column: bool,
+    /// Whether the write goes to the survivor of a merge in place of the
+    /// merged row it named; its cells are signed again once it lands.
+    pub into_survivor: bool,
 }
 
 /// A write a constraint refused, with the error and its classification.
@@ -79,6 +84,7 @@ pub(super) fn run_phase<'g>(
     policy: &mut dyn ApplyPolicy,
     groups: &'g [RowGroup],
     shadow: &DeleteShadowMap,
+    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
@@ -90,7 +96,8 @@ pub(super) fn run_phase<'g>(
         else {
             continue;
         };
-        refused.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?.refused());
+        let attempted = attempt(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
+        refused.extend(attempted.refused());
         if !holds.is_empty() {
             return Ok(());
         }
@@ -100,7 +107,8 @@ pub(super) fn run_phase<'g>(
         let before = refused.len();
         let mut still = Vec::with_capacity(before);
         for Refused { plan, .. } in refused {
-            still.extend(attempt(tx, policy, plan, outcome, max_accepted_hlc, holds)?.refused());
+            let attempted = attempt(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
+            still.extend(attempted.refused());
         }
         refused = still;
         if refused.len() == before {
@@ -115,6 +123,7 @@ pub(super) fn run_phase<'g>(
                 hlc_service,
                 policy,
                 refused,
+                merges,
                 outcome,
                 max_accepted_hlc,
                 holds,
@@ -132,14 +141,16 @@ pub(super) fn run_phase<'g>(
 /// collide on, so a table's handful of indexes is far below it.
 const MAX_UNIQUE_RESOLUTIONS: usize = 16;
 
-/// Resolves the UNIQUE collisions that refused `refused` by LWW and writes
-/// it again. Returns the write if a collision is left that LWW cannot
-/// decide, for the policy to handle.
+/// Resolves the UNIQUE collisions that refused `refused` by LWW, or by a
+/// merge on a merge index, and writes it again. Returns the write if a
+/// collision is left that neither can decide, for the policy to handle.
+#[allow(clippy::too_many_arguments)]
 fn resolve_unique<'g>(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     mut refused: Refused<'g>,
+    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
@@ -149,11 +160,21 @@ fn resolve_unique<'g>(
     }
     let mut cleared = Cleared::default();
     for _ in 0..MAX_UNIQUE_RESOLUTIONS {
-        if !unique::resolve(tx, &mut refused.plan, &mut cleared)? {
-            return Ok(Some(refused));
+        match unique::resolve(tx, &mut refused.plan, &mut cleared)? {
+            Resolution::Unresolved => return Ok(Some(refused)),
+            Resolution::Cleared => {}
+            Resolution::Merge { holder } => {
+                if !merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome)? {
+                    return Ok(None);
+                }
+                // Clears were planned for the row that collided. If the
+                // merge retargeted the write to another row, those columns
+                // must be resolved again against that row before stamping.
+                cleared = Cleared::default();
+            }
         }
         let plan = refused.plan;
-        match attempt_inner(tx, policy, plan, outcome, max_accepted_hlc, holds)? {
+        match attempt_inner(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)? {
             (Attempt::Written, Some(plan)) => {
                 // Asked before the clear was planned; a policy must not
                 // take it back in between.
@@ -215,11 +236,12 @@ fn attempt<'g>(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
     plan: PlannedWrite<'g>,
+    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
 ) -> Result<Attempt<'g>> {
-    Ok(attempt_inner(tx, policy, plan, outcome, max_accepted_hlc, holds)?.0)
+    Ok(attempt_inner(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?.0)
 }
 
 /// [`attempt`], handing back the plan of a write that landed.
@@ -227,6 +249,7 @@ fn attempt_inner<'g>(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
     plan: PlannedWrite<'g>,
+    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
@@ -272,6 +295,7 @@ fn attempt_inner<'g>(
                 plan.exists,
                 &plan.row_pks,
             ));
+            merges.written(&plan)?;
             return Ok((Attempt::Written, Some(plan)));
         }
         WriteOutcome::SqlFailure(error) => error,
