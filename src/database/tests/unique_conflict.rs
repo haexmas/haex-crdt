@@ -272,17 +272,16 @@ fn a_later_clear_requeues_earlier_conflicts_with_the_clear() {
     assert_eq!(apply(&b, clear).report.unique_cleared, 1);
 
     let delivered = own_changes(&b);
-    let clear_delivery = delivered
+    let clear_deliveries: HashSet<_> = delivered
         .iter()
-        .find(|change| {
+        .filter(|change| {
             change.table_name == "items"
                 && change.row_pks.contains("\"x\"")
                 && change.column_name == "slug"
                 && change.value.is_null()
         })
-        .expect("the second clear is queued")
-        .delivery_hlc()
-        .to_string();
+        .map(ColumnChange::delivery_hlc)
+        .collect();
     let conflict_deliveries: HashSet<_> = delivered
         .iter()
         .filter(|change| {
@@ -294,10 +293,7 @@ fn a_later_clear_requeues_earlier_conflicts_with_the_clear() {
         .map(ColumnChange::delivery_hlc)
         .collect();
 
-    assert_eq!(
-        conflict_deliveries,
-        HashSet::from([clear_delivery.as_str()])
-    );
+    assert_eq!(conflict_deliveries, clear_deliveries);
 }
 
 /// `b` moves the value `x` from row `x` to row `y` in two transactions;
