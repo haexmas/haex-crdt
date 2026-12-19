@@ -150,7 +150,7 @@ fn write_record(
 
 /// Selects `plan`'s columns again against the row it now writes: a column
 /// no newer than the stored one is stale. Returns `false` if none is left.
-fn replan(
+pub(super) fn replan(
     tx: &Transaction<'_>,
     plan: &mut PlannedWrite<'_>,
     outcome: &mut ApplyOutcome,

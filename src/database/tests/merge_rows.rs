@@ -156,6 +156,20 @@ fn contacts_with_one_email_merge_into_the_smaller_key_with_the_newer_cells() {
 }
 
 #[test]
+fn a_merge_record_shipped_with_its_survivor_applies_where_the_merged_row_is() {
+    let (first, second) = two_contacts();
+    // The first store merges `b` into `a`: `b`'s newer name moves into `a`
+    // and ships with the merge record, `a` not yet on the second store.
+    apply(&first, own_changes(&second));
+
+    apply(&second, own_changes(&first));
+
+    assert_eq!(contacts(&second), [row(&["a", "x@example.org", "Bob"])]);
+    assert_eq!(notes(&second), [row(&["na", "a"]), row(&["nb", "a"])]);
+    nothing_held(&[&first, &second]);
+}
+
+#[test]
 fn the_merged_row_leaves_no_tombstone() {
     let (first, second) = two_contacts();
     exchange(&[&first, &second]);
