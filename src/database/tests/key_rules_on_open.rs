@@ -1,11 +1,12 @@
 //! A store whose synced table breaks the key rules does not open, also when
 //! its triggers are current and no migration is pending. A key of several
-//! columns, and one holding references to other rows, opens.
+//! columns, and one holding references to other rows, opens. A `UNIQUE`
+//! index no rule can resolve refuses the open like a key that breaks them.
 
 use super::super::*;
 use super::sign_upgrade::raw;
 use super::{source, Fixture};
-use crate::crdt::trigger::CrdtSetupError;
+use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
 use crate::db::error::DatabaseError;
 
 const ITEMS: (&str, &str) = (
@@ -81,6 +82,44 @@ fn a_key_of_several_columns_with_one_that_admits_null_refuses_the_open() {
             crate::Error::Database(DatabaseError::CrdtSetup(
                 CrdtSetupError::PrimaryKeyNullable { column_name, .. }
             )) if column_name == "b"
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_unique_index_without_a_resolution_refuses_the_open_of_a_current_store() {
+    let fx = Fixture::with_source(source(&[(
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, email TEXT UNIQUE);",
+    )]));
+    drop(Database::open(fx.config.clone()).unwrap());
+    // As a store set up before the rule looks: the same table with its
+    // UNIQUE column NOT NULL, triggers in place.
+    let conn = raw(&fx);
+    conn.execute_batch(
+        "PRAGMA writable_schema = ON;
+         UPDATE sqlite_master SET sql = replace(sql, 'email TEXT UNIQUE', 'email TEXT NOT NULL UNIQUE')
+          WHERE type = 'table' AND name = 'items';
+         PRAGMA writable_schema = OFF;",
+    )
+    .unwrap();
+    drop(conn);
+
+    let err = Database::open(fx.config.clone())
+        .err()
+        .expect("the open must fail");
+
+    assert!(
+        matches!(
+            &err,
+            crate::Error::Database(DatabaseError::CrdtSetup(
+                CrdtSetupError::UniqueIndexUnresolvable {
+                    table_name,
+                    index_name,
+                    reason: UniqueIndexReason::NotNullWithoutMerge,
+                }
+            )) if table_name == "items" && index_name == "sqlite_autoindex_items_2"
         ),
         "{err:?}"
     );

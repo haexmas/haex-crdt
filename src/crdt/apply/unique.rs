@@ -21,7 +21,8 @@
 //! A claim can only be cleared through a nullable column, since `NULL`s
 //! never collide. An index whose columns are all `NOT NULL`, a partial
 //! index and an expression index are left alone: their collision keeps
-//! going to the apply policy, which holds the row.
+//! going to the apply policy, which holds the row. Setup refuses all of
+//! them but an all-`NOT NULL` merge index (`_merge`).
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{ToSql, Transaction};

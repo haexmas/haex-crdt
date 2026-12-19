@@ -1,16 +1,17 @@
 //! Collisions on `UNIQUE` indexes of other shapes than one nullable
-//! column: two indexes hit by one write, a composite index whose claim
-//! takes a cell the colliding group does not write, and the partial and
-//! expression indexes the crate leaves to the apply policy.
+//! column: two indexes hit by one write, and a composite index whose claim
+//! takes a cell the colliding group does not write. Partial and expression
+//! indexes, whose collisions spec 004 left to the apply policy, are refused
+//! at setup (spec 011, FR-003).
 
 use rusqlite::types::Value;
 
 use super::super::*;
 use super::unique_conflict::{apply, exchange, nothing_held, own_changes, write, Schema};
 use super::{source, Fixture};
-use crate::crdt::apply::ConstraintKind;
 use crate::crdt::hlc::compare_hlc_strings;
-use crate::HeldReason;
+use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
+use crate::db::error::DatabaseError;
 
 const TWO_INDEXES: Schema = (
     "0001_items",
@@ -136,46 +137,36 @@ fn a_composite_claim_counts_the_stored_cell_the_group_does_not_write() {
     nothing_held(&[&a, &b]);
 }
 
-/// Each store keeps its own claim and holds the other's group, as before
-/// the LWW rule. The claim writes every column of its row, so the group
-/// that inserted the row is not held with it.
-fn stays_held(migrations: &[Schema]) {
-    let (a, b) = shared(migrations, "slug, code");
-    write(&a, "UPDATE items SET slug = 's', code = 'a' WHERE id = 'x'");
-    write(&b, "UPDATE items SET slug = 's', code = 'b' WHERE id = 'y'");
+/// The open of a store with `migrations` fails, naming `items_slug` and
+/// `reason`.
+fn refused_at_setup(migrations: &[Schema], reason: UniqueIndexReason) {
+    let err = Database::open(Fixture::with_source(source(migrations)).config)
+        .err()
+        .expect("the open must fail");
 
-    let cleared = exchange(&a, &b);
-
-    assert_eq!(
-        cells(&a, "slug"),
-        vec![vec![text("x"), text("s")], vec![text("y"), text("y")]]
+    assert!(
+        matches!(
+            &err,
+            Error::Database(DatabaseError::CrdtSetup(
+                CrdtSetupError::UniqueIndexUnresolvable {
+                    table_name,
+                    index_name,
+                    reason: refused,
+                }
+            )) if table_name == "items" && index_name == "items_slug" && *refused == reason
+        ),
+        "{err:?}"
     );
-    assert_eq!(
-        cells(&b, "slug"),
-        vec![vec![text("x"), text("x")], vec![text("y"), text("s")]]
-    );
-    assert_eq!(cleared, (0, 0));
-    for store in [&a, &b] {
-        let held = store.held_groups().unwrap();
-        assert_eq!(held.len(), 1);
-        assert_eq!(
-            held[0].reason,
-            HeldReason::Constraint {
-                table: "items".into(),
-                kind: ConstraintKind::Unique,
-            }
-        );
-    }
 }
 
 #[test]
-fn a_collision_on_a_partial_index_stays_held() {
-    stays_held(&PARTIAL);
+fn a_partial_index_is_refused_at_setup() {
+    refused_at_setup(&PARTIAL, UniqueIndexReason::Partial);
 }
 
 #[test]
-fn a_collision_on_an_expression_index_stays_held() {
-    stays_held(&EXPRESSION);
+fn an_expression_index_is_refused_at_setup() {
+    refused_at_setup(&EXPRESSION, UniqueIndexReason::Expression);
 }
 
 #[test]

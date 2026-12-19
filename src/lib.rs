@@ -95,7 +95,7 @@ pub use crdt::sign::udf::register_sign_column_udf;
 pub use crdt::trigger::{
     drop_triggers_for_table, ensure_crdt_columns, ensure_crdt_columns_and_triggers,
     get_table_schema, is_safe_identifier, setup_triggers_for_table, ColumnInfo, CrdtSetupError,
-    TriggerSetupResult,
+    TriggerSetupResult, UniqueIndexReason,
 };
 
 pub use db::connection_context::ConnectionContext;

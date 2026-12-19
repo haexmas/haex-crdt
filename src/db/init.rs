@@ -21,8 +21,8 @@
 
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::crdt::trigger::{
-    check_primary_key, get_table_schema, has_all_triggers, setup_triggers_for_table,
-    TriggerSetupResult,
+    check_primary_key, check_unique_indexes, get_table_schema, has_all_triggers,
+    setup_triggers_for_table, TriggerSetupResult,
 };
 use crate::db::error::DatabaseError;
 use crate::table_names::TABLE_CRDT_CONFIGS;
@@ -134,9 +134,10 @@ pub fn ensure_triggers_for_all_tables(conn: &mut Connection) -> Result<usize, Da
 
     for table_name in &crdt_tables {
         // Also for a table whose triggers are current: a store whose keys
-        // break the rules must not open.
+        // or UNIQUE indexes break the rules must not open.
         let columns = get_table_schema(&tx, table_name)?;
         check_primary_key(&tx, table_name, &columns)?;
+        check_unique_indexes(&tx, table_name)?;
         if !has_all_triggers(&tx, table_name)?
             && matches!(
                 setup_triggers_for_table(&tx, table_name, false)?,
