@@ -3,7 +3,13 @@
 The conflict table is crate-owned, created by a crate migration, and synced: it carries `haex_hlc_no_sync`,
 `haex_column_hlcs_no_sync` and `haex_column_sigs_no_sync`, so `discover_crdt_tables` finds it and the triggers,
 scanner and apply treat it like `haex_deleted_rows`. Its name does not end in `_no_sync`. A merge needs no table of its
-own: it is cell moves, reference rewrites and an ordinary delete (research R4).
+own: it is cell moves, reference rewrites and a delete (research R4).
+
+## `haex_deleted_rows` (migration `0008_merged_into`)
+
+Gains one synced column, `merged_into TEXT` (nullable): the survivor's canonical row key when the delete removes a row a
+merge absorbed, `NULL` for every other delete. A store that still holds the row when such a delete propagates merges it
+into the survivor first (research R4).
 
 ## `haex_conflicts` (migration `0007_conflicts`)
 
