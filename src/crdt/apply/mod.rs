@@ -19,7 +19,7 @@
 //! public surface stays flat.
 
 mod attempt;
-mod conflict;
+pub(crate) mod conflict;
 mod delete_propagation;
 mod engine;
 mod grouping;
@@ -36,6 +36,7 @@ mod signature_policy;
 mod unique;
 mod write;
 
+pub use conflict::{Conflict, ConflictKey, DisplacedValue};
 pub(crate) use engine::toggle_triggers;
 pub use engine::{apply_remote_changes, apply_remote_changes_with};
 pub use policy::ApplyPolicy;

@@ -27,6 +27,42 @@ use crate::signature::SignatureProvider;
 /// The key columns of [`CONFLICTS_TABLE`], in schema order.
 const KEY_COLUMNS: [&str; 4] = ["table_name", "index_name", "loser_pks", "claim_hlc"];
 
+/// What names one conflict: the displaced claim.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConflictKey {
+    /// The table of the collision, the owner of the conflict.
+    pub table_name: String,
+    /// The `UNIQUE` index the claims collided on.
+    pub index_name: String,
+    /// Canonical row key (a JSON object) of the row whose claim was cleared.
+    pub loser_pks: String,
+    /// HLC of the displaced claim: the newest HLC among its cells.
+    pub claim_hlc: String,
+}
+
+/// An open conflict, as [`crate::Database::conflicts`] returns it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub key: ConflictKey,
+    /// Canonical row key of the row that kept the value.
+    pub winner_pks: String,
+    /// The cleared cells, by column name.
+    pub displaced: Vec<DisplacedValue>,
+}
+
+/// One cleared cell of a conflict, as it was before the clear.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DisplacedValue {
+    pub column: String,
+    /// The value, spelled as the crate spells values on the wire (a BLOB as
+    /// `{"$blob_hex": ...}`).
+    pub value: JsonValue,
+    /// The HLC the cell carried.
+    pub hlc: String,
+    /// The signature the cell carried.
+    pub signature: Option<String>,
+}
+
 /// A claim a clear displaced on one index.
 pub(super) struct DisplacedClaim {
     pub index_name: String,
@@ -109,6 +145,27 @@ pub(super) fn record_conflicts(
         write_local_cells(tx, signer, &row, &cells, stamp)?;
     }
     Ok(())
+}
+
+/// Reads back a `displaced` column [`displaced_json`] wrote.
+pub(crate) fn parse_displaced(text: &str) -> Result<Vec<DisplacedValue>> {
+    let cells: Map<String, JsonValue> =
+        serde_json::from_str(text).map_err(|source| DatabaseError::SerializationError {
+            context: format!("displaced cells of a row in '{CONFLICTS_TABLE}'"),
+            source,
+        })?;
+    Ok(cells
+        .into_iter()
+        .map(|(column, mut cell)| DisplacedValue {
+            column,
+            value: cell
+                .get_mut("value")
+                .map(JsonValue::take)
+                .unwrap_or_default(),
+            hlc: cell["hlc"].as_str().unwrap_or_default().to_string(),
+            signature: cell["sig"].as_str().map(str::to_string),
+        })
+        .collect())
 }
 
 /// The `displaced` column: column name → `{value, hlc, sig}`, the value

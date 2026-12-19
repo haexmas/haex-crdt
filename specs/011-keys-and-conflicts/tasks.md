@@ -143,7 +143,7 @@ values (quickstart scenario 1).
   collision end with one conflict row; the two-transaction move of spec 004 US2 records none; replaying the older claim
   after the clear records none; a policy without `local_signer` records none; a receiving store whose policy holds the
   group that carries the clear holds the conflict with it, and after release holds both (FR-010).
-- [ ] T014 [P] [US3] New `src/database/tests/conflict_lifecycle.rs`: three stores; A resolves the conflict, then C's late
+- [x] T014 [P] [US3] New `src/database/tests/conflict_lifecycle.rs`: three stores; A resolves the conflict, then C's late
   detection arrives at A and B: it stays resolved everywhere; a new collision of the same row on the same index later
   opens a second conflict with another `claim_hlc`.
 
@@ -196,7 +196,7 @@ values (quickstart scenario 1).
   in the write path of `src/crdt/apply/write.rs`) or records (T018), and at the end of the call keep those whose
   `resolved IS NULL`; fill `ApplyOutcome::conflicts` in `src/crdt/apply/engine.rs` and the retry outcome in
   `src/crdt/hold` (`GroupOutcome`).
-- [ ] T023 [US4] New `src/database/conflicts.rs` with `Database::conflicts(&[&str])` and
+- [x] T023 [US4] New `src/database/conflicts.rs` with `Database::conflicts(&[&str])` and
   `Database::resolve_conflict(&[&str], &ConflictKey)`, shaped like `src/database/held.rs` (`with_locked_conn`); add
   `DatabaseError::ConflictOutOfScope { table_name }` in `src/db/error.rs`. `resolve_conflict` sets `resolved` with an
   `UPDATE` the crate's triggers stamp and sign, so it ships like any write; an unknown or already resolved key is no
