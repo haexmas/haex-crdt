@@ -94,10 +94,18 @@ pub enum Op {
         note: usize,
         tag: usize,
     },
-    /// Adds contact `id` unless a contact here has `email`, as an
+    /// Adds contact `id` unless a contact here has `email` or `id`, as an
     /// application looks a contact up before it adds one. Every contact
     /// gets a new `id` ([`number_contacts`]): a random id is never reused.
     AddContact {
+        id: usize,
+        email: usize,
+        name: Option<usize>,
+    },
+    /// Adds contact `id` again, one of the first ones made, under the same
+    /// condition as [`Op::AddContact`]: after a merge, the merged key comes
+    /// back as a new row.
+    RecreateContact {
         id: usize,
         email: usize,
         name: Option<usize>,
@@ -225,9 +233,9 @@ impl Op {
                 "DELETE FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
                 join(on, by),
             ),
-            Op::AddContact { id, email, name } => (
+            Op::AddContact { id, email, name } | Op::RecreateContact { id, email, name } => (
                 "INSERT INTO contacts (id, email, name) SELECT ?1, ?2, ?3 \
-                 WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE email = ?2)",
+                 WHERE NOT EXISTS (SELECT 1 FROM contacts WHERE email = ?2 OR id = ?1)",
                 vec![contact(id), text(&EMAILS, email), optional_text(&NAMES, name)],
             ),
             Op::SetContactName { id, name } => (
@@ -271,6 +279,7 @@ pub fn op() -> impl Strategy<Value = Op> {
         2 => (id.clone(), tag.clone(), join_label).prop_map(|(note, tag, label)| Op::SetJoinLabel { note, tag, label }),
         1 => (id.clone(), tag).prop_map(|(note, tag)| Op::Unjoin { note, tag }),
         2 => (0..EMAILS.len(), name.clone()).prop_map(|(email, name)| Op::AddContact { id: 0, email, name }),
+        1 => (0..CONTACTS, 0..EMAILS.len(), name.clone()).prop_map(|(id, email, name)| Op::RecreateContact { id, email, name }),
         1 => (0..CONTACTS, name).prop_map(|(id, name)| Op::SetContactName { id, name }),
         2 => (id, 0..CONTACTS).prop_map(|(note, contact)| Op::Link { note, contact }),
     ]
