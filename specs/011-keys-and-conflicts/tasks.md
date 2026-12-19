@@ -267,16 +267,16 @@ values (quickstart scenario 1).
 
 ## Phase 8: Polish & Cross-Cutting Concerns
 
-- [ ] T031 [P] Rewrite the README sections "Primary keys", "Two rows claiming one unique value" and "Derived ids" in
+- [x] T031 [P] Rewrite the README sections "Primary keys", "Two rows claiming one unique value" and "Derived ids" in
   `README.md` per FR-016: the three cases, the setup rule with the inline-`UNIQUE` note, merge indexes, the conflict
   table and its filtered API, that hiding keys is the transport's task, and that derived ids are no longer needed to key
   a row by a natural key; change the `prefs_new` example to a composite key.
-- [ ] T032 [P] Check that no source file touched by this feature exceeds 500 lines (`wc -l` over `src/`), and split any
+- [x] T032 [P] Check that no source file touched by this feature exceeds 500 lines (`wc -l` over `src/`), and split any
   that does.
-- [ ] T033 Run the quickstart gates: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
+- [x] T033 Run the quickstart gates: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
   `cargo test --all-features`, and the sync model with 1,000 cases per property (SC-001); compare `tests/apply_cost.rs`
   against `main` to confirm that applies without collisions cost no more (plan, Performance Goals).
-- [ ] T034 Build haex-vault against this branch and list what breaks (expected: tables refused by the new `UNIQUE` rule,
+- [x] T034 Build haex-vault against this branch and list what breaks (expected: tables refused by the new `UNIQUE` rule,
   uses of the removed key errors); report the list for the vault spec, change nothing in haex-vault.
 
 ---
