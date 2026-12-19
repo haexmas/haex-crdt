@@ -324,13 +324,13 @@ Within a story: tests first and failing, then table/types, then logic, then the 
 A merge keeps no record and no alias (spec FR-004..FR-007, research R4 revised): a key that merged away is an ordinary
 deleted key, so a row created under it later is a new row on every store.
 
-- [ ] T035 [US2] Remove `haex_merged_rows`: migration `0008_merged_rows.sql` and its registration, `MERGED_ROWS_TABLE`,
+- [x] T035 [US2] Remove `haex_merged_rows`: migration `0008_merged_rows.sql` and its registration, `MERGED_ROWS_TABLE`,
   its guard entries (`is_crate_table`, the guarded-read denial; keep the denial for `haex_conflicts`), its tests, and
   the shifted indices in the order-dependent tests. 0008 was never released.
-- [ ] T036 [US2] Remove the redirect (`src/crdt/apply/merge/redirect.rs`, `Merges`, `redirect_key` in
+- [x] T036 [US2] Remove the redirect (`src/crdt/apply/merge/redirect.rs`, `Merges`, `redirect_key` in
   `engine::plan_row_group`, the hold of a merge record without its survivor) and the retry of `ba52731` if nothing else
   needs it.
-- [ ] T037 [US2] Merge on every store that holds both rows, in one transaction under one `LocalStamp`: move newer cells to
+- [x] T037 [US2] Merge on every store that holds both rows, in one transaction under one `LocalStamp`: move newer cells to
   the survivor with their own HLCs, re-signed and queued for resend; rewrite every foreign-key value pointing at the
   merged row as a new stamped, signed write of this store; move a row whose key changes (cells with their HLCs, merged
   with a row already there; the row at the old key deleted through the delete log); then delete the merged row through
@@ -338,11 +338,11 @@ deleted key, so a row created under it later is a new row on every store.
   `haex_deleted_rows`, migration `0008_merged_into`). When a delete with `merged_into` propagates to a store that still
   holds the row and wins by the ordinary rules, merge the row into the survivor first (same procedure), then delete it.
   A store without a `local_signer` merges nothing.
-- [ ] T038 [US2] Tests in `src/database/tests/merge_rows.rs` (adapt T024): drop the redirect, chain-via-record and
+- [x] T038 [US2] Tests in `src/database/tests/merge_rows.rs` (adapt T024): drop the redirect, chain-via-record and
   record-before-survivor cases; add: a third store that edited the merged row and added a note to it before it learned
   of the merge ends with both on the survivor; a row created under the merged key after the merge exists on every store;
   a late edit newer than the merge's delete brings the row back and, still colliding, merges it again; a receiving store
   holding the merged row and a note to it merges on the delete, whatever the batch boundaries (note and edit land on the
   survivor); an ordinary delete plus an unrelated insert of the same value in one batch do not merge.
-- [ ] T039 [US2] Sync model: keep SC-003 (no reference to a merged row once synced) and add a case that re-creates a row
+- [x] T039 [US2] Sync model: keep SC-003 (no reference to a merged row once synced) and add a case that re-creates a row
   under a merged key; update README, policy docs and module docs to the new behaviour.
