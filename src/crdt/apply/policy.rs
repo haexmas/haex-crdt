@@ -39,10 +39,10 @@
 //! - A hook must **not** invoke the consumer's local sign-on-write machinery.
 //!   That is a different chokepoint (local writes, not remote merge) with
 //!   different invariants; conflating the two would let a remote peer's
-//!   input drive locally-authoritative signing. The one write the crate
+//!   input drive locally-authoritative signing. The writes the crate
 //!   itself makes for this store during apply, the clear of a `UNIQUE`
-//!   collision, is signed by the core with [`ApplyPolicy::local_signer`],
-//!   never by a hook.
+//!   collision and the record and moved cells of a merge, are signed by
+//!   the core with [`ApplyPolicy::local_signer`], never by a hook.
 //! - No network calls, event emission, or other externally-visible /
 //!   irreversible action belongs in a hook. Every hook may run multiple
 //!   times across a retried call, and any hook's effects are discarded if
@@ -162,10 +162,13 @@ pub trait ApplyPolicy {
     /// the clear is stamped as a local write and signed with
     /// [`Self::local_signer`], counted in
     /// [`ApplyReport::unique_cleared`](super::ApplyReport::unique_cleared);
-    /// the hook is not called. It is called for the rest: the incoming
-    /// claim is the newer one (the value may be about to be released), the
-    /// holder carries no HLC, the index is partial, an expression index or
-    /// has only `NOT NULL` columns, or the policy has no local signer.
+    /// the hook is not called. On a merge index (`_merge`) the two rows
+    /// merge instead, counted in
+    /// [`ApplyReport::merged`](super::ApplyReport::merged). The hook is
+    /// called for the rest: the incoming claim is the newer one (the value
+    /// may be about to be released), the holder carries no HLC, the index
+    /// is partial or an expression index, a received merge record's
+    /// survivor has not arrived, or the policy has no local signer.
     ///
     /// [`ConstraintDecision::Hold`] keeps every transaction group with a
     /// change in the row for a later retry: the engine rolls back what the
@@ -184,18 +187,20 @@ pub trait ApplyPolicy {
         Ok(ConstraintDecision::Abort)
     }
 
-    /// The provider that signs the one write the core makes as this store
+    /// The provider that signs the writes the core makes as this store
     /// during the call: the clear that ends a `UNIQUE` collision by LWW
-    /// (see [`Self::on_constraint`]). The core decides that write and its
-    /// value, `NULL`, from the merge rule alone and signs it like any local
-    /// write, so the clear verifies on every peer.
+    /// (see [`Self::on_constraint`]), and a merge's record and the cells it
+    /// moves to the survivor. The core decides those writes from the merge
+    /// rules alone and signs them like any local write, so they verify on
+    /// every peer.
     ///
     /// Not a hook: the core calls it, never the other way round, and the
-    /// provider signs only that clear, never a peer's value.
+    /// provider signs only those writes, never a peer's value as received.
     ///
-    /// Default: `None`. The core then writes no clear, and every `UNIQUE`
-    /// collision goes to [`Self::on_constraint`] as before; a clear without
-    /// a signature would be refused by every peer.
+    /// Default: `None`. The core then writes no clear and no merge, and
+    /// every `UNIQUE` collision and received merge record goes to
+    /// [`Self::on_constraint`]; a write without a signature would be
+    /// refused by every peer.
     fn local_signer(&self) -> Option<&dyn SignatureProvider> {
         None
     }
