@@ -206,7 +206,7 @@ fn queue_conflicts_for_loser(
 ) -> Result<()> {
     let rows = {
         let mut stmt = tx.prepare(&format!(
-            "SELECT index_name, claim_hlc, claim_digest FROM {CONFLICTS_TABLE} \\
+            "SELECT index_name, claim_hlc, claim_digest FROM {CONFLICTS_TABLE} \
              WHERE table_name = ?1 AND loser_pks = ?2"
         ))?;
         let rows = stmt
