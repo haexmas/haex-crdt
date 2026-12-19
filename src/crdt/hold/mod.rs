@@ -12,7 +12,7 @@
 use rusqlite::Connection;
 use uuid::Uuid;
 
-use crate::crdt::apply::ConstraintKind;
+use crate::crdt::apply::{ConstraintKind, OpenedConflict};
 use crate::crdt::scanner::ColumnChange;
 use crate::error::Result;
 
@@ -242,6 +242,11 @@ pub struct GroupOutcome {
     pub discarded: Vec<GroupRef>,
     /// Refused: their scope is full, or a change has no valid signature.
     pub refused: Vec<Refused>,
+    /// Conflicts that became open on this store during a retry
+    /// ([`crate::Database::retry_held`], [`crate::Database::last_retry`]).
+    /// An apply call reports them in [`crate::ApplyOutcome::conflicts`]
+    /// and leaves this empty.
+    pub conflicts: Vec<OpenedConflict>,
 }
 
 /// A group a consumer held with its own code before this crate did, for

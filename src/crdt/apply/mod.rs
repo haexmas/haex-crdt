@@ -36,7 +36,7 @@ mod signature_policy;
 mod unique;
 mod write;
 
-pub use conflict::{Conflict, ConflictKey, DisplacedValue};
+pub use conflict::{Conflict, ConflictKey, DisplacedValue, OpenedConflict};
 pub(crate) use engine::toggle_triggers;
 pub use engine::{apply_remote_changes, apply_remote_changes_with};
 pub use policy::ApplyPolicy;

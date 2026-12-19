@@ -179,7 +179,7 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 4
 
-- [ ] T020 [P] [US4] New `src/database/tests/conflict_api.rs`: conflicts on two tables, a read naming one returns only
+- [x] T020 [P] [US4] New `src/database/tests/conflict_api.rs`: conflicts on two tables, a read naming one returns only
   its conflicts; resolving the other table's conflict fails with `ConflictOutOfScope` and changes nothing; empty
   `tables` returns nothing and changes nothing; the detecting store and a store that only receives the conflict both
   list it in `ApplyOutcome::conflicts`; a group held and released by `retry_held` lists it in the retry outcome; a
@@ -188,11 +188,11 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 4
 
-- [ ] T021 [US4] Add `ConflictKey`, `Conflict`, `DisplacedValue` and `OpenedConflict` as in
+- [x] T021 [US4] Add `ConflictKey`, `Conflict`, `DisplacedValue` and `OpenedConflict` as in
   [contracts/api.md](contracts/api.md) to `src/crdt/apply/conflict.rs`, add `conflicts: Vec<OpenedConflict>` to
   `ApplyOutcome` in `src/crdt/apply/report.rs`, export the types from `src/lib.rs`. Commit as `feat(apply)!: ...`
   with a `BREAKING CHANGE:` footer (a new public field breaks struct literals).
-- [ ] T022 [US4] Collect opened conflicts during apply: remember the `haex_conflicts` keys an apply inserts (received,
+- [x] T022 [US4] Collect opened conflicts during apply: remember the `haex_conflicts` keys an apply inserts (received,
   in the write path of `src/crdt/apply/write.rs`) or records (T018), and at the end of the call keep those whose
   `resolved IS NULL`; fill `ApplyOutcome::conflicts` in `src/crdt/apply/engine.rs` and the retry outcome in
   `src/crdt/hold` (`GroupOutcome`).

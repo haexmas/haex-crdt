@@ -175,6 +175,7 @@ fn resolve_unique<'g>(
                         &loser_pks,
                         &stamp,
                         cleared.displaced,
+                        &mut outcome.conflicts,
                     )?;
                 }
                 return Ok(None);
@@ -266,6 +267,11 @@ fn attempt_inner<'g>(
             for s in &plan.staged {
                 fold_max_accepted_hlc(max_accepted_hlc, &s.change.hlc_timestamp);
             }
+            outcome.conflicts.extend(conflict::received(
+                plan.table_name,
+                plan.exists,
+                &plan.row_pks,
+            ));
             return Ok((Attempt::Written, Some(plan)));
         }
         WriteOutcome::SqlFailure(error) => error,

@@ -371,8 +371,8 @@ fn two_stores_detecting_one_collision_end_with_one_conflict() {
 }
 
 /// Holds every group that writes the conflict table while `closed` is set.
-struct HoldConflicts {
-    closed: AtomicBool,
+pub(super) struct HoldConflicts {
+    pub closed: AtomicBool,
 }
 
 impl HoldPolicy for HoldConflicts {

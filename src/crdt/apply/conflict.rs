@@ -11,6 +11,8 @@
 //! The conflict is written under the clear's stamp and delivery HLC, so the
 //! scanner and the hold machinery keep the two in one group (research R6).
 
+use std::collections::HashSet;
+
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::Transaction;
 use serde_json::{json, Map, Value as JsonValue};
@@ -63,6 +65,13 @@ pub struct DisplacedValue {
     pub signature: Option<String>,
 }
 
+/// A conflict that became open on this store during an apply call or a
+/// retry, recorded here or received from another store.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedConflict {
+    pub key: ConflictKey,
+}
+
 /// A claim a clear displaced on one index.
 pub(super) struct DisplacedClaim {
     pub index_name: String,
@@ -84,7 +93,8 @@ pub(super) struct DisplacedCell {
 
 /// Writes one conflict per claim in `displaced`, which the clear of row
 /// `loser_pks` of `table_name` under `stamp` displaced, as a write of this
-/// store signed with `signer`.
+/// store signed with `signer`. A conflict new on this store goes to
+/// `opened`.
 pub(super) fn record_conflicts(
     tx: &Transaction<'_>,
     signer: &dyn SignatureProvider,
@@ -92,12 +102,13 @@ pub(super) fn record_conflicts(
     loser_pks: &str,
     stamp: &LocalStamp,
     displaced: Vec<DisplacedClaim>,
+    opened: &mut Vec<OpenedConflict>,
 ) -> Result<()> {
     for claim in displaced {
         let key = [table_name, &claim.index_name, loser_pks, &claim.claim_hlc]
             .map(|value| JsonValue::String(value.to_string()));
         let displaced = displaced_json(&claim.cells)?;
-        tx.execute(
+        let inserted = tx.execute(
             &format!(
                 "INSERT OR IGNORE INTO {CONFLICTS_TABLE} \
                  (table_name, index_name, loser_pks, claim_hlc, winner_pks, displaced) \
@@ -112,6 +123,16 @@ pub(super) fn record_conflicts(
                 &displaced,
             ),
         )?;
+        if inserted == 1 {
+            opened.push(OpenedConflict {
+                key: ConflictKey {
+                    table_name: table_name.to_string(),
+                    index_name: claim.index_name.clone(),
+                    loser_pks: loser_pks.to_string(),
+                    claim_hlc: claim.claim_hlc.clone(),
+                },
+            });
+        }
         let key_map: Map<String, JsonValue> = KEY_COLUMNS
             .iter()
             .map(|column| column.to_string())
@@ -181,4 +202,56 @@ fn displaced_json(cells: &[DisplacedCell]) -> Result<String> {
         );
     }
     Ok(JsonValue::Object(map).to_string())
+}
+
+/// The conflict a remote write inserts into `table_name` at `row_pks`: one
+/// received from another store. `None` for any other write.
+pub(super) fn received(
+    table_name: &str,
+    exists: bool,
+    row_pks: &Map<String, JsonValue>,
+) -> Option<OpenedConflict> {
+    if table_name != CONFLICTS_TABLE || exists {
+        return None;
+    }
+    let text = |column: &str| row_pks.get(column)?.as_str().map(str::to_string);
+    Some(OpenedConflict {
+        key: ConflictKey {
+            table_name: text("table_name")?,
+            index_name: text("index_name")?,
+            loser_pks: text("loser_pks")?,
+            claim_hlc: text("claim_hlc")?,
+        },
+    })
+}
+
+/// Keeps each conflict of `opened` once, and only if it is still open at
+/// the end of the call.
+pub(super) fn keep_open(tx: &Transaction<'_>, opened: &mut Vec<OpenedConflict>) -> Result<()> {
+    let mut seen = HashSet::new();
+    let mut kept = Vec::new();
+    for conflict in opened.drain(..) {
+        if !seen.insert(conflict.key.clone()) {
+            continue;
+        }
+        let key = &conflict.key;
+        let open: bool = tx.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM {CONFLICTS_TABLE} WHERE table_name = ?1 \
+                 AND index_name = ?2 AND loser_pks = ?3 AND claim_hlc = ?4 AND resolved IS NULL)"
+            ),
+            (
+                &key.table_name,
+                &key.index_name,
+                &key.loser_pks,
+                &key.claim_hlc,
+            ),
+            |row| row.get(0),
+        )?;
+        if open {
+            kept.push(conflict);
+        }
+    }
+    *opened = kept;
+    Ok(())
 }

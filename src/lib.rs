@@ -71,8 +71,8 @@ pub use crdt::apply::{
     apply_remote_changes, apply_remote_changes_with, column_sig_preimage,
     column_sig_preimage_from_parts, delete_shadows_insert, should_propagate_delete, ApplyOutcome,
     ApplyPolicy, ApplyReport, ColumnDecision, Conflict, ConflictKey, ConstraintDecision,
-    DisplacedValue, IndexedChange, RowDecision, RowInput, RowWrite, SignatureApplyPolicy,
-    SignatureWrite, SkipReason, SkippedChange, WrittenColumn,
+    DisplacedValue, IndexedChange, OpenedConflict, RowDecision, RowInput, RowWrite,
+    SignatureApplyPolicy, SignatureWrite, SkipReason, SkippedChange, WrittenColumn,
 };
 pub use crdt::cleanup::{
     cleanup_deleted_rows, compute_cutoff, get_crdt_stats, with_fk_disabled, CleanupResult,
