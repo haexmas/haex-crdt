@@ -5,11 +5,12 @@ use rusqlite::{Connection, Result as RusqliteResult};
 
 use super::{ColumnInfo, CrdtSetupError};
 
-/// Checks that `table_name`, with the columns `columns`, is keyed by one
-/// column that is no foreign key and admits no `NULL`, and returns the
-/// key's name. Keys travel unencrypted, so they hold an id, never user
-/// data or a reference to another row; a `NULL` names no row. Runs at every
-/// trigger setup and, through
+/// Checks that `table_name`, with the columns `columns`, has a primary key
+/// and that no key column admits `NULL`, and returns the key's columns in
+/// table order. The key may span several columns and hold references to
+/// other rows: its values travel as the crate ships them, and hiding them
+/// from a sync server is the transport's task. A `NULL` names no row. Runs
+/// at every trigger setup and, through
 /// [`crate::db::init::ensure_triggers_for_all_tables`], on every open.
 pub(crate) fn check_primary_key(
     conn: &Connection,
@@ -21,39 +22,20 @@ pub(crate) fn check_primary_key(
         .filter(|c| c.is_pk)
         .map(|c| c.name.clone())
         .collect();
-    match pks.as_slice() {
-        [] => Err(CrdtSetupError::PrimaryKeyMissing {
+    if pks.is_empty() {
+        return Err(CrdtSetupError::PrimaryKeyMissing {
             table_name: table_name.to_string(),
-        }),
-        [key] => {
-            if is_foreign_key(conn, table_name, key)? {
-                return Err(CrdtSetupError::PrimaryKeyForeignKey {
-                    table_name: table_name.to_string(),
-                    column_name: key.clone(),
-                });
-            }
-            if key_admits_null(conn, table_name, key)? {
-                return Err(CrdtSetupError::PrimaryKeyNullable {
-                    table_name: table_name.to_string(),
-                    column_name: key.clone(),
-                });
-            }
-            Ok(pks)
-        }
-        _ => Err(CrdtSetupError::PrimaryKeyComposite {
-            table_name: table_name.to_string(),
-            columns: pks.join(", "),
-        }),
+        });
     }
-}
-
-/// Whether `column` of `table_name` is part of a foreign key.
-fn is_foreign_key(conn: &Connection, table_name: &str, column: &str) -> RusqliteResult<bool> {
-    conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_foreign_key_list(?1) WHERE \"from\" = ?2)",
-        [table_name, column],
-        |r| r.get(0),
-    )
+    for key in &pks {
+        if key_admits_null(conn, table_name, key)? {
+            return Err(CrdtSetupError::PrimaryKeyNullable {
+                table_name: table_name.to_string(),
+                column_name: key.clone(),
+            });
+        }
+    }
+    Ok(pks)
 }
 
 /// Whether the key column `key` of `table_name` admits `NULL`. A `WITHOUT
