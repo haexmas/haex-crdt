@@ -172,3 +172,32 @@ fn a_write_creating_a_merge_index_succeeds() {
     drop(db);
     Database::open(fx.config.clone()).expect("and the store opens again");
 }
+
+#[test]
+fn a_write_on_a_non_ascii_table_name_checks_and_rolls_back_an_invalid_index() {
+    let fx = Fixture::with_source(source(&[(
+        "0001_items",
+        "CREATE TABLE \"ÄItems\" (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL);",
+    )]));
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    let err = db
+        .write(|tx| tx.execute("CREATE UNIQUE INDEX items_email ON \"ÄItems\" (email)", &[]))
+        .expect_err("the write must reject an unresolvable unique index");
+
+    assert!(
+        matches!(
+            &err,
+            crate::Error::Database(DatabaseError::CrdtSetup(
+                CrdtSetupError::UniqueIndexUnresolvable {
+                    table_name,
+                    index_name,
+                    reason: UniqueIndexReason::NotNullWithoutMerge,
+                }
+            )) if table_name == "ÄItems" && index_name == "items_email"
+        ),
+        "{err:?}"
+    );
+    drop(db);
+    Database::open(fx.config.clone()).expect("the refused index left nothing behind");
+}

@@ -244,8 +244,9 @@ values (quickstart scenario 1).
   `NULL` meaning the parent's key; a foreign key whose `to` columns are the merge index's own columns needs no rewrite,
   the values are equal), keeping its HLC, moving a row whose key changes and merging it cell by cell with a row already
   at that key; remove the merged row with triggers off and no delete-log entry; re-sign every moved or rewritten cell
-  with `sign_stored_columns` (spec FR-007). A merge record whose survivor is not on this store yet, or that arrives at a
-  store whose policy has no `local_signer`, cannot apply: its group goes to the apply policy as a constraint
+  with `sign_stored_columns` (spec FR-007); queue every moved or rewritten cell through the local write path under a new
+  delivery HLC while preserving its cell HLC (research R4). A merge record whose survivor is not on this store yet, or
+  that arrives at a store whose policy has no `local_signer`, cannot apply: its group goes to the apply policy as a constraint
   (`ConstraintDecision::Hold` under `SignatureApplyPolicy`) and applies on a later retry (research R4).
 - [ ] T028 [US2] Redirect in `src/crdt/apply/merge.rs`: load the merge records once per apply (as
   `load_delete_shadow_map` in `src/crdt/apply/attempt.rs`), and before the delete shadow check in
@@ -303,7 +304,9 @@ Within a story: tests first and failing, then table/types, then logic, then the 
 
 ## Implementation Strategy
 
-1. Phase 2, then US1 + US5 → first pull request. MVP: composite keys work and nothing can be held for good any more.
+1. Phase 2, then US1 + US5 → first pull request. MVP: composite keys work and regular indexes that can neither be
+   cleared nor merged are refused at setup. A collision on an accepted all-`NOT NULL` `_merge` index may still be held
+   until Phase 7 implements merging.
 2. US3 + US4 → second pull request: no displaced value is lost, and consumers learn of conflicts table by table.
 3. US2 → third pull request: rows found to be one merge.
 4. Polish and the haex-vault check close the feature.

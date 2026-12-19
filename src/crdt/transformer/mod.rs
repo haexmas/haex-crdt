@@ -144,7 +144,9 @@ impl CrdtTransformer {
             })
             .unwrap_or_else(|| name.to_string());
 
-        let name_str = table_name.to_lowercase();
+        // SQLite's NOCASE collation folds ASCII only; preserve non-ASCII
+        // identifier spelling so schema lookups still find the same table.
+        let name_str = table_name.to_ascii_lowercase();
         Cow::Owned(name_str.trim_matches('`').trim_matches('"').to_string())
     }
 
