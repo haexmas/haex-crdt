@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0](https://github.com/haexmas/haex-crdt/compare/v0.7.0...v0.8.0) - 2026-12-19
+
+### Added
+
+- *(apply)* merge rows through the delete log
+- *(apply)* merge rows colliding on a merge index
+- *(apply)* [**breaking**] add ApplyReport::merged
+- *(sync)* add the haex_merged_rows crate table
+
+### Fixed
+
+- *(apply)* preserve references when child keys move
+- *(apply)* [**breaking**] address merge review findings
+- *(apply)* allow merge delete before survivor cells
+- *(apply)* rewrite moved references before row merge
+- *(apply)* preserve merge tombstones after survivor delete
+- *(apply)* validate merge targets and recompute clears
+- *(apply)* retry a merge record after the phase's other writes
+
+### Other
+
+- clarify signatures for merge writes
+- *(specs)* mark the delete-log merge tasks done
+- *(sync)* re-create contacts under a merged key
+- *(specs)* name the survivor in a merge's delete
+- *(specs)* merge through the delete log instead of a merge record
+- *(sync)* model contacts that merge on an email index
+- describe merging on merge indexes
+
 ### Added
 
 - *(apply)* [**breaking**] accept composite and foreign-key primary keys, merge `_merge` collisions, and record displaced nullable unique values as conflicts
