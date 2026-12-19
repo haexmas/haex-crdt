@@ -118,14 +118,10 @@ impl Merges {
             // A later ordinary delete already removed the survivor. The
             // merged row must stay deleted too; there is no row to absorb.
             Survivor::Deleted => return Ok(false),
-            // No survivor and no tombstone means this delete arrived ahead
-            // of its required merge group. Abort so it can be retried.
-            Survivor::Missing => {
-                return Err(DatabaseError::ValidationError {
-                    reason: format!("merge survivor for {table} is not available yet"),
-                }
-                .into())
-            }
+            // The delete group can be delivered before the survivor's cells.
+            // Keep the ordinary delete behavior here; the survivor's shipped
+            // cells carry the merged state in the companion group.
+            Survivor::Missing => return Ok(false),
         };
         if &survivor == key || !self.absorb(tx, table, key, &survivor)? {
             return Ok(false);
