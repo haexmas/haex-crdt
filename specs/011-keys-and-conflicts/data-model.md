@@ -1,8 +1,9 @@
 # Data model: Natural keys, merge indexes and a conflict table
 
-Both tables are crate-owned, created by crate migrations, and synced: they carry `haex_hlc_no_sync`,
-`haex_column_hlcs_no_sync` and `haex_column_sigs_no_sync`, so `discover_crdt_tables` finds them and the triggers,
-scanner and apply treat them like `haex_deleted_rows`. Neither name ends in `_no_sync`.
+The conflict table is crate-owned, created by a crate migration, and synced: it carries `haex_hlc_no_sync`,
+`haex_column_hlcs_no_sync` and `haex_column_sigs_no_sync`, so `discover_crdt_tables` finds it and the triggers,
+scanner and apply treat it like `haex_deleted_rows`. Its name does not end in `_no_sync`. A merge needs no table of its
+own: it is cell moves, reference rewrites and an ordinary delete (research R4).
 
 ## `haex_conflicts` (migration `0007_conflicts`)
 
@@ -24,20 +25,6 @@ collision of the same row on the same index has another claim digest, even when 
 
 **Validation**: `table_name` and `index_name` are safe identifiers; `loser_pks` and `winner_pks` are canonical row keys
 of `table_name`.
-
-## `haex_merged_rows` (migration `0008_merged_rows`)
-
-| Column | Type | Meaning |
-|---|---|---|
-| `table_name` | TEXT NOT NULL, key | table of the merge |
-| `merged_pks` | TEXT NOT NULL, key | canonical row key of the row that merged away |
-| `survivor_pks` | TEXT NOT NULL | canonical row key of the row it merged into; always the smaller key |
-
-Key: `PRIMARY KEY (table_name, merged_pks)`.
-
-**Rules**: written once by the merging store; every store that holds it applies the fan-out of research R4 when it
-arrives, and redirects later changes through it. Chains resolve to the last survivor. No cycles: a survivor's key is
-always smaller.
 
 ## Setup rule (no table)
 

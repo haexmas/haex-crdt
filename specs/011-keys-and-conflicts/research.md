@@ -35,50 +35,52 @@ byte string; any store holding both rows merges.
 
 **Rationale**: The canonical row key is already identical on every store, because every signature covers it. Comparing
 it as bytes needs no new ordering of SQLite values, and it does not depend on HLCs, so a store that sees the collision
-first and one that sees it last agree. Survivors only ever point to smaller keys, so merge records form chains without
-cycles.
+first and one that sees it last agree. Survivors only ever have smaller keys, so a chain of merges ends.
 
 **Alternatives**: The older claim survives. Rejected: two stores can see different claim HLCs for one row while its cells
 are still on their way; the key never changes.
 
 ## R4 How a merge keeps last-writer-wins intact
 
-**Decision**: A merge writes one merge record (a new write of the merging store, stamped and signed like the clear) and
-then, on every store that holds the record, runs the same local fan-out:
+**Decision** (revised 2026-12-19, review of PR #128): a merge keeps no record and no alias. Any store that holds both rows
+merges them itself, in one transaction, under one local stamp and delivery HLC (`LocalStamp`):
 
-1. each cell of the merged row goes to the survivor if it is newer than the survivor's cell, with its own HLC;
-2. every value of a column whose foreign key points at the merged row is rewritten to the survivor, with its own HLC; a
-   rewritten value that is part of a row's key moves that row to the new key, merging cell by cell with a row already
-   there;
-3. the merged row is removed locally, without a delete-log entry;
-4. every rewritten or moved cell is signed by this store (`sign_stored_columns`), because its row key or value changed.
+1. each cell of the merged row goes to the survivor if it is newer than the survivor's cell, with its own HLC, signed by
+   this store (`sign_stored_columns`) and queued for resend, so peers receive it even when its HLC predates their scan
+   position;
+2. every foreign-key value pointing at the merged row is rewritten to the survivor as a new write of this store (stamped
+   and signed). A foreign key is rewritten as a whole: all `pragma_foreign_key_list` rows of one `id` together, `to`
+   `NULL` meaning the parent's key. A foreign key whose `to` columns are the merge index's own columns needs no rewrite:
+   both rows hold equal values there. A rewritten value that is part of a row's key moves that row: its cells go to the
+   new key with their own HLCs, merging cell by cell with a row already there, and the row at the old key is deleted
+   through the delete log;
+3. the merged row is deleted through the delete log, as an ordinary delete of this store, after its references moved.
 
-A change that arrives later is rewritten the same way before it is written: a row key naming a merged row is replaced by
-its survivor (following chains), and a value of a foreign-key column naming a merged row is replaced too. The check uses a
-snapshot of the merge records loaded once per apply, as `load_delete_shadow_map` does for deletes, and runs before the
-delete shadow check.
+All of it shares one transaction HLC, so `paginate_changes` and the hold machinery keep it one group. A store that
+applies the group writes the moved cells and references first and propagates the deletes after them
+(`propagate_deleted_rows_to_target_tables`), so no reference is lost to the delete.
 
-A late change is verified against its row key and values as they arrived (preflight, before the transaction); the
-rewrite comes after, and the rewritten cell is re-signed by this store under the HLC it carried.
+A store that still holds the merged row when the group arrives sees the survivor's write collide with it on the merge
+index, and merges itself by the same rule: its own newer cells and its own references to the merged row, including ones
+no other store knew of, land on the survivor. A late change to the merged row that reaches a store without it follows the
+delete and resurrection rules of that delete; once the row comes back and still collides, it merges again.
 
-A foreign key is rewritten as a whole: all `pragma_foreign_key_list` rows of one `id` together, `to` `NULL` meaning the
-parent's key. A foreign key whose `to` columns are the merge index's own columns needs no rewrite: both rows hold equal
-values there.
-
-A merge record cannot apply on a store where the survivor row has not arrived yet (its cells travel under their own
-HLCs, not with the record), nor on a store whose policy offers no `local_signer` (it could not sign the moved cells).
-There the record's group goes to the apply policy as a constraint, `SignatureApplyPolicy` holds it, and the ordinary
-retry applies it once the survivor is there. This reuses the hold of spec 002; nothing new waits elsewhere.
+A store whose policy offers no `local_signer` merges nothing (it could not sign); the collision goes to the apply policy
+as in spec 004.
 
 **Rationale**: Stamping moved cells with a new cell HLC would let an old value beat a newer write that another store made
-to the survivor meanwhile (spec FR-007 was corrected for this). Preserve each moved or rewritten cell's HLC, but queue
-it through the local write path under a new delivery HLC so peers receive it even when its original HLC predates their
-scan position. Every store derives the same values from the same record and HLCs; the resend queue carries the moved
-cells to peers that did not have them. Removing the merged row without a tombstone avoids the resurrection rules: a late
-change cannot bring it back because it never reaches it.
+to the survivor meanwhile (spec FR-007), so moved cells keep their HLCs. References and the delete are decisions of the
+merging store and are stamped as its writes; another store can only take them over if they are newer than what it has.
+Without a record there is nothing to redirect through, so a key that merged away is an ordinary deleted key: a row
+created under it later is a new row on every store, and nothing has to stop it. The delete and resurrection rules already
+order late changes against the delete.
 
-**Alternatives**: The merging store ships all moved cells as its own writes with new HLCs. Rejected: breaks LWW, and every
-store that merges would ship the same cells again.
+**Alternatives**:
+- A merge record (`haex_merged_rows`) through which later changes to the merged key are redirected to the survivor, the
+  merged row removed without a tombstone. Built first and rejected: the alias outlives the merge, so a row created later
+  under the merged key is kept by the store that writes it and redirected into the survivor by every other store, and
+  the stores diverge.
+- The merging store ships all moved cells as its own writes with new HLCs. Rejected: breaks LWW.
 
 ## R5 Conflict identity and "resolved stays resolved"
 
@@ -120,8 +122,8 @@ nothing.
 
 **Rationale**: The filter is mandatory in the signature, so a consumer cannot forget it; the crate stays unaware of who
 owns which table. The caller is the authorization boundary and must not grant a reused table name to a new owner while
-old conflict history remains. The guard's `is_crate_table` list gains both new tables, so a consumer's guarded SQL cannot
-read or write them directly.
+old conflict history remains. The guard's `is_crate_table` list gains the conflict table, and guarded reads of it are
+denied, so a consumer's guarded SQL cannot read or write it directly.
 
 ## R9 Setup rule
 

@@ -21,7 +21,7 @@ cargo test --all-features
 | 5 | US4 | collisions on two tables; read and resolve naming one | only that table's conflicts; resolving the other table's conflict fails with `ConflictOutOfScope` |
 | 6 | US4 | a store that only receives a conflict | its `ApplyOutcome::conflicts` lists it |
 | 7 | US2 | two stores insert contacts with the same email under `contacts_email_merge`, each with a note referring to it | one contact with the smaller key on both, both notes refer to it, `merged == 1` on the store that merged |
-| 8 | US2 | after 7, deliver an edit of the merged contact made by a store unaware of the merge | edit lands on the survivor; merged row stays gone |
+| 8 | US2 | after 7, a third store that edited the merged contact and added a note to it while unaware of the merge receives the survivor; then a row is created under the merged key | the third store merges itself: its newer edit and its note land on the survivor; the new row under the merged key exists on every store |
 | 9 | all | sync model (`cargo test --test sync_model`) with the extended schema | 1,000 scenarios per property converge, nothing held, every displaced value in a conflict, no reference to a merged row |
 
 The scenarios live as tests next to the code they cover (`src/database/tests/`, `tests/sync_model/`); this table is the
