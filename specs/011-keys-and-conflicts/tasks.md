@@ -46,7 +46,7 @@ existing test green and changes no behaviour.
   behaves exactly as before. Add unit tests in `src/crdt/unique_index/tests.rs` for: inline `UNIQUE` (name
   `sqlite_autoindex_*`, never merge), `CREATE UNIQUE INDEX x_merge`, a partial index, an expression index, a `NOCASE`
   collation, nullable versus `NOT NULL` columns, and a key index (left out).
-- [ ] T003 Draw the "write cells as this store's own write" part of `clear_and_stamp` and `stamp_cleared`
+- [x] T003 Draw the "write cells as this store's own write" part of `clear_and_stamp` and `stamp_cleared`
   (`src/crdt/apply/unique.rs`) into the new `src/crdt/apply/local_write.rs`: set given cells of one row to given values
   under a given stamp, raise the row HLC, merge the stamp into `haex_column_hlcs_no_sync` for exactly those columns,
   mark the table dirty, queue each cell for resend under one delivery HLC, and sign the cells with
