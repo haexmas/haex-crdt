@@ -1,7 +1,7 @@
 //! Model-based sync tests: random local writes, restarts and sync steps
 //! between two or three replicas, over a relay and peer to peer.
 //!
-//! Three properties are checked for every generated scenario:
+//! Four properties are checked for every generated scenario:
 //!
 //! - **Convergence.** Once every replica has received everything, all
 //!   replicas hold the same rows, however the writes overlapped and in
@@ -10,6 +10,8 @@
 //!   and carries an HLC one of the scenario's writes made, or a store's
 //!   clear of a `UNIQUE` collision: nothing else is stamped or signed anew
 //!   on the way.
+//! - **No displaced value lost.** Every value a `UNIQUE` collision cleared
+//!   is in exactly one conflict, the same on every replica.
 //! - **Sequential equivalence.** When every replica catches up before it
 //!   writes, so no two writes are concurrent, the replicas end with exactly
 //!   the rows a plain SQLite store holds after running the same writes in
@@ -78,9 +80,18 @@ fn check_signed_and_written(world: &World) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// Every value a collision cleared is in exactly one conflict, the same on
+/// every replica (spec 011, SC-002).
+fn check_no_value_lost(world: &World) -> Result<(), TestCaseError> {
+    let broken = world.lost_or_doubled_values();
+    prop_assert!(broken.is_empty(), "{:#?}", broken);
+    Ok(())
+}
+
 fn check_converged(world: &World) -> Result<(), TestCaseError> {
     check_nothing_held(world)?;
     check_signed_and_written(world)?;
+    check_no_value_lost(world)?;
     let first = world.replicas[0].state();
     for (index, replica) in world.replicas.iter().enumerate().skip(1) {
         prop_assert_eq!(
@@ -130,6 +141,7 @@ fn sequential_run(scenario: &Scenario, relay: bool) -> Result<(), TestCaseError>
     settle(&mut world, relay);
     check_nothing_held(&world)?;
     check_signed_and_written(&world)?;
+    check_no_value_lost(&world)?;
     let expected = reference.state();
     for (index, replica) in world.replicas.iter().enumerate() {
         prop_assert_eq!(

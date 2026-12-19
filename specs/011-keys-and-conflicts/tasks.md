@@ -166,7 +166,7 @@ values (quickstart scenario 1).
   (research R5), with `displaced` as a JSON object column → `{value, hlc, sig}`, values spelled as the crate spells
   them (`convert_value_ref_to_json`), under the clear's stamp and delivery HLC (research R6). Call it from
   `stamp_cleared`'s caller in `src/crdt/apply/phase.rs`.
-- [ ] T019 [US3] Sync model: after every scenario, every value a collision cleared is found in exactly one conflict on
+- [x] T019 [US3] Sync model: after every scenario, every value a collision cleared is found in exactly one conflict on
   every store (SC-002) — check in `tests/sync_model/world.rs`, reported from `tests/sync_model/main.rs`.
 
 ---

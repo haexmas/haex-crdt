@@ -9,7 +9,7 @@
 
 use std::collections::HashSet;
 
-use haex_crdt::{compare_hlc_strings, paginate_changes, ColumnChange};
+use haex_crdt::{compare_hlc_strings, hlc_is_newer, paginate_changes, ColumnChange};
 
 use crate::replica::Replica;
 use crate::scenario::Step;
@@ -27,6 +27,8 @@ pub struct World {
     /// The HLC of every value a local write made, recorded after each write,
     /// and of every `UNIQUE` clear a store wrote, recorded after it applied.
     pub written: HashSet<String>,
+    /// Every `UNIQUE` clear a store wrote: the note's row key and the HLC.
+    pub cleared: HashSet<(String, String)>,
 }
 
 impl World {
@@ -37,7 +39,61 @@ impl World {
             push_cursor: vec![None; replicas],
             pull_cursor: vec![0; replicas],
             written: HashSet::new(),
+            cleared: HashSet::new(),
         }
+    }
+
+    /// Records the clears `replica` wrote, also as written HLCs. Its own
+    /// `NULL` slugs include those a local write set, whose HLCs `written`
+    /// holds since the write; a clear's HLC is new when it is first seen.
+    fn record_clears(&mut self, replica: usize) {
+        for (row, hlc) in self.replicas[replica].clears() {
+            if self.written.insert(hlc.clone()) {
+                self.cleared.insert((row, hlc));
+            }
+        }
+    }
+
+    /// What breaks SC-002 of spec 011 on any replica: a clear whose
+    /// displaced value no conflict holds, a displaced value two conflicts
+    /// hold, or a replica whose conflicts differ from replica 0's.
+    pub fn lost_or_doubled_values(&self) -> Vec<String> {
+        let mut broken = Vec::new();
+        let first = self.replicas[0].conflicts();
+        for (index, replica) in self.replicas.iter().enumerate() {
+            let conflicts = replica.conflicts();
+            if conflicts != first {
+                broken.push(format!(
+                    "replica {index} holds other conflicts than replica 0"
+                ));
+            }
+            // (loser row, column, HLC of the displaced value)
+            let mut displaced: Vec<(String, String, String)> = Vec::new();
+            for [_, _, loser, _, _, cells] in &conflicts {
+                let cells: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(cells).expect("displaced is a JSON object");
+                for (column, cell) in cells {
+                    let hlc = cell["hlc"].as_str().unwrap_or_default().to_string();
+                    displaced.push((loser.clone(), column, hlc));
+                }
+            }
+            let distinct: HashSet<&(String, String, String)> = displaced.iter().collect();
+            if distinct.len() != displaced.len() {
+                broken.push(format!("replica {index} holds one value in two conflicts"));
+            }
+            // The clear of a row displaced a claim older than itself.
+            for (row, clear) in &self.cleared {
+                let found = displaced.iter().any(|(loser, column, hlc)| {
+                    loser == row && column == "slug" && hlc_is_newer(clear, hlc)
+                });
+                if !found {
+                    broken.push(format!(
+                        "replica {index} has no conflict for the clear of {row} at {clear}"
+                    ));
+                }
+            }
+        }
+        broken
     }
 
     pub fn run(&mut self, step: &Step) {
@@ -61,7 +117,11 @@ impl World {
                 self.pull_cursor[*replica] = 0;
                 self.pull(*replica, usize::MAX);
             }
-            Step::Restart { replica } => self.replicas[*replica].restart(),
+            Step::Restart { replica } => {
+                // The open retries held groups, which can clear.
+                self.replicas[*replica].restart();
+                self.record_clears(*replica);
+            }
         }
     }
 
@@ -91,7 +151,7 @@ impl World {
             let sent: HashSet<&str> = page.iter().map(ColumnChange::delivery_hlc).collect();
             pending.retain(|change| !sent.contains(change.delivery_hlc()));
             self.replicas[replica].apply(page);
-            self.written.extend(self.replicas[replica].clears());
+            self.record_clears(replica);
         }
     }
 
@@ -101,7 +161,7 @@ impl World {
         }
         let changes = self.replicas[from].changes(None, false);
         self.replicas[to].apply(changes);
-        self.written.extend(self.replicas[to].clears());
+        self.record_clears(to);
     }
 
     /// Delivers everything to everyone over the relay, in rounds until a
@@ -109,9 +169,9 @@ impl World {
     /// upload (a row kept against a delete is queued for resend); a sync that never
     /// goes quiet fails.
     pub fn settle_relay(&mut self) {
-        for replica in &self.replicas {
-            replica.retry_held();
-            self.written.extend(replica.clears());
+        for replica in 0..self.replicas.len() {
+            self.replicas[replica].retry_held();
+            self.record_clears(replica);
         }
         for _ in 0..MAX_SETTLE_ROUNDS {
             let before = self.log.len();
@@ -137,9 +197,9 @@ impl World {
     /// Delivers everything to everyone peer to peer, in all-pairs rounds
     /// until a round changes no replica's rows or offered changes.
     pub fn settle_peers(&mut self) {
-        for replica in &self.replicas {
-            replica.retry_held();
-            self.written.extend(replica.clears());
+        for replica in 0..self.replicas.len() {
+            self.replicas[replica].retry_held();
+            self.record_clears(replica);
         }
         let mut last = self.snapshot();
         for _ in 0..MAX_SETTLE_ROUNDS {

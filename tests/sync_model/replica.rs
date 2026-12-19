@@ -78,8 +78,8 @@ impl Replica {
     }
 
     /// Own relay uploads scan dirty tables. Peer exchange scans every table,
-    /// including the delete log, because remote apply does not mark received
-    /// tables dirty for another peer to forward.
+    /// including the delete log and the conflict table, because remote apply
+    /// does not mark received tables dirty for another peer to forward.
     pub fn changes(&self, after_hlc: Option<&str>, own_only: bool) -> Vec<ColumnChange> {
         let db = self.db();
         let tables = if own_only {
@@ -88,7 +88,7 @@ impl Replica {
             TABLES
                 .iter()
                 .map(|(table, _)| *table)
-                .chain(["haex_deleted_rows"])
+                .chain(["haex_deleted_rows", "haex_conflicts"])
                 .map(str::to_owned)
                 .collect()
         };
@@ -138,10 +138,11 @@ impl Replica {
             .collect()
     }
 
-    /// The HLCs of the `UNIQUE` clears this store wrote: its own `NULL`
-    /// slugs. A clear is a write of the store the crate makes while it
-    /// applies (spec 004), so no step of the scenario records it.
-    pub fn clears(&self) -> Vec<String> {
+    /// The `UNIQUE` clears this store wrote, as the note's row key and the
+    /// clear's HLC: its own `NULL` slugs. A clear is a write of the store the
+    /// crate makes while it applies (spec 004), so no step of the scenario
+    /// records it.
+    pub fn clears(&self) -> Vec<(String, String)> {
         let filters = ScanFilters {
             origin_node: Some(self.device),
             ..ScanFilters::default()
@@ -151,8 +152,33 @@ impl Replica {
             .expect("scan notes")
             .into_iter()
             .filter(|c| c.column_name == "slug" && c.value.is_null() && c.delivered_at.is_none())
-            .map(|c| c.hlc_timestamp)
+            .map(|c| (c.row_pks, c.hlc_timestamp))
             .collect()
+    }
+
+    /// Every conflict this store holds, open or resolved, as its key, the
+    /// winning row and the displaced cells (spec 011).
+    pub fn conflicts(&self) -> Vec<[String; 6]> {
+        self.db()
+            .read(|ro| {
+                ro.query_map(
+                    "SELECT table_name, index_name, loser_pks, claim_hlc, winner_pks, displaced \
+                     FROM haex_conflicts ORDER BY table_name, index_name, loser_pks, claim_hlc",
+                    [],
+                    |row| {
+                        Ok([
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                        ])
+                    },
+                )
+                .map_err(haex_crdt::Error::from)
+            })
+            .expect("read conflicts")
     }
 
     /// The transaction groups the store still holds back.
