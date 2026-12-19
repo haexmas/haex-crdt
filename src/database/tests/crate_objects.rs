@@ -1,8 +1,8 @@
 //! A caller cannot switch off stamping through the crate's own objects: a
-//! guarded write may not write the delete log or the bookkeeping tables,
-//! even when the consumer's authorizer allows everything, and no write may
-//! create or drop a CRDT trigger. The triggers a statement fires still write
-//! the delete log.
+//! guarded write may not write the delete log, the conflict table or the
+//! bookkeeping tables, even when the consumer's authorizer allows
+//! everything, and no write may create or drop a CRDT trigger. The triggers
+//! a statement fires still write the delete log.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use rusqlite::hooks::{AuthContext, Authorization};
 
 use super::super::*;
 use super::{source, Fixture};
-use crate::crdt::columns::DELETED_ROWS_TABLE;
+use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE};
 use crate::db::error::DatabaseError;
 use crate::error::Error;
 use crate::table_names::TABLE_CRDT_CONFIGS;
@@ -47,6 +47,7 @@ fn a_guarded_write_may_not_touch_the_bookkeeping_tables() {
     for sql in [
         format!("UPDATE {TABLE_CRDT_CONFIGS} SET value = '0' WHERE key = 'triggers_enabled'"),
         format!("DELETE FROM {DELETED_ROWS_TABLE}"),
+        format!("UPDATE {CONFLICTS_TABLE} SET resolved = 'x'"),
         format!("DROP TABLE {TABLE_CRDT_CONFIGS}"),
     ] {
         let err = db

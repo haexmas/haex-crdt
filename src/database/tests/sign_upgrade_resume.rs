@@ -43,17 +43,19 @@ fn an_interrupted_upgrade_resumes_with_the_tables_left() {
     written_by_three_origins(&fx);
     downgrade(&fx, &TABLES);
 
+    // The empty conflict table comes first; the delete log is the table
+    // that finishes with values.
     let failed = {
-        let _stop = StopBeforeTable::at(1);
+        let _stop = StopBeforeTable::at(2);
         Database::open(fx.config.clone())
     };
 
     assert!(failed.is_err(), "the open must fail with the pass");
     let done = tables_done(&fx);
-    assert_eq!(done.len(), 1);
+    assert_eq!(done.len(), 2);
     let first: Vec<_> = queued(&raw(&fx))
         .into_iter()
-        .filter(|e| e.0 == done[0])
+        .filter(|e| e.0 == done[1])
         .collect();
     assert!(!first.is_empty(), "the finished table queued its values");
 
@@ -62,7 +64,7 @@ fn an_interrupted_upgrade_resumes_with_the_tables_left() {
     drop(db);
     assert!(tables_done(&fx).is_empty(), "the record of tables goes");
     let entries = queued(&raw(&fx));
-    let again: Vec<_> = entries.iter().filter(|e| e.0 == done[0]).cloned().collect();
+    let again: Vec<_> = entries.iter().filter(|e| e.0 == done[1]).cloned().collect();
     assert_eq!(again, first, "the finished table was signed again");
     assert!(entries.iter().any(|e| e.0 == "items"));
     assert!(entries.iter().any(|e| e.0 == "notes"));

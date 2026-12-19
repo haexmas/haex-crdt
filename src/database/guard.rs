@@ -48,7 +48,7 @@ use rusqlite::{Connection, ErrorCode};
 
 use super::{CrdtTransaction, Database, ReadOnlyConnection};
 use crate::crdt::cleanup::with_fk_disabled;
-use crate::crdt::columns::DELETED_ROWS_TABLE;
+use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE};
 use crate::crdt::trigger::is_crdt_trigger;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -232,6 +232,7 @@ fn crate_rule(context: &AuthContext<'_>) -> Authorization {
 fn is_crate_table(name: &str) -> bool {
     [
         DELETED_ROWS_TABLE,
+        CONFLICTS_TABLE,
         TABLE_CRDT_CONFIGS,
         TABLE_CRDT_DIRTY_TABLES,
         TABLE_CRDT_MIGRATIONS,

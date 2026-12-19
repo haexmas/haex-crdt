@@ -54,4 +54,6 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
         "0006_resend_kept_against",
         include_str!("sql/0006_resend_kept_against.sql"),
     ),
+    // Displaced UNIQUE values, synced to every store (spec 011).
+    ("0007_conflicts", include_str!("sql/0007_conflicts.sql")),
 ];

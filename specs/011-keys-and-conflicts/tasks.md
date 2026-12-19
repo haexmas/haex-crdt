@@ -149,9 +149,9 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 3
 
-- [ ] T015 [US3] Add `CONFLICTS_TABLE = "haex_conflicts"` in `src/crdt/columns.rs` beside `DELETED_ROWS_TABLE` and add
+- [x] T015 [US3] Add `CONFLICTS_TABLE = "haex_conflicts"` in `src/crdt/columns.rs` beside `DELETED_ROWS_TABLE` and add
   it to `is_crate_table` in `src/database/guard.rs`.
-- [ ] T016 [US3] New migration `src/db/migrations/sql/0007_conflicts.sql`, registered in
+- [x] T016 [US3] New migration `src/db/migrations/sql/0007_conflicts.sql`, registered in
   `src/db/migrations/bootstrap.rs` (`CRATE_MIGRATIONS`), creating exactly: `table_name TEXT NOT NULL`,
   `index_name TEXT NOT NULL`, `loser_pks TEXT NOT NULL`, `claim_hlc TEXT NOT NULL`, `winner_pks TEXT NOT NULL`,
   `displaced TEXT NOT NULL`, `resolved TEXT` (nullable: "`NULL` while open"), `haex_hlc_no_sync TEXT`,
