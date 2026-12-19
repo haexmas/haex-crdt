@@ -39,7 +39,7 @@ existing test green and changes no behaviour.
   `src/crdt/trigger/key_rules.rs` unchanged and re-export them from `src/crdt/trigger/mod.rs`; callers
   `src/db/init.rs` (`ensure_triggers_for_all_tables`) and the trigger setup keep compiling unchanged. Run
   `cargo test --all-features`.
-- [ ] T002 [P] Draw `unique_indexes`, `UniqueIndex` and `UniqueColumn` out of `src/crdt/apply/unique.rs` into the new
+- [x] T002 [P] Draw `unique_indexes`, `UniqueIndex` and `UniqueColumn` out of `src/crdt/apply/unique.rs` into the new
   `src/crdt/unique_index.rs`. The description gains `name: String`, `partial: bool` (`pragma_index_list.partial = 1`),
   `has_expression: bool` (an `pragma_index_xinfo` key row with `cid = -2`) and `is_merge: bool` (name ends in `_merge`),
   and no longer drops partial or expression indexes; `unique::resolve` filters them out at its call site so apply

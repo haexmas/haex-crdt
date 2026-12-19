@@ -15,3 +15,4 @@ pub mod scanner;
 pub(crate) mod sign;
 pub mod transformer;
 pub mod trigger;
+pub(crate) mod unique_index;

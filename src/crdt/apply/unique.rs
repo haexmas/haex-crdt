@@ -36,23 +36,12 @@ use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
 use crate::crdt::sign::commit::sign_stored_columns;
 use crate::crdt::sign::pending::PendingColumn;
+use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
 use crate::table_names::TABLE_CRDT_DIRTY_TABLES;
-
-/// A `UNIQUE` index over plain columns, with the ones that may be `NULL`.
-struct UniqueIndex {
-    columns: Vec<UniqueColumn>,
-    nullable: Vec<String>,
-}
-
-/// A plain column in a unique index and the collation used by that index.
-struct UniqueColumn {
-    name: String,
-    collation: String,
-}
 
 /// What resolving one collision left to do once the write lands.
 #[derive(Default)]
@@ -73,7 +62,10 @@ pub(super) fn resolve(
     plan: &mut PlannedWrite<'_>,
     cleared: &mut Cleared,
 ) -> Result<bool> {
-    for index in unique_indexes(tx, plan.table_name)? {
+    let resolvable = unique_indexes(tx, plan.table_name)?
+        .into_iter()
+        .filter(|index| !index.partial && !index.has_expression);
+    for index in resolvable {
         let Some(claim) = incoming_claim(tx, plan, &index)? else {
             continue;
         };
@@ -368,56 +360,6 @@ fn clear_and_stamp(
         [plan.table_name],
     )?;
     Ok(())
-}
-
-/// The table's `UNIQUE` indexes over plain columns, primary key and partial
-/// indexes left out.
-fn unique_indexes(tx: &Transaction<'_>, table_name: &str) -> Result<Vec<UniqueIndex>> {
-    let names: Vec<String> = {
-        let mut stmt = tx.prepare(
-            "SELECT name FROM pragma_index_list(?1) \
-             WHERE \"unique\" = 1 AND origin <> 'pk' AND partial = 0",
-        )?;
-        let rows = stmt.query_map([table_name], |row| row.get(0))?;
-        rows.collect::<rusqlite::Result<_>>()?
-    };
-    let mut indexes = Vec::with_capacity(names.len());
-    for name in names {
-        let columns: Vec<(Option<String>, Option<String>)> = {
-            let mut stmt = tx.prepare(
-                "SELECT name, coll FROM pragma_index_xinfo(?1) \
-				 WHERE key = 1 ORDER BY seqno",
-            )?;
-            let rows = stmt.query_map([&name], |row| Ok((row.get(0)?, row.get(1)?)))?;
-            rows.collect::<rusqlite::Result<_>>()?
-        };
-        let Some(columns) = columns
-            .into_iter()
-            .map(|(name, collation)| {
-                Some(UniqueColumn {
-                    name: name?,
-                    collation: collation?,
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            continue;
-        };
-        let nullable = {
-            let mut stmt =
-                tx.prepare("SELECT name, pk FROM pragma_table_info(?1) WHERE \"notnull\" = 0")?;
-            let rows = stmt.query_map([table_name], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? > 0))
-            })?;
-            rows.collect::<rusqlite::Result<Vec<_>>>()?
-                .into_iter()
-                .filter(|(c, is_pk)| !is_pk && columns.iter().any(|column| &column.name == c))
-                .map(|(column, _)| column)
-                .collect()
-        };
-        indexes.push(UniqueIndex { columns, nullable });
-    }
-    Ok(indexes)
 }
 
 fn quote_identifier(identifier: &str) -> String {
