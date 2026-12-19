@@ -112,7 +112,8 @@ values (quickstart scenario 1).
 - [ ] T010 [US5] Add `CrdtSetupError::UniqueIndexUnresolvable { table_name, index_name, reason }` and
   `UniqueIndexReason { NotNullWithoutMerge, Partial, Expression }` in `src/crdt/trigger/mod.rs`, exported from
   `src/lib.rs`. The message for `NotNullWithoutMerge` says to move the columns into the key, make one nullable, or
-  declare `CREATE UNIQUE INDEX <name>_merge`, and that an inline `UNIQUE` cannot be a merge index.
+  declare `CREATE UNIQUE INDEX <name>_merge`, and that an inline `UNIQUE` cannot be a merge index. The commit that
+  makes setup refuse these tables (T010 with T011) is `feat(setup)!: ...` with a `BREAKING CHANGE:` footer.
 - [ ] T011 [US5] Implement `check_unique_indexes` in `src/crdt/trigger/key_rules.rs` on top of
   `src/crdt/unique_index.rs`, and call it right after `check_primary_key` in `src/db/init.rs`
   (`ensure_triggers_for_all_tables`) and in the trigger setup.
@@ -140,7 +141,8 @@ values (quickstart scenario 1).
   hold one identical open conflict (table, index, `loser_pks`, `claim_hlc`, `winner_pks`, displaced value with its HLC
   and signature); the scan ships the clear and the conflict under one transaction HLC; two stores that both detect the
   collision end with one conflict row; the two-transaction move of spec 004 US2 records none; replaying the older claim
-  after the clear records none; a policy without `local_signer` records none.
+  after the clear records none; a policy without `local_signer` records none; a receiving store whose policy holds the
+  group that carries the clear holds the conflict with it, and after release holds both (FR-010).
 - [ ] T014 [P] [US3] New `src/database/tests/conflict_lifecycle.rs`: three stores; A resolves the conflict, then C's late
   detection arrives at A and B: it stays resolved everywhere; a new collision of the same row on the same index later
   opens a second conflict with another `claim_hlc`.
@@ -181,13 +183,15 @@ values (quickstart scenario 1).
   its conflicts; resolving the other table's conflict fails with `ConflictOutOfScope` and changes nothing; empty
   `tables` returns nothing and changes nothing; the detecting store and a store that only receives the conflict both
   list it in `ApplyOutcome::conflicts`; a group held and released by `retry_held` lists it in the retry outcome; a
-  conflict that arrives already resolved is not listed.
+  conflict that arrives already resolved is not listed; after its table is dropped, a conflict is still read and
+  resolved by naming the table.
 
 ### Implementation for User Story 4
 
 - [ ] T021 [US4] Add `ConflictKey`, `Conflict`, `DisplacedValue` and `OpenedConflict` as in
   [contracts/api.md](contracts/api.md) to `src/crdt/apply/conflict.rs`, add `conflicts: Vec<OpenedConflict>` to
-  `ApplyOutcome` in `src/crdt/apply/report.rs`, export the types from `src/lib.rs`.
+  `ApplyOutcome` in `src/crdt/apply/report.rs`, export the types from `src/lib.rs`. Commit as `feat(apply)!: ...`
+  with a `BREAKING CHANGE:` footer (a new public field breaks struct literals).
 - [ ] T022 [US4] Collect opened conflicts during apply: remember the `haex_conflicts` keys an apply inserts (received,
   in the write path of `src/crdt/apply/write.rs`) or records (T018), and at the end of the call keep those whose
   `resolved IS NULL`; fill `ApplyOutcome::conflicts` in `src/crdt/apply/engine.rs` and the retry outcome in
@@ -216,7 +220,10 @@ values (quickstart scenario 1).
   merging store, and no conflict exists; a later edit of the merged contact from a store unaware of the merge lands on
   the survivor and the merged row stays gone; a `(note_id, tag_id)` join row whose `tag_id` points at a merged tag moves
   to the survivor's key and merges with a row already there; a chain (C into B, B into A) ends in A; two merge indexes
-  colliding at once merge once; equal claim HLCs still hold.
+  colliding at once merge once; claims with equal HLCs merge too (the key decides, research R3); a survivor deleted
+  concurrently by a newer delete stays deleted on every store and the merged row does not come back; a merge record that
+  arrives before its survivor is held and applies once the survivor arrives; a store without a local signer holds a
+  received merge record; a note referring to a contact through a two-column foreign key is rewritten in both columns.
 
 ### Implementation for User Story 2
 
@@ -233,14 +240,21 @@ values (quickstart scenario 1).
 - [ ] T027 [US2] Fan-out in `src/crdt/apply/merge.rs`, run for every merge record this apply writes or receives, after
   the writes, as `propagate_deleted_rows_to_target_tables` is called in `src/crdt/apply/attempt.rs`: move each cell of
   the merged row into the survivor when newer, keeping its HLC; rewrite every foreign-key value pointing at the merged
-  row in every table of `discover_crdt_tables` (`pragma_foreign_key_list`), keeping its HLC, moving a row whose key
-  changes and merging it cell by cell with a row already at that key; remove the merged row with triggers off and no
-  delete-log entry; re-sign every moved or rewritten cell with `sign_stored_columns` (spec FR-007).
+  row in every table of `discover_crdt_tables` (`pragma_foreign_key_list`, all `seq` rows of one `id` together, `to`
+  `NULL` meaning the parent's key; a foreign key whose `to` columns are the merge index's own columns needs no rewrite,
+  the values are equal), keeping its HLC, moving a row whose key changes and merging it cell by cell with a row already
+  at that key; remove the merged row with triggers off and no delete-log entry; re-sign every moved or rewritten cell
+  with `sign_stored_columns` (spec FR-007). A merge record whose survivor is not on this store yet, or that arrives at a
+  store whose policy has no `local_signer`, cannot apply: its group goes to the apply policy as a constraint
+  (`ConstraintDecision::Hold` under `SignatureApplyPolicy`) and applies on a later retry (research R4).
 - [ ] T028 [US2] Redirect in `src/crdt/apply/merge.rs`: load the merge records once per apply (as
   `load_delete_shadow_map` in `src/crdt/apply/attempt.rs`), and before the delete shadow check in
   `src/crdt/apply/row.rs` rewrite an incoming change whose row key names a merged row to its survivor and every incoming
-  foreign-key value naming a merged row, following chains to the last survivor.
-- [ ] T029 [US2] Add `ApplyReport::merged` in `src/crdt/apply/report.rs`, counted by T026.
+  foreign-key value naming a merged row, following chains to the last survivor. The incoming signature is verified
+  against the change as it arrived (preflight does this before the transaction opens); the rewrite comes after, and
+  every rewritten cell is re-signed by this store with `sign_stored_columns` under the HLC it carried (spec FR-007).
+- [ ] T029 [US2] Add `ApplyReport::merged` in `src/crdt/apply/report.rs`, counted by T026. Commit as
+  `feat(apply)!: ...` with a `BREAKING CHANGE:` footer.
 - [ ] T030 [US2] Sync model: a `contacts` table with `email TEXT NOT NULL` and `CREATE UNIQUE INDEX contacts_email_merge`,
   notes referring to contacts, operations that create contacts with clashing emails, in `tests/sync_model/schema.rs`
   and `tests/sync_model/ops.rs`; invariant: no row refers to a merged row once synced (SC-003), checked in
@@ -259,7 +273,8 @@ values (quickstart scenario 1).
 - [ ] T032 [P] Check that no source file touched by this feature exceeds 500 lines (`wc -l` over `src/`), and split any
   that does.
 - [ ] T033 Run the quickstart gates: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`,
-  `cargo test --all-features`, and the sync model with 1,000 cases per property (SC-001).
+  `cargo test --all-features`, and the sync model with 1,000 cases per property (SC-001); compare `tests/apply_cost.rs`
+  against `main` to confirm that applies without collisions cost no more (plan, Performance Goals).
 - [ ] T034 Build haex-vault against this branch and list what breaks (expected: tables refused by the new `UNIQUE` rule,
   uses of the removed key errors); report the list for the vault spec, change nothing in haex-vault.
 

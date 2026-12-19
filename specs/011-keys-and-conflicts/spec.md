@@ -201,12 +201,16 @@ error naming table and index; the same index named `..._merge`, or with one null
 - **A merge index with nullable columns.** `NULL`s never collide, so a row with `NULL` in the index merges with nothing.
 - **A survivor deleted concurrently.** A merge that meets a delete of its survivor follows the delete and resurrection
   rules that apply to the survivor's cells; the merged row does not come back.
-- **Equal claim HLCs.** As in spec 004, a collision whose claims carry the same HLC cannot be ordered; the group is held
-  and visible in the held groups, and no conflict is recorded.
+- **Equal claim HLCs.** As in spec 004, a collision on an index that is not a merge index, whose claims carry the same
+  HLC, cannot be ordered; the group is held and visible in the held groups, and no conflict is recorded. A merge does
+  not depend on claim HLCs (the key decides), so equal claims merge.
+- **A merge record before its survivor.** A store that receives a merge record before the survivor row holds the record
+  until the survivor arrives, then applies it.
 - **A conflict whose table is dropped.** Its conflicts stay readable by naming the table, and can be resolved.
 - **Replay.** Receiving the older claim again after its clear opens no conflict: its cells are older than the clear.
 - **A store without a signer of its own.** As in spec 004, it clears nothing, merges nothing, records no conflict; the
-  collision goes to the apply policy.
+  collision goes to the apply policy. A merge record it receives would need its signature on the cells it moves, so that
+  record goes to the apply policy too.
 
 ## Requirements *(mandatory)*
 
@@ -261,7 +265,9 @@ error naming table and index; the same index named `..._merge`, or with one null
 **Unchanged and documentation**
 
 - **FR-015**: Spec 004's rule MUST stay as it is for which claim wins, for the store holding the older claim (it holds
-  until the clear arrives), for equal claim HLCs, and for a policy without a local signer.
+  until the clear arrives), for equal claim HLCs, and for a policy without a local signer. Spec 004's FR-005 and SC-003
+  (collisions on all-`NOT NULL`, partial and expression indexes go to the apply policy) are superseded: such indexes no
+  longer pass setup (FR-003).
 - **FR-016**: The README MUST describe the three cases, the setup rule, merge indexes and the conflict table; MUST state
   that a row's key values travel as the crate ships them and that hiding them from a sync server is the transport's task;
   and MUST state that derived ids are no longer needed to key a row by a natural key.
