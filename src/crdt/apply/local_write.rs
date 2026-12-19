@@ -45,6 +45,27 @@ impl LocalStamp {
             .to_string();
         Ok(LocalStamp { stamp, delivery })
     }
+
+    /// A stamp from this store's clock, as an ordinary local write gets
+    /// it, but newer than `newest_seen` even if that is ahead of the clock.
+    pub(super) fn now_after(
+        tx: &Transaction<'_>,
+        hlc_service: &HlcService,
+        newest_seen: &str,
+    ) -> Result<Self> {
+        hlc_service
+            .advance_past_remote(newest_seen)
+            .map_err(DatabaseError::from)?;
+        let next = || -> Result<String> {
+            Ok(hlc_service
+                .new_timestamp_and_persist(tx)
+                .map_err(DatabaseError::from)?
+                .to_string())
+        };
+        let stamp = next()?;
+        let delivery = next()?;
+        Ok(LocalStamp { stamp, delivery })
+    }
 }
 
 /// The stored row a local write changes.

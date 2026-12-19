@@ -96,9 +96,9 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
     ))
     .expect("conflicts");
     conn.execute_batch(include_str!(
-        "../../../db/migrations/sql/0008_merged_rows.sql"
+        "../../../db/migrations/sql/0008_merged_into.sql"
     ))
-    .expect("merged rows");
+    .expect("merged into");
 }
 
 pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {

@@ -26,8 +26,7 @@
 //!   index, signed with this policy's provider as
 //!   [`super::ApplyPolicy::local_signer`] (see
 //!   [`super::ApplyPolicy::on_constraint`]); what reaches this policy is
-//!   held until the value is released, the clear arrives or the merged
-//!   row's survivor arrives.
+//!   held until the value is released or the clear arrives.
 
 use rusqlite::Transaction;
 
