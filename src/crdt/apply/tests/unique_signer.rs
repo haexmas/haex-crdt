@@ -200,7 +200,7 @@ fn a_later_persisted_hlc_does_not_move_the_clear_past_unseen_claims() {
 }
 
 /// [`SignatureApplyPolicy`] without its local signer.
-struct WithoutLocalSigner<'a>(SignatureApplyPolicy<'a>);
+pub(super) struct WithoutLocalSigner<'a>(pub SignatureApplyPolicy<'a>);
 
 impl ApplyPolicy for WithoutLocalSigner<'_> {
     fn preflight(&mut self, changes: &RemoteChanges) -> Result<()> {

@@ -27,6 +27,7 @@ use crate::crdt::apply::delete_propagation::{
     load_delete_shadow_map, propagate_deleted_rows_to_target_tables, stored_row_identity,
 };
 use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
+use crate::crdt::apply::merge::Merges;
 use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
@@ -228,6 +229,7 @@ fn run_phases(
         .into_iter()
         .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
 
+    let mut merges = Merges::load(tx)?;
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
@@ -235,6 +237,7 @@ fn run_phases(
         policy,
         &log_groups,
         &log_shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -323,6 +326,7 @@ fn run_phases(
         policy,
         &target_updates,
         &shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -346,6 +350,7 @@ fn run_phases(
         policy,
         &remaining_groups,
         &shadow,
+        &mut merges,
         outcome,
         max_accepted_hlc,
         holds,
@@ -360,5 +365,9 @@ fn run_phases(
         &last_delete_ids,
         &mut delivery,
         &mut outcome.report,
-    )
+    )?;
+
+    // The merges this round wrote or received fan out last, once every row
+    // they move and every delete they meet has landed (spec 011, US2).
+    merges.finish(tx, hlc_service, policy.local_signer())
 }

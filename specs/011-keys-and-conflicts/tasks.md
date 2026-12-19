@@ -214,7 +214,7 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 2
 
-- [ ] T024 [P] [US2] New `src/database/tests/merge_rows.rs`: two stores insert contacts with the same email under
+- [x] T024 [P] [US2] New `src/database/tests/merge_rows.rs`: two stores insert contacts with the same email under
   `CREATE UNIQUE INDEX contacts_email_merge`, each with a note referring to its contact; after exchange both hold the
   contact with the smaller canonical row key, with the newer value per cell, both notes refer to it, `merged == 1` on a
   merging store, and no conflict exists; a later edit of the merged contact from a store unaware of the merge lands on
@@ -232,12 +232,12 @@ values (quickstart scenario 1).
   `src/db/migrations/bootstrap.rs` creating exactly: `table_name TEXT NOT NULL`, `merged_pks TEXT NOT NULL`,
   `survivor_pks TEXT NOT NULL`, `haex_hlc_no_sync TEXT`, `haex_column_hlcs_no_sync TEXT NOT NULL DEFAULT '{}'`,
   `haex_column_sigs_no_sync TEXT NOT NULL DEFAULT '{}'`, `PRIMARY KEY (table_name, merged_pks)`.
-- [ ] T026 [US2] New `src/crdt/apply/merge.rs`, decision: when `unique::resolve` (`src/crdt/apply/unique.rs`) finds the
+- [x] T026 [US2] New `src/crdt/apply/merge.rs`, decision: when `unique::resolve` (`src/crdt/apply/unique.rs`) finds the
   collision on an index with `is_merge`, the survivor is the row whose `row_key_json` is the smaller byte string; write
   the merge record through `src/crdt/apply/local_write.rs` as a new stamped and signed write of this store; return a
   decision that tells `src/crdt/apply/phase.rs` to write the incoming cells into the survivor (incoming row merged) or to
   run the fan-out on the stored row and then write the incoming row (stored row merged).
-- [ ] T027 [US2] Fan-out in `src/crdt/apply/merge.rs`, run for every merge record this apply writes or receives, after
+- [x] T027 [US2] Fan-out in `src/crdt/apply/merge.rs`, run for every merge record this apply writes or receives, after
   the writes, as `propagate_deleted_rows_to_target_tables` is called in `src/crdt/apply/attempt.rs`: move each cell of
   the merged row into the survivor when newer, keeping its HLC; rewrite every foreign-key value pointing at the merged
   row in every table of `discover_crdt_tables` (`pragma_foreign_key_list`, all `seq` rows of one `id` together, `to`
@@ -248,7 +248,7 @@ values (quickstart scenario 1).
   delivery HLC while preserving its cell HLC (research R4). A merge record whose survivor is not on this store yet, or
   that arrives at a store whose policy has no `local_signer`, cannot apply: its group goes to the apply policy as a constraint
   (`ConstraintDecision::Hold` under `SignatureApplyPolicy`) and applies on a later retry (research R4).
-- [ ] T028 [US2] Redirect in `src/crdt/apply/merge.rs`: load the merge records once per apply (as
+- [x] T028 [US2] Redirect in `src/crdt/apply/merge.rs`: load the merge records once per apply (as
   `load_delete_shadow_map` in `src/crdt/apply/attempt.rs`), and before the delete shadow check in
   `src/crdt/apply/row.rs` rewrite an incoming change whose row key names a merged row to its survivor and every incoming
   foreign-key value naming a merged row, following chains to the last survivor. The incoming signature is verified

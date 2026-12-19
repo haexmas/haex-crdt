@@ -16,6 +16,7 @@ mod delete;
 mod delivery_clock;
 mod drift;
 mod lww;
+mod merge;
 mod no_wedge;
 mod policy;
 mod reserved_columns;
