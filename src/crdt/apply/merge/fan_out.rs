@@ -1,0 +1,369 @@
+//! The local half of a merge, the same on every store that holds the
+//! record (research R4): the merged row's newer cells move into the
+//! survivor ([`absorb`]), the rows referring to it follow
+//! ([`super::references`]), and every moved or rewritten cell keeps its
+//! HLC and is signed and queued by this store ([`Moved`]).
+//!
+//! The merged row goes with the triggers off and without a delete-log
+//! entry: a late change cannot bring it back, since the redirect sends it
+//! to the survivor.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::{Map, Value as JsonValue};
+
+use crate::crdt::apply::delete_propagation::insert_suppressed_by_deletes;
+use crate::crdt::apply::grouping::build_pk_where_from_map;
+use crate::crdt::apply::row::fetch_existing_hlcs;
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::hlc::{hlc_is_newer, hlc_max};
+use crate::crdt::resend;
+use crate::crdt::scanner::row_key::row_key_json;
+use crate::crdt::sign::commit::sign_stored_columns;
+use crate::crdt::sign::pending::PendingColumn;
+use crate::crdt::trigger::{get_table_schema, is_safe_identifier, ColumnInfo};
+use crate::db::core::ValueConverter;
+use crate::db::error::DatabaseError;
+use crate::error::Result;
+use crate::signature::SignatureProvider;
+
+/// A row key as a JSON object, column → value.
+pub(super) type Key = Map<String, JsonValue>;
+
+/// Cells a merge moved or rewrote, by table and canonical row key.
+#[derive(Default)]
+pub(super) struct Moved(BTreeMap<(String, String), (Key, BTreeSet<String>)>);
+
+impl Moved {
+    pub(super) fn add(
+        &mut self,
+        table: &str,
+        schema: &[ColumnInfo],
+        key: &Key,
+        columns: impl IntoIterator<Item = String>,
+    ) -> Result<()> {
+        let row_key = canonical(schema, key)?;
+        self.0
+            .entry((table.to_string(), row_key))
+            .or_insert_with(|| (key.clone(), BTreeSet::new()))
+            .1
+            .extend(columns);
+        Ok(())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Signs every moved cell still stored, under the HLC it keeps, and
+    /// queues it to ship under `delivery`.
+    pub(super) fn sign_and_queue(
+        self,
+        tx: &Transaction<'_>,
+        signer: &dyn SignatureProvider,
+        delivery: &str,
+    ) -> Result<()> {
+        let mut pending = Vec::new();
+        for ((table, row_key), (key, columns)) in self.0 {
+            if !row_exists(tx, &table, &key)? {
+                continue;
+            }
+            for column in columns {
+                resend::queue_local_write(tx, &table, &row_key, &column, delivery)?;
+                pending.push(PendingColumn {
+                    table: table.clone(),
+                    row_key: row_key.clone(),
+                    column,
+                });
+            }
+        }
+        sign_stored_columns(tx, signer, pending)
+    }
+}
+
+/// The canonical row key of `key` under `schema`'s key order.
+fn canonical(schema: &[ColumnInfo], key: &Key) -> Result<String> {
+    Ok(row_key_json(schema.iter().filter(|c| c.is_pk).filter_map(
+        |c| Some((c.name.as_str(), key.get(&c.name)?)),
+    ))?)
+}
+
+fn row_exists(tx: &Transaction<'_>, table: &str, key: &Key) -> Result<bool> {
+    let Some((where_clause, values)) = build_pk_where_from_map(key) else {
+        return Ok(false);
+    };
+    let params = ValueConverter::convert_params(&values)?;
+    Ok(tx
+        .query_row(
+            &format!("SELECT 1 FROM \"{table}\" WHERE {where_clause}"),
+            rusqlite::params_from_iter(params.iter()),
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The data columns of `schema`: synced, not part of the key.
+fn data_columns(schema: &[ColumnInfo]) -> Vec<&str> {
+    schema
+        .iter()
+        .filter(|c| !c.is_pk && !c.name.ends_with("_no_sync"))
+        .map(|c| c.name.as_str())
+        .collect()
+}
+
+pub(super) fn quoted(columns: &[&str]) -> String {
+    columns
+        .iter()
+        .map(|c| format!("\"{c}\""))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A row's column HLCs with a legacy row's single row HLC spelled out for
+/// every data column, so one column can change without the others.
+fn cell_hlcs(columns: &[&str], row_hlc: &str, map: Key) -> Key {
+    if !map.is_empty() || row_hlc.is_empty() {
+        return map;
+    }
+    columns
+        .iter()
+        .map(|c| (c.to_string(), JsonValue::from(row_hlc)))
+        .collect()
+}
+/// A row [`absorb`] took out of its table: its data columns' values and
+/// the HLC of each cell.
+struct Taken {
+    values: Vec<SqlValue>,
+    row_hlc: String,
+    hlcs: Key,
+}
+
+impl Taken {
+    fn hlc(&self, column: &str) -> Option<String> {
+        self.hlcs
+            .get(column)
+            .and_then(JsonValue::as_str)
+            .filter(|hlc| !hlc.is_empty())
+            .map(str::to_string)
+    }
+}
+
+/// Moves row `from` of `table` into row `to`: each of its cells newer than
+/// `to`'s goes there with its HLC, and `from` is removed without a
+/// tombstone. Without a row `to`, `from` takes its key, unless a delete of
+/// `to` shadows all of `from`'s cells: then `from` just goes.
+pub(super) fn absorb(
+    tx: &Transaction<'_>,
+    table: &str,
+    from: &Key,
+    to: &Key,
+    moved: &mut Moved,
+) -> Result<()> {
+    if from == to || !is_safe_identifier(table) {
+        return Ok(());
+    }
+    let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+    let columns = data_columns(&schema);
+    let Some(taken) = take(tx, table, &schema, &columns, from)? else {
+        return Ok(());
+    };
+    let Some((to_where, to_values)) = build_pk_where_from_map(to) else {
+        return Ok(());
+    };
+    let moving = match fetch_existing_hlcs(tx, table, &to_where, &to_values)? {
+        Some((row_hlc, map)) => {
+            let kept = cell_hlcs(&columns, &row_hlc, map);
+            merge_into(
+                tx,
+                table,
+                &columns,
+                &taken,
+                (&to_where, &to_values),
+                &row_hlc,
+                kept,
+            )?
+        }
+        None => insert_as(tx, table, &columns, taken, to)?,
+    };
+    moved.add(
+        table,
+        &schema,
+        to,
+        moving.into_iter().map(|i| columns[i].to_string()),
+    )
+}
+
+/// Reads row `key` of `table` and deletes it, with its resend entries.
+fn take(
+    tx: &Transaction<'_>,
+    table: &str,
+    schema: &[ColumnInfo],
+    columns: &[&str],
+    key: &Key,
+) -> Result<Option<Taken>> {
+    let Some((where_clause, values)) = build_pk_where_from_map(key) else {
+        return Ok(None);
+    };
+    let params = ValueConverter::convert_params(&values)?;
+    let select: String = columns.iter().map(|c| format!("\"{c}\", ")).collect();
+    let stored = tx
+        .query_row(
+            &format!(
+                "SELECT {select}COALESCE({HLC_TIMESTAMP_COLUMN}, ''), {COLUMN_HLCS_COLUMN} \
+                 FROM \"{table}\" WHERE {where_clause}"
+            ),
+            rusqlite::params_from_iter(params.iter()),
+            |row| {
+                let values = (0..columns.len())
+                    .map(|i| row.get::<_, SqlValue>(i))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok((
+                    values,
+                    row.get::<_, String>(columns.len())?,
+                    row.get::<_, Option<String>>(columns.len() + 1)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((values, row_hlc, map)) = stored else {
+        return Ok(None);
+    };
+    let map: Key = map
+        .as_deref()
+        .and_then(|map| serde_json::from_str(map).ok())
+        .unwrap_or_default();
+    tx.execute(
+        &format!("DELETE FROM \"{table}\" WHERE {where_clause}"),
+        rusqlite::params_from_iter(params.iter()),
+    )?;
+    resend::remove_row(tx, table, &canonical(schema, key)?)?;
+    Ok(Some(Taken {
+        hlcs: cell_hlcs(columns, &row_hlc, map),
+        values,
+        row_hlc,
+    }))
+}
+
+/// Writes the cells of `taken` newer than the stored row's (`kept`) into
+/// it. Returns the indices of the columns moved.
+fn merge_into(
+    tx: &Transaction<'_>,
+    table: &str,
+    columns: &[&str],
+    taken: &Taken,
+    (to_where, to_values): (&str, &[JsonValue]),
+    to_row_hlc: &str,
+    mut kept: Key,
+) -> Result<Vec<usize>> {
+    let moving: Vec<(usize, String)> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, column)| {
+            let hlc = taken.hlc(column)?;
+            let stored = kept
+                .get(*column)
+                .and_then(JsonValue::as_str)
+                .filter(|stored| !stored.is_empty());
+            stored
+                .is_none_or(|stored| hlc_is_newer(&hlc, stored))
+                .then_some((i, hlc))
+        })
+        .collect();
+    if moving.is_empty() {
+        return Ok(Vec::new());
+    }
+    for (i, hlc) in &moving {
+        kept.insert(columns[*i].to_string(), JsonValue::from(hlc.as_str()));
+    }
+    let row_hlc = hlc_max(
+        moving
+            .iter()
+            .map(|(_, hlc)| hlc.as_str())
+            .chain(Some(to_row_hlc).filter(|hlc| !hlc.is_empty())),
+    )
+    .unwrap_or_default()
+    .to_string();
+    let set: String = moving
+        .iter()
+        .enumerate()
+        .map(|(n, (i, _))| format!("\"{}\" = ?{}, ", columns[*i], n + 3))
+        .collect();
+    let mut params = vec![
+        SqlValue::Text(row_hlc),
+        SqlValue::Text(JsonValue::Object(kept).to_string()),
+    ];
+    params.extend(moving.iter().map(|(i, _)| taken.values[*i].clone()));
+    // The bare `?` of the key's `WHERE` number on after the cells.
+    params.extend(ValueConverter::convert_params(to_values)?);
+    tx.execute(
+        &format!(
+            "UPDATE \"{table}\" SET {set}{HLC_TIMESTAMP_COLUMN} = ?1, \
+             {COLUMN_HLCS_COLUMN} = ?2 WHERE {to_where}"
+        ),
+        rusqlite::params_from_iter(params.iter()),
+    )?;
+    Ok(moving.into_iter().map(|(i, _)| i).collect())
+}
+
+/// Inserts `taken` under key `to`, unless a delete of `to` shadows all of
+/// its cells. Returns the indices of the columns moved.
+fn insert_as(
+    tx: &Transaction<'_>,
+    table: &str,
+    columns: &[&str],
+    taken: Taken,
+    to: &Key,
+) -> Result<Vec<usize>> {
+    let moving: Vec<(usize, String)> = columns
+        .iter()
+        .enumerate()
+        .filter_map(|(i, column)| Some((i, taken.hlc(column)?)))
+        .collect();
+    let newest = hlc_max(moving.iter().map(|(_, hlc)| hlc.as_str())).unwrap_or_default();
+    if shadowed(tx, table, to, newest)? {
+        return Ok(Vec::new());
+    }
+    let all: Vec<&str> = to
+        .keys()
+        .map(String::as_str)
+        .chain(columns.iter().copied())
+        .collect();
+    let placeholders = (1..=all.len() + 2)
+        .map(|n| format!("?{n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut params: Vec<SqlValue> =
+        ValueConverter::convert_params(&to.values().cloned().collect::<Vec<_>>())?;
+    params.extend(taken.values);
+    params.push(SqlValue::Text(taken.row_hlc));
+    params.push(SqlValue::Text(JsonValue::Object(taken.hlcs).to_string()));
+    tx.execute(
+        &format!(
+            "INSERT INTO \"{table}\" ({}, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}) \
+             VALUES ({placeholders})",
+            quoted(&all)
+        ),
+        rusqlite::params_from_iter(params.iter()),
+    )?;
+    Ok(moving.into_iter().map(|(i, _)| i).collect())
+}
+
+/// Whether a delete of row `key` of `table` shadows a row whose newest
+/// cell is at `newest`.
+fn shadowed(tx: &Transaction<'_>, table: &str, key: &Key, newest: &str) -> Result<bool> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT row_pks, {HLC_TIMESTAMP_COLUMN} FROM {DELETED_ROWS_TABLE} \
+         WHERE table_name = ?1 AND {HLC_TIMESTAMP_COLUMN} IS NOT NULL"
+    ))?;
+    let deletes: Vec<(Key, String)> = stmt
+        .query_map([table], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+        .filter_map(|row| {
+            let (pks, hlc) = row.ok()?;
+            Some((serde_json::from_str(&pks).ok()?, hlc))
+        })
+        .collect();
+    Ok(insert_suppressed_by_deletes(key, newest, &deletes))
+}

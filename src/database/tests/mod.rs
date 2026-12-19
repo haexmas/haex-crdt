@@ -98,6 +98,8 @@ mod held_unique_delete;
 mod insert_replace;
 mod install_crdt;
 mod key_rules_on_open;
+mod merge_references;
+mod merge_rows;
 mod migration_column_rename;
 mod migration_rename;
 mod migration_triggers;
