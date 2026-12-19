@@ -56,14 +56,21 @@ merges them itself, in one transaction, under one local stamp and delivery HLC (
    through the delete log;
 3. the merged row is deleted through the delete log, as an ordinary delete of this store, after its references moved.
 
-All of it shares one transaction HLC, so `paginate_changes` and the hold machinery keep it one group. A store that
-applies the group writes the moved cells and references first and propagates the deletes after them
-(`propagate_deleted_rows_to_target_tables`), so no reference is lost to the delete.
+All of it shares one transaction HLC, so `paginate_changes` and the hold machinery keep it one group.
 
-A store that still holds the merged row when the group arrives sees the survivor's write collide with it on the merge
-index, and merges itself by the same rule: its own newer cells and its own references to the merged row, including ones
-no other store knew of, land on the survivor. A late change to the merged row that reaches a store without it follows the
-delete and resurrection rules of that delete; once the row comes back and still collides, it merges again.
+The delete-log entry of the merged row names its survivor (`merged_into`, the survivor's canonical row key; `NULL` for
+every ordinary delete). Apply propagates most deletes before the batch's writes (`run_phases` in
+`src/crdt/apply/attempt.rs`), so a receiver cannot rely on the survivor's write colliding with the merged row. Instead,
+when a delete with `merged_into` propagates to a store that still holds the row, and the delete wins by the ordinary
+rules, the store first merges the row into the survivor by the same rule as above (its own newer cells, its own
+references to the row, including ones no other store knew of), then deletes it. The survivor travels in the same group
+(the moved cells), so it is written by then; a store that does not hold the survivor completely yet holds the group
+through the existing constraint path until it does.
+
+`merged_into` is no alias. It acts only when the delete meets a row it deletes. A late change to the merged row that
+reaches a store without it follows the delete and resurrection rules of that delete; once the row comes back and still
+collides, it merges again. A row created under the merged key after the merge is newer than the delete, so the delete
+does not reach it.
 
 A store whose policy offers no `local_signer` merges nothing (it could not sign); the collision goes to the apply policy
 as in spec 004.
@@ -81,6 +88,9 @@ order late changes against the delete.
   under the merged key is kept by the store that writes it and redirected into the survivor by every other store, and
   the stores diverge.
 - The merging store ships all moved cells as its own writes with new HLCs. Rejected: breaks LWW.
+- Receivers rely on the survivor's write colliding with the merged row, deletes of merge collisions propagated after the
+  batch's writes. Rejected: whether two groups share a batch is chance, so an ordinary delete and an unrelated insert of
+  the same value would merge in one batch and not in another.
 
 ## R5 Conflict identity and "resolved stays resolved"
 
