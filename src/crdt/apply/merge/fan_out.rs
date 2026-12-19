@@ -6,7 +6,7 @@
 //! is written when the round ends ([`super::Merges::finish`]), or came
 //! with the delete that found it here.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Transaction};
@@ -14,9 +14,9 @@ use serde_json::{Map, Value as JsonValue};
 
 use crate::crdt::apply::delete_propagation::insert_suppressed_by_deletes;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
-use crate::crdt::apply::row::fetch_existing_hlcs;
+use crate::crdt::apply::row::{cell_wins, fetch_existing_hlcs, fetch_existing_values};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{hlc_is_newer, hlc_max};
+use crate::crdt::hlc::hlc_max;
 use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::sign::commit::sign_stored_columns;
@@ -131,6 +131,30 @@ pub(super) fn row_exists(tx: &Transaction<'_>, table: &str, key: &Key) -> Result
         .is_some())
 }
 
+/// Reads a row's key and data columns as JSON values for later FK routing.
+pub(super) fn row_values(tx: &Transaction<'_>, table: &str, key: &Key) -> Result<Option<Key>> {
+    let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+    validate_key(table, &schema, key)?;
+    let Some((where_clause, values)) = build_pk_where_from_map(key) else {
+        return Ok(None);
+    };
+    let columns: Vec<String> = schema.iter().map(|column| column.name.clone()).collect();
+    let stored = fetch_existing_values(tx, table, &where_clause, &values, columns.clone())?;
+    if stored.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        columns
+            .into_iter()
+            .filter_map(|column| {
+                stored
+                    .get(&column)
+                    .map(|value| (column, ValueConverter::rusqlite_value_to_json(value)))
+            })
+            .collect(),
+    ))
+}
+
 /// The data columns of `schema`: synced, not part of the key.
 fn data_columns(schema: &[ColumnInfo]) -> Vec<&str> {
     schema
@@ -206,6 +230,13 @@ pub(super) fn absorb(
     let moving = match fetch_existing_hlcs(tx, table, &to_where, &to_values)? {
         Some((row_hlc, map)) => {
             let kept = cell_hlcs(&columns, &row_hlc, map);
+            let kept_values = fetch_existing_values(
+                tx,
+                table,
+                &to_where,
+                &to_values,
+                columns.iter().map(|column| (*column).to_string()),
+            )?;
             merge_into(
                 tx,
                 table,
@@ -214,6 +245,7 @@ pub(super) fn absorb(
                 (&to_where, &to_values),
                 &row_hlc,
                 kept,
+                kept_values,
             )?
         }
         None => insert_as(tx, table, &columns, taken, to)?,
@@ -300,6 +332,7 @@ fn take(
 
 /// Writes the cells of `taken` newer than the stored row's (`kept`) into
 /// it. Returns the indices of the columns moved.
+#[allow(clippy::too_many_arguments)]
 fn merge_into(
     tx: &Transaction<'_>,
     table: &str,
@@ -308,6 +341,7 @@ fn merge_into(
     (to_where, to_values): (&str, &[JsonValue]),
     to_row_hlc: &str,
     mut kept: Key,
+    kept_values: HashMap<String, SqlValue>,
 ) -> Result<Vec<usize>> {
     let moving: Vec<(usize, String)> = columns
         .iter()
@@ -319,7 +353,14 @@ fn merge_into(
                 .and_then(JsonValue::as_str)
                 .filter(|stored| !stored.is_empty());
             stored
-                .is_none_or(|stored| hlc_is_newer(&hlc, stored))
+                .is_none_or(|stored| {
+                    cell_wins(
+                        &hlc,
+                        &taken.values[i],
+                        stored,
+                        kept_values.get(*column).unwrap_or(&SqlValue::Null),
+                    )
+                })
                 .then_some((i, hlc))
         })
         .collect();

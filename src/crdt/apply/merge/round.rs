@@ -3,7 +3,7 @@
 //! ends. Every write of the round's merges shares one [`LocalStamp`], so
 //! they travel as one group.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Transaction};
@@ -22,10 +22,6 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
 
-/// How many merges a delete may follow to find its survivor; survivors
-/// only ever have smaller keys, so a real chain never comes near.
-const MAX_CHAIN: usize = 64;
-
 /// One row merged into another.
 struct Merge {
     table: String,
@@ -42,12 +38,20 @@ enum Survivor {
     Missing,
 }
 
+pub(crate) enum MergeOnDeleteOutcome {
+    Merged,
+    Pending,
+    NotMerged,
+}
+
 /// The merges of one round, and the work they leave for its end.
 #[derive(Default)]
 pub(crate) struct Merges {
     merges: Vec<Merge>,
     /// Cells moved to a survivor, to sign and queue at the end.
     moved: Moved,
+    /// Alternate-key values captured before a merged row is removed.
+    reference_values: HashMap<(String, String), Key>,
     /// The newest HLC a merged row or an incoming write carried: the
     /// round's writes are stamped after it, so its delete wins.
     newest: Option<String>,
@@ -74,11 +78,46 @@ impl Merges {
         merged: &Key,
         survivor: &Key,
     ) -> Result<bool> {
+        if let Some(values) = fan_out::row_values(tx, table, merged)? {
+            self.reference_values.insert(
+                (
+                    table.to_string(),
+                    canonical(
+                        &get_table_schema(tx, table).map_err(DatabaseError::from)?,
+                        merged,
+                    )?,
+                ),
+                values,
+            );
+        }
         let taken = fan_out::absorb(tx, table, merged, survivor, &mut self.moved)?;
         if let Some(hlc) = &taken {
             self.note(hlc);
         }
         Ok(taken.is_some())
+    }
+
+    /// Adds the accepted incoming cells to a source snapshot. The row may
+    /// not exist locally yet when its incoming write exposed the collision.
+    pub(super) fn remember_incoming_values(
+        &mut self,
+        table: &str,
+        key: &Key,
+        schema: &[crate::crdt::trigger::ColumnInfo],
+        staged: &[crate::crdt::apply::row::StagedColumn<'_>],
+    ) -> Result<()> {
+        let row_key = canonical(schema, key)?;
+        let values = self
+            .reference_values
+            .entry((table.to_string(), row_key))
+            .or_default();
+        for column in staged {
+            values.insert(
+                column.change.column_name.clone(),
+                crate::db::core::ValueConverter::rusqlite_value_to_json(&column.value),
+            );
+        }
+        Ok(())
     }
 
     /// Notes that row `merged` of `table` merged into `survivor`.
@@ -112,22 +151,22 @@ impl Merges {
         table: &str,
         key: &Key,
         survivor: &str,
-    ) -> Result<bool> {
+    ) -> Result<MergeOnDeleteOutcome> {
         let survivor = match last_survivor(tx, table, survivor)? {
             Survivor::Present(survivor) => survivor,
             // A later ordinary delete already removed the survivor. The
             // merged row must stay deleted too; there is no row to absorb.
-            Survivor::Deleted => return Ok(false),
+            Survivor::Deleted => return Ok(MergeOnDeleteOutcome::NotMerged),
             // The delete group can be delivered before the survivor's cells.
             // Keep the ordinary delete behavior here; the survivor's shipped
             // cells carry the merged state in the companion group.
-            Survivor::Missing => return Ok(false),
+            Survivor::Missing => return Ok(MergeOnDeleteOutcome::Pending),
         };
         if &survivor == key || !self.absorb(tx, table, key, &survivor)? {
-            return Ok(false);
+            return Ok(MergeOnDeleteOutcome::NotMerged);
         }
         self.merged(table, key.clone(), survivor, false);
-        Ok(true)
+        Ok(MergeOnDeleteOutcome::Merged)
     }
 
     /// The end of a round, after its writes and deletes: points the rows
@@ -162,13 +201,23 @@ impl Merges {
         let foreign_keys = references::foreign_keys(tx)?;
         let mut queue: VecDeque<Merge> = std::mem::take(&mut self.merges).into();
         while let Some(merge) = queue.pop_front() {
+            let merged_row_key = canonical(
+                &get_table_schema(tx, &merge.table).map_err(DatabaseError::from)?,
+                &merge.merged,
+            )?;
+            let merged_values = self
+                .reference_values
+                .remove(&(merge.table.clone(), merged_row_key))
+                .unwrap_or_default();
+            let survivor_values =
+                fan_out::row_values(tx, &merge.table, &merge.survivor)?.unwrap_or_default();
             let moved_rows = references::rewrite_references(
                 tx,
                 &writer,
                 &foreign_keys,
                 &merge.table,
-                &merge.merged,
-                &merge.survivor,
+                &merged_values,
+                &survivor_values,
                 &mut self.moved,
             )?;
             queue.extend(
@@ -196,7 +245,14 @@ impl Merges {
 /// is gone; `None` if none of them is here.
 fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Survivor> {
     let mut current = survivor.to_string();
-    for _ in 0..MAX_CHAIN {
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(current.clone()) {
+            return Err(DatabaseError::ValidationError {
+                reason: format!("cycle in merge deletes for {table} at {current}"),
+            }
+            .into());
+        }
         let Ok(key) = serde_json::from_str::<Key>(&current) else {
             return Ok(Survivor::Missing);
         };
@@ -222,7 +278,6 @@ fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Su
         };
         current = next;
     }
-    Ok(Survivor::Missing)
 }
 
 /// Writes the delete of `merge`'s merged row into the delete log, naming
@@ -262,3 +317,6 @@ fn log_delete(tx: &Transaction<'_>, writer: &Writer<'_>, merge: &Merge) -> Resul
     ];
     write_local_cells(tx, writer.signer, &row, &cells, writer.stamp)
 }
+
+#[cfg(test)]
+mod tests;

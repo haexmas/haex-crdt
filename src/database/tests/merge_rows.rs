@@ -10,9 +10,10 @@
 
 use super::super::*;
 use super::unique_conflict::{apply, nothing_held, write};
-use super::{source, Fixture};
+use super::{signed, source, Fixture};
 use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_INTO_COLUMN};
 use crate::crdt::scanner::{ColumnChange, ScanFilters};
+use serde_json::json;
 
 pub(super) const CONTACTS: (&str, &str) = (
     "0001_contacts",
@@ -150,6 +151,92 @@ pub(super) fn split_merge_group(
     changes
         .into_iter()
         .partition(|c| c.delivery_hlc() == delivery)
+}
+
+fn remote_cell(
+    table: &str,
+    id: &str,
+    column: &str,
+    hlc: &str,
+    value: serde_json::Value,
+) -> ColumnChange {
+    signed(ColumnChange {
+        table_name: table.into(),
+        row_pks: format!(r#"{{"id":"{id}"}}"#),
+        column_name: column.into(),
+        hlc_timestamp: hlc.into(),
+        value,
+        device_id: String::new(),
+        sig: None,
+        delivered_at: None,
+    })
+}
+
+fn advance_hlc(hlc: &str, millis: u64) -> String {
+    let (physical, node) = hlc.split_once('/').unwrap();
+    format!("{}/{node}", physical.parse::<u64>().unwrap() + millis)
+}
+
+#[test]
+fn equal_hlc_cells_choose_the_same_value_when_stores_merge_in_different_states() {
+    let first = open(&[CONTACTS]);
+    let second = open(&[CONTACTS]);
+    write(
+        &first,
+        "INSERT INTO contacts (id, email, name) VALUES ('a', 'a@example.org', 'Ann'), \
+         ('b', 'b@example.org', 'Zed')",
+    );
+    write(
+        &second,
+        "INSERT INTO contacts (id, email, name) VALUES ('a', 'a@example.org', 'Zed'), \
+         ('b', 'b@example.org', 'Ann')",
+    );
+    let latest = [&first, &second]
+        .into_iter()
+        .flat_map(own_changes)
+        .map(|change| change.hlc_timestamp)
+        .max_by(|a, b| crate::crdt::hlc::compare_hlc_strings(a, b))
+        .unwrap();
+    let tie = advance_hlc(&latest, 1_000);
+    let collision = advance_hlc(&tie, 1_000);
+    for (db, a_name, b_name) in [(&first, "Ann", "Zed"), (&second, "Zed", "Ann")] {
+        let names = own_changes(db)
+            .into_iter()
+            .filter(|change| change.table_name == "contacts" && change.column_name == "name")
+            .map(|mut change| {
+                change.hlc_timestamp = tie.clone();
+                signed(change)
+            })
+            .collect();
+        apply(db, names);
+        let outcome = apply(
+            db,
+            vec![
+                remote_cell("contacts", "a", "name", &tie, json!(a_name)),
+                remote_cell("contacts", "b", "name", &tie, json!(b_name)),
+                remote_cell(
+                    "contacts",
+                    "a",
+                    "email",
+                    &collision,
+                    json!("same@example.org"),
+                ),
+                remote_cell(
+                    "contacts",
+                    "b",
+                    "email",
+                    &collision,
+                    json!("same@example.org"),
+                ),
+            ],
+        );
+        assert_eq!(outcome.report.merged, 1, "{outcome:?}");
+    }
+
+    assert_eq!(contacts(&first), [row(&["a", "same@example.org", "Zed"])]);
+    assert_eq!(contacts(&second), contacts(&first));
+    exchange(&[&first, &second]);
+    assert_eq!(contacts(&second), contacts(&first));
 }
 
 #[test]

@@ -164,6 +164,9 @@ fn resolve_unique<'g>(
             Resolution::Unresolved => return Ok(Some(refused)),
             Resolution::Cleared => {}
             Resolution::Merge { holder } => {
+                if !policy.authorizes_core_merges() {
+                    return Ok(Some(refused));
+                }
                 if !merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome)? {
                     return Ok(None);
                 }

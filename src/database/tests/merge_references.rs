@@ -28,6 +28,17 @@ const PEOPLE: (&str, &str) = (
      FOREIGN KEY (org, num) REFERENCES people (org, num));",
 );
 
+const ALTERNATE_KEY: (&str, &str) = (
+    "0001_alternate_key",
+    "CREATE TABLE people (id TEXT PRIMARY KEY NOT NULL, email TEXT NOT NULL, alias TEXT);
+--> statement-breakpoint
+     CREATE UNIQUE INDEX people_email_merge ON people (email);
+--> statement-breakpoint
+     CREATE UNIQUE INDEX people_alias_unique ON people (alias);
+--> statement-breakpoint
+     CREATE TABLE cards (id TEXT PRIMARY KEY NOT NULL, alias TEXT REFERENCES people(alias));",
+);
+
 fn strings(db: &crate::Database, sql: &str) -> Vec<Vec<Option<String>>> {
     query(db, sql)
 }
@@ -81,6 +92,44 @@ fn a_join_row_moves_to_the_survivor_key_and_merges_with_the_row_there() {
                 r#"{"note_id":"n","tag_id":"ta"}"#
             ])],
             "the row at the old key is merged away in turn"
+        );
+    }
+    nothing_held(&[&first, &second]);
+}
+
+#[test]
+fn references_to_alternate_unique_parent_keys_follow_the_survivor() {
+    let (first, second) = (open(&[ALTERNATE_KEY]), open(&[ALTERNATE_KEY]));
+    write(
+        &first,
+        "INSERT INTO people (id, email, alias) VALUES ('a', 'a@example.org', 'blue')",
+    );
+    write(
+        &second,
+        "INSERT INTO people (id, email, alias) VALUES ('b', 'b@example.org', 'red')",
+    );
+    write(&second, "INSERT INTO cards (id, alias) VALUES ('c', 'red')");
+    write(&first, "UPDATE people SET alias = 'green' WHERE id = 'a'");
+
+    write(
+        &first,
+        "UPDATE people SET email = 'same@example.org' WHERE id = 'a'",
+    );
+    write(
+        &second,
+        "UPDATE people SET email = 'same@example.org' WHERE id = 'b'",
+    );
+    apply(&first, own_changes(&second));
+    apply(&second, own_changes(&first));
+
+    for store in [&first, &second] {
+        assert_eq!(
+            strings(store, "SELECT id, alias FROM people"),
+            [row(&["a", "green"])]
+        );
+        assert_eq!(
+            strings(store, "SELECT id, alias FROM cards"),
+            [row(&["c", "green"])]
         );
     }
     nothing_held(&[&first, &second]);

@@ -206,6 +206,16 @@ pub trait ApplyPolicy {
         None
     }
 
+    /// Whether this policy authorizes the core's merge of an admitted row
+    /// into a different survivor, including the survivor's cells and every
+    /// synced child row whose reference must move. Row-scoped policies must
+    /// opt in only if those core-generated writes are within their policy.
+    ///
+    /// Default: `false`; a merge-index collision goes to `on_constraint`.
+    fn authorizes_core_merges(&self) -> bool {
+        false
+    }
+
     /// Runs once per call, after the generic owner-delete propagation and
     /// before trigger state is restored and the transaction commits. The
     /// place for a policy's own atomic-with-the-merge work: recovery

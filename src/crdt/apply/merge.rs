@@ -29,12 +29,13 @@ use serde_json::{Map, Value as JsonValue};
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::report::{ApplyOutcome, SkipReason, SkippedChange};
-use crate::crdt::apply::row::fetch_existing_hlcs;
+use crate::crdt::apply::row::{cell_wins, fetch_existing_hlcs, fetch_existing_values};
 use crate::crdt::hlc::hlc_is_newer;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 
+pub(crate) use round::MergeOnDeleteOutcome;
 pub(super) use round::Merges;
 
 /// Merges the row `plan` writes with `holder`, the stored row it collides
@@ -62,6 +63,11 @@ pub(super) fn merge_collision(
         // Frees the merge index's values for the incoming row.
         merges.absorb(tx, plan.table_name, &merged, &survivor)?;
     } else {
+        // The row may already exist here even though this incoming write is
+        // what exposed its collision. Move its stored cells and references
+        // before retargeting the write; replan then applies only the new
+        // cells that still win on the survivor.
+        merges.absorb(tx, plan.table_name, &merged, &survivor)?;
         let (where_clause, pk_values) =
             build_pk_where_from_map(&survivor).ok_or_else(|| unusable(holder))?;
         plan.row_pks = survivor.clone();
@@ -69,6 +75,7 @@ pub(super) fn merge_collision(
         plan.pk_values = pk_values;
         plan.into_survivor = true;
     }
+    merges.remember_incoming_values(plan.table_name, &merged, &plan.schema, &plan.staged)?;
     merges.merged(plan.table_name, merged, survivor, true);
     replan(tx, plan, outcome)
 }
@@ -83,12 +90,28 @@ fn replan(
     let existing = fetch_existing_hlcs(tx, plan.table_name, &plan.where_clause, &plan.pk_values)?;
     plan.exists = existing.is_some();
     let (row_hlc, mut column_hlcs) = existing.unwrap_or_default();
+    let values = fetch_existing_values(
+        tx,
+        plan.table_name,
+        &plan.where_clause,
+        &plan.pk_values,
+        plan.staged
+            .iter()
+            .map(|staged| staged.change.column_name.clone()),
+    )?;
     plan.staged.retain(|staged| {
         let stored = column_hlcs
             .get(&staged.change.column_name)
             .and_then(JsonValue::as_str)
             .unwrap_or("");
-        let newer = hlc_is_newer(&staged.change.hlc_timestamp, stored);
+        let newer = cell_wins(
+            &staged.change.hlc_timestamp,
+            &staged.value,
+            stored,
+            values
+                .get(&staged.change.column_name)
+                .unwrap_or(&rusqlite::types::Value::Null),
+        );
         if !newer {
             outcome.report.skipped_stale += 1;
             outcome.skipped.push(SkippedChange {

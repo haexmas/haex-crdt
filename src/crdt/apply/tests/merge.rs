@@ -13,7 +13,8 @@ use serde_json::{json, Map, Value as JsonValue};
 use super::unique_signer::WithoutLocalSigner;
 use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture};
 use crate::crdt::apply::{
-    apply_remote_changes, column_sig_preimage_from_parts, ConstraintKind, SignatureApplyPolicy,
+    apply_remote_changes, column_sig_preimage_from_parts, ApplyPolicy, ConstraintDecision,
+    ConstraintKind, RowDecision, RowInput, RowWrite, SignatureApplyPolicy,
 };
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_INTO_COLUMN,
@@ -210,4 +211,65 @@ fn a_policy_without_a_local_signer_merges_nothing() {
         [("a".into(), "x".into(), Some("Ann".into()))],
         "the delete removed `b` without moving its cells"
     );
+}
+
+struct SignerWithoutMergeOptIn<'a>(SignatureApplyPolicy<'a>);
+
+impl ApplyPolicy for SignerWithoutMergeOptIn<'_> {
+    fn preflight(&mut self, changes: &crate::signature::RemoteChanges) -> crate::Result<()> {
+        ApplyPolicy::preflight(&mut self.0, changes)
+    }
+
+    fn verdicts(
+        &mut self,
+        changes: &crate::signature::RemoteChanges,
+    ) -> crate::Result<Vec<Verdict>> {
+        ApplyPolicy::verdicts(&mut self.0, changes)
+    }
+
+    fn prepare_row(
+        &mut self,
+        tx: &rusqlite::Transaction<'_>,
+        row: RowInput<'_>,
+    ) -> crate::Result<RowDecision> {
+        ApplyPolicy::prepare_row(&mut self.0, tx, row)
+    }
+
+    fn on_constraint(
+        &mut self,
+        _tx: &rusqlite::Transaction<'_>,
+        _attempted: RowWrite<'_>,
+        _violation: crate::crdt::apply::ConstraintViolation,
+        _error: &rusqlite::Error,
+    ) -> crate::Result<ConstraintDecision> {
+        Ok(ConstraintDecision::Hold)
+    }
+
+    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+        ApplyPolicy::local_signer(&self.0)
+    }
+}
+
+#[test]
+fn a_row_scoped_policy_must_opt_in_before_core_merges_an_admitted_row() {
+    let (mut conn, hlc, _) = make_fixture();
+    two_rows(&mut conn, &hlc);
+    let signer = TestSigner::new("local");
+    let outcome = apply_remote_changes(
+        &mut conn,
+        vec![change(
+            "items",
+            "c",
+            "email",
+            &peer_hlc(&hlc, 3),
+            json!("x"),
+        )],
+        &hlc,
+        &mut SignerWithoutMergeOptIn(SignatureApplyPolicy::new(&signer)),
+    )
+    .unwrap();
+
+    assert_eq!(outcome.report.merged, 0);
+    assert_eq!(outcome.report.held, 1);
+    assert_eq!(rows(&conn).len(), 2);
 }
