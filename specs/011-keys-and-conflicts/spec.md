@@ -236,8 +236,10 @@ error naming table and index; the same index named `..._merge`, or with one null
   to the survivor.
 - **FR-006**: A change to a merged row that arrives after the merge MUST apply to its survivor, on every store, also on a
   store that learned of the merge only from another store's changes. It MUST NOT bring the merged row back.
-- **FR-007**: The writes a merge makes MUST be stamped and signed as writes of the merging store, as the clear of spec 004
-  is, and shipped by the next scan.
+- **FR-007**: A cell a merge moves to the survivor or rewrites (a moved reference, a redirected late change) MUST keep
+  the HLC it carried, so last-writer-wins orders it as before, and MUST be signed by the store that writes it, since its
+  row or value changed. The record of the merge itself MUST be a write of the merging store, stamped, signed and shipped
+  by the next scan like the clear of spec 004.
 - **FR-008**: A merge MUST NOT record a conflict.
 
 **Conflicts**
