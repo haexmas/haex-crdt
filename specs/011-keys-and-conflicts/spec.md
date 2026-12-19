@@ -85,7 +85,7 @@ different values in a non-key column; after exchanging changes both hold one row
 A contacts table keys a contact by a random id and declares `UNIQUE (email)` as `contacts_email_merge`. Two devices,
 offline, each create a contact for the same email address and attach notes to it. After syncing, every device holds
 one contact for that address, with the newer value of each field, and every note points at it. A device that edited the
-merged contact, not yet knowing of the merge, merges it itself once the surviving contact reaches it, so its edit and its
+merged contact, not yet knowing of the merge, merges it itself once the merge reaches it, so its edit and its
 notes land on the survivor.
 
 **Why this priority**: It is the merge of "entries that are actually the same" that the review asked for, and it needs
@@ -102,7 +102,7 @@ note to it before it learned of the merge ends with its edit and its note on the
 2. **Given** rows of any synced table that refer to the merged row, **When** the merge is applied, **Then** they refer to
    the survivor, before the merged row is deleted.
 3. **Given** a store that changed the merged row or added a reference to it before it learned of the merge, **When** the
-   survivor reaches it, **Then** it merges the two rows itself, so its newer cells and its references land on the
+   merge reaches it, **Then** it merges the two rows itself, so its newer cells and its references land on the
    survivor.
 4. **Given** any order and batch boundaries in which the stores receive the two rows and each other's merges, **When**
    they have exchanged everything, **Then** every store holds the same survivor with the same cells.
@@ -209,7 +209,7 @@ error naming table and index; the same index named `..._merge`, or with one null
   HLC, cannot be ordered; the group is held and visible in the held groups, and no conflict is recorded. A merge does
   not depend on claim HLCs (the key decides), so equal claims merge.
 - **A late change to a merged row.** It follows the delete and resurrection rules of the merged row's delete. A store
-  that still holds the merged row merges it itself when the survivor arrives (scenario 3); a change newer than the
+  that still holds the merged row merges it itself when the delete arrives (scenario 3); a change newer than the
   delete brings the row back, and if it still collides, it merges again. A reference to the merged row that no store
   holding the merged row knows of behaves as a reference to any deleted row.
 - **A key reused after a merge.** The merged row's key is an ordinary deleted key; a row created under it later is a new
@@ -245,12 +245,12 @@ error naming table and index; the same index named `..._merge`, or with one null
   cell of the survivor gets the newer of the two rows' values for that column; the merged row is then deleted as an
   ordinary delete of the merging store, through the delete log.
 - **FR-005**: Before the merged row is deleted, the merge MUST move every reference to it, in any synced table whose
-  foreign key declares it, to the survivor. The moved references and the delete MUST travel in one group, so a store
-  that applies the group moves the references before it deletes.
+  foreign key declares it, to the survivor. The moved references and the delete MUST travel in one group. The delete
+  MUST name the survivor, and a store that still holds the merged row when that delete reaches it MUST first merge the
+  row into the survivor (its own newer cells and references included), then delete it.
 - **FR-006**: The crate MUST keep no alias from a merged key to its survivor. A change to a merged row that arrives after
   the merge follows the delete and resurrection rules of that delete; a store that still holds the merged row when the
-  survivor reaches it merges the two itself (FR-004, FR-005). A row created under a merged key after the merge is a new
-  row.
+  delete reaches it merges the two itself (FR-005). A row created under a merged key after the merge is a new row.
 - **FR-007**: A cell a merge moves to the survivor MUST keep the HLC it carried, so last-writer-wins orders it as before,
   and MUST be signed by the store that writes it and shipped again. A moved reference, a row whose key moves with a
   reference, and the delete of the merged row MUST be new writes of the merging store, stamped, signed and shipped by

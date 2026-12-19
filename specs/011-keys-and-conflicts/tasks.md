@@ -334,11 +334,15 @@ deleted key, so a row created under it later is a new row on every store.
   the survivor with their own HLCs, re-signed and queued for resend; rewrite every foreign-key value pointing at the
   merged row as a new stamped, signed write of this store; move a row whose key changes (cells with their HLCs, merged
   with a row already there; the row at the old key deleted through the delete log); then delete the merged row through
-  the delete log. A store without a `local_signer` merges nothing.
+  the delete log with `merged_into` set to the survivor's canonical row key (new nullable synced column on
+  `haex_deleted_rows`, migration `0008_merged_into`). When a delete with `merged_into` propagates to a store that still
+  holds the row and wins by the ordinary rules, merge the row into the survivor first (same procedure), then delete it.
+  A store without a `local_signer` merges nothing.
 - [ ] T038 [US2] Tests in `src/database/tests/merge_rows.rs` (adapt T024): drop the redirect, chain-via-record and
   record-before-survivor cases; add: a third store that edited the merged row and added a note to it before it learned
   of the merge ends with both on the survivor; a row created under the merged key after the merge exists on every store;
   a late edit newer than the merge's delete brings the row back and, still colliding, merges it again; a receiving store
-  moves references before it propagates the delete (`ON DELETE CASCADE` deletes nothing).
+  holding the merged row and a note to it merges on the delete, whatever the batch boundaries (note and edit land on the
+  survivor); an ordinary delete plus an unrelated insert of the same value in one batch do not merge.
 - [ ] T039 [US2] Sync model: keep SC-003 (no reference to a merged row once synced) and add a case that re-creates a row
   under a merged key; update README, policy docs and module docs to the new behaviour.
