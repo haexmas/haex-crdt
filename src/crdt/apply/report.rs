@@ -82,10 +82,10 @@ pub struct ApplyReport {
     /// Each clear is stamped as a local write: the next scan ships it. The
     /// incoming changes of those cells still count in [`Self::applied`].
     pub unique_cleared: usize,
-    /// Rows this call merged away into a survivor because they collided
-    /// with it on a merge index (`_merge`). Each merge is recorded as a
-    /// local write in `haex_merged_rows` that the next scan ships; applying
-    /// another store's record moves rows too but counts nothing here.
+    /// Rows this call merged into a survivor: rows that collided on a
+    /// merge index (`_merge`), and rows a received merge's delete found
+    /// here. The moved cells, the rewritten references and the merged
+    /// rows' deletes are local writes the next scan ships.
     pub merged: usize,
 }
 

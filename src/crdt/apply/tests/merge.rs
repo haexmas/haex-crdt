@@ -1,7 +1,9 @@
 //! Rows that collide on a merge index merge whatever their claims' HLCs
-//! (the key decides, spec 011 research R3). A received merge record moves
-//! the merged row into its survivor, each moved cell keeping its HLC and
-//! signed by this store; a policy without a local signer holds it.
+//! (the key decides, spec 011 research R3). A received merge's delete that
+//! finds the merged row here moves it into its survivor first, each moved
+//! cell keeping its HLC and signed by this store. A policy without a local
+//! signer merges nothing: a collision goes to its `on_constraint`, and a
+//! merge's delete deletes as any delete.
 
 use std::time::Duration;
 
@@ -9,16 +11,15 @@ use rusqlite::Connection;
 use serde_json::{json, Map, Value as JsonValue};
 
 use super::unique_signer::WithoutLocalSigner;
-use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture, resign};
+use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture};
 use crate::crdt::apply::{
     apply_remote_changes, column_sig_preimage_from_parts, ConstraintKind, SignatureApplyPolicy,
 };
 use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, CONFLICTS_TABLE, MERGED_ROWS_TABLE,
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_INTO_COLUMN,
 };
 use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::HeldReason;
-use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
 use crate::signature::{SignatureProvider, TestSigner, Verdict};
 
@@ -50,19 +51,33 @@ fn count(conn: &Connection, table: &str) -> i64 {
         .unwrap()
 }
 
-/// A merge record of `items`: row `merged` merged into row `survivor`.
-fn record(merged: &str, survivor: &str, hlc: &str) -> ColumnChange {
-    let merged = json!(format!(r#"{{"id":"{merged}"}}"#));
-    resign(ColumnChange {
-        table_name: MERGED_ROWS_TABLE.to_string(),
-        row_pks: row_key_json([("table_name", &json!("items")), ("merged_pks", &merged)]).unwrap(),
-        column_name: "survivor_pks".to_string(),
-        hlc_timestamp: hlc.to_string(),
-        value: json!(format!(r#"{{"id":"{survivor}"}}"#)),
-        device_id: String::new(),
-        sig: None,
-        delivered_at: None,
-    })
+/// A merge's delete of row `merged` of `items`, naming `survivor`.
+fn merge_delete(merged: &str, survivor: &str, hlc: &str) -> Vec<ColumnChange> {
+    [
+        ("table_name", json!("items")),
+        ("row_pks", json!(format!(r#"{{"id":"{merged}"}}"#))),
+        (
+            MERGED_INTO_COLUMN,
+            json!(format!(r#"{{"id":"{survivor}"}}"#)),
+        ),
+    ]
+    .into_iter()
+    .map(|(column, value)| change(DELETED_ROWS_TABLE, "merge-1", column, hlc, value))
+    .collect()
+}
+
+/// `(row_pks, merged_into)` of every merge's delete in the log.
+fn merge_deletes(conn: &Connection) -> Vec<(String, String)> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT row_pks, {MERGED_INTO_COLUMN} FROM {DELETED_ROWS_TABLE} \
+             WHERE {MERGED_INTO_COLUMN} IS NOT NULL"
+        ))
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
 }
 
 #[test]
@@ -92,14 +107,10 @@ fn claims_with_equal_hlcs_merge_into_the_smaller_key() {
     assert_eq!(outcome.report.held, 0, "{outcome:?}");
     assert_eq!(rows(&conn), [("a".into(), "x".into(), None)]);
     assert_eq!(count(&conn, CONFLICTS_TABLE), 0);
-    let survivor: String = conn
-        .query_row(
-            &format!("SELECT survivor_pks FROM {MERGED_ROWS_TABLE}"),
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(survivor, r#"{"id":"a"}"#);
+    assert_eq!(
+        merge_deletes(&conn),
+        [(r#"{"id":"b"}"#.into(), r#"{"id":"a"}"#.into())]
+    );
 }
 
 /// A store holding `a` and `b` with distinct emails; `b`'s name is newer.
@@ -123,21 +134,21 @@ fn two_rows(conn: &mut Connection, hlc: &HlcService) -> String {
 }
 
 #[test]
-fn a_received_merge_record_moves_newer_cells_keeping_their_hlc_signed_by_this_store() {
+fn a_received_merges_delete_moves_newer_cells_keeping_their_hlc_signed_by_this_store() {
     let (mut conn, hlc, _) = make_fixture();
     let newer = two_rows(&mut conn, &hlc);
     let signer = TestSigner::new("local");
 
     let outcome = apply_remote_changes(
         &mut conn,
-        vec![record("b", "a", &peer_hlc(&hlc, 3))],
+        merge_delete("b", "a", &peer_hlc(&hlc, 3)),
         &hlc,
         &mut SignatureApplyPolicy::new(&signer),
     )
     .unwrap();
 
     assert_eq!(outcome.report.held, 0, "{outcome:?}");
-    assert_eq!(outcome.report.merged, 0, "this store merged nothing itself");
+    assert_eq!(outcome.report.merged, 1, "the delete found `b` here");
     assert_eq!(rows(&conn), [("a".into(), "y".into(), Some("Bob".into()))]);
     let (hlcs, sigs): (String, String) = conn
         .query_row(
@@ -158,28 +169,45 @@ fn a_received_merge_record_moves_newer_cells_keeping_their_hlc_signed_by_this_st
 }
 
 #[test]
-fn a_policy_without_a_local_signer_holds_a_received_merge_record() {
+fn a_policy_without_a_local_signer_merges_nothing() {
     let (mut conn, hlc, _) = make_fixture();
     two_rows(&mut conn, &hlc);
     let signer = TestSigner::new("local");
     let mut policy = WithoutLocalSigner(SignatureApplyPolicy::new(&signer));
 
-    let outcome = apply_remote_changes(
+    let collision = apply_remote_changes(
         &mut conn,
-        vec![record("b", "a", &peer_hlc(&hlc, 3))],
+        vec![change(
+            "items",
+            "c",
+            "email",
+            &peer_hlc(&hlc, 3),
+            json!("x"),
+        )],
+        &hlc,
+        &mut policy,
+    )
+    .unwrap();
+    let delete = apply_remote_changes(
+        &mut conn,
+        merge_delete("b", "a", &peer_hlc(&hlc, 4)),
         &hlc,
         &mut policy,
     )
     .unwrap();
 
-    assert_eq!(outcome.report.held, 1);
+    assert_eq!(collision.report.held, 1);
     assert_eq!(
-        outcome.groups.held[0].reason,
+        collision.groups.held[0].reason,
         HeldReason::Constraint {
-            table: MERGED_ROWS_TABLE.into(),
+            table: "items".into(),
             kind: ConstraintKind::Unique,
         }
     );
-    assert_eq!(rows(&conn).len(), 2, "nothing merged");
-    assert_eq!(count(&conn, MERGED_ROWS_TABLE), 0);
+    assert_eq!(delete.report.merged, 0);
+    assert_eq!(
+        rows(&conn),
+        [("a".into(), "x".into(), Some("Ann".into()))],
+        "the delete removed `b` without moving its cells"
+    );
 }

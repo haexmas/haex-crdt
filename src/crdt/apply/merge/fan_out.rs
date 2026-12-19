@@ -1,12 +1,10 @@
-//! The local half of a merge, the same on every store that holds the
-//! record (research R4): the merged row's newer cells move into the
-//! survivor ([`absorb`]), the rows referring to it follow
-//! ([`super::references`]), and every moved or rewritten cell keeps its
-//! HLC and is signed and queued by this store ([`Moved`]).
+//! The cells of a merge (research R4): the merged row's newer cells move
+//! into the survivor ([`absorb`]), and every moved cell keeps its HLC and
+//! is signed and queued by this store ([`Moved`]).
 //!
-//! The merged row goes with the triggers off and without a delete-log
-//! entry: a late change cannot bring it back, since the redirect sends it
-//! to the survivor.
+//! The merged row is taken out with the triggers off; its delete-log entry
+//! is written when the round ends ([`super::Merges::finish`]), or came
+//! with the delete that found it here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -83,14 +81,42 @@ impl Moved {
     }
 }
 
+/// Queues every cell row `key` of `table` holds to ship under `delivery`,
+/// with the HLC and signature it has.
+pub(super) fn queue_row(
+    tx: &Transaction<'_>,
+    table: &str,
+    key: &Key,
+    delivery: &str,
+) -> Result<()> {
+    if !is_safe_identifier(table) {
+        return Ok(());
+    }
+    let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+    let columns = data_columns(&schema);
+    let Some((where_clause, values)) = build_pk_where_from_map(key) else {
+        return Ok(());
+    };
+    let Some((row_hlc, map)) = fetch_existing_hlcs(tx, table, &where_clause, &values)? else {
+        return Ok(());
+    };
+    let row_key = canonical(&schema, key)?;
+    for column in cell_hlcs(&columns, &row_hlc, map).keys() {
+        if columns.contains(&column.as_str()) {
+            resend::queue_local_write(tx, table, &row_key, column, delivery)?;
+        }
+    }
+    Ok(())
+}
+
 /// The canonical row key of `key` under `schema`'s key order.
-fn canonical(schema: &[ColumnInfo], key: &Key) -> Result<String> {
+pub(super) fn canonical(schema: &[ColumnInfo], key: &Key) -> Result<String> {
     Ok(row_key_json(schema.iter().filter(|c| c.is_pk).filter_map(
         |c| Some((c.name.as_str(), key.get(&c.name)?)),
     ))?)
 }
 
-fn row_exists(tx: &Transaction<'_>, table: &str, key: &Key) -> Result<bool> {
+pub(super) fn row_exists(tx: &Transaction<'_>, table: &str, key: &Key) -> Result<bool> {
     let Some((where_clause, values)) = build_pk_where_from_map(key) else {
         return Ok(false);
     };
@@ -152,26 +178,28 @@ impl Taken {
 }
 
 /// Moves row `from` of `table` into row `to`: each of its cells newer than
-/// `to`'s goes there with its HLC, and `from` is removed without a
-/// tombstone. Without a row `to`, `from` takes its key, unless a delete of
-/// `to` shadows all of `from`'s cells: then `from` just goes.
+/// `to`'s goes there with its HLC, and `from` is taken out. Without a row
+/// `to`, `from` takes its key, unless a delete of `to` shadows all of
+/// `from`'s cells: then `from` just goes. Returns the row HLC `from` had,
+/// `None` if there was no row `from`.
 pub(super) fn absorb(
     tx: &Transaction<'_>,
     table: &str,
     from: &Key,
     to: &Key,
     moved: &mut Moved,
-) -> Result<()> {
+) -> Result<Option<String>> {
     if from == to || !is_safe_identifier(table) {
-        return Ok(());
+        return Ok(None);
     }
     let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
     let columns = data_columns(&schema);
     let Some(taken) = take(tx, table, &schema, &columns, from)? else {
-        return Ok(());
+        return Ok(None);
     };
+    let from_hlc = taken.row_hlc.clone();
     let Some((to_where, to_values)) = build_pk_where_from_map(to) else {
-        return Ok(());
+        return Ok(Some(from_hlc));
     };
     let moving = match fetch_existing_hlcs(tx, table, &to_where, &to_values)? {
         Some((row_hlc, map)) => {
@@ -193,7 +221,8 @@ pub(super) fn absorb(
         &schema,
         to,
         moving.into_iter().map(|i| columns[i].to_string()),
-    )
+    )?;
+    Ok(Some(from_hlc))
 }
 
 /// Reads row `key` of `table` and deletes it, with its resend entries.

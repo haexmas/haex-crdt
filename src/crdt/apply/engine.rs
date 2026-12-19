@@ -36,7 +36,6 @@
 //!              collation, may have created it)
 //!         per row group:
 //!             core structural checks + eligibility classification
-//!             a key naming a merged row names its survivor (`merge`)
 //!             policy.prepare_row(tx, row) -> RowDecision
 //!             LWW-filter + same-batch-supersede the accepted columns
 //!             delete-shadow check (insert path)
@@ -71,7 +70,6 @@ use crate::crdt::apply::attempt::write_ready;
 use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
-use crate::crdt::apply::merge::Merges;
 use crate::crdt::apply::phase::{fold_resend_deliveries, PlannedWrite};
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{IndexedChange, RowDecision, RowInput};
@@ -245,9 +243,7 @@ pub(crate) fn toggle_triggers(tx: &Transaction<'_>, value: &str) -> Result<()> {
 /// Runs the core's structural checks, the policy's `prepare_row`, LWW
 /// selection and the delete-shadow check for one row group, and returns the
 /// write to make, or `None` when nothing of the group is written. Every
-/// skip on the way is recorded in `outcome`. A group naming a merged row is
-/// planned against its survivor (`merges`).
-#[allow(clippy::too_many_arguments)]
+/// skip on the way is recorded in `outcome`.
 pub(super) fn plan_row_group<'g>(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
@@ -255,7 +251,6 @@ pub(super) fn plan_row_group<'g>(
     row_pks_str: &'g str,
     group: &'g [(usize, &'g ColumnChange)],
     shadow: &DeleteShadowMap,
-    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
 ) -> Result<Option<PlannedWrite<'g>>> {
     let schema = get_table_schema(tx, table_name)?;
@@ -270,7 +265,7 @@ pub(super) fn plan_row_group<'g>(
         return Ok(None);
     }
 
-    let mut row_pks: serde_json::Map<String, JsonValue> = match serde_json::from_str(row_pks_str) {
+    let row_pks: serde_json::Map<String, JsonValue> = match serde_json::from_str(row_pks_str) {
         Ok(m) => m,
         Err(_) => {
             skip_whole_group(outcome, group, SkipReason::InvalidRowIdentity);
@@ -288,8 +283,6 @@ pub(super) fn plan_row_group<'g>(
         skip_whole_group(outcome, group, SkipReason::InvalidRowIdentity);
         return Ok(None);
     }
-    // A change naming a merged row writes its survivor (spec 011, FR-006).
-    let redirected = merges.redirect_key(tx, table_name, &mut row_pks)?;
 
     let (where_clause, pk_values) = match build_pk_where_from_map(&row_pks) {
         Some(parts) => parts,
@@ -427,7 +420,7 @@ pub(super) fn plan_row_group<'g>(
         pk_values,
         exists: row_exists,
         has_sigs_column,
-        redirected,
+        into_survivor: false,
     }))
 }
 

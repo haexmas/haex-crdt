@@ -8,7 +8,7 @@
 //!   whatever order and page size the batches arrived.
 //! - **Signed and written.** Every value every replica offers verifies,
 //!   and carries an HLC one of the scenario's writes made, or a store's
-//!   clear of a `UNIQUE` collision or merge record: nothing else is stamped
+//!   clear of a `UNIQUE` collision or merge: nothing else is stamped
 //!   anew on the way.
 //! - **No displaced value lost.** Every value a `UNIQUE` collision cleared
 //!   is in exactly one conflict, the same on every replica.
