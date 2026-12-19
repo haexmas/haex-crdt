@@ -78,7 +78,8 @@ impl Replica {
     }
 
     /// Own relay uploads scan dirty tables. Peer exchange scans every table,
-    /// including the delete log and the conflict table, because remote apply
+    /// including the delete log, the conflict table and the merge records,
+    /// because remote apply
     /// does not mark received tables dirty for another peer to forward.
     pub fn changes(&self, after_hlc: Option<&str>, own_only: bool) -> Vec<ColumnChange> {
         let db = self.db();
@@ -88,7 +89,7 @@ impl Replica {
             TABLES
                 .iter()
                 .map(|(table, _)| *table)
-                .chain(["haex_deleted_rows", "haex_conflicts"])
+                .chain(["haex_deleted_rows", "haex_conflicts", "haex_merged_rows"])
                 .map(str::to_owned)
                 .collect()
         };
@@ -154,6 +155,38 @@ impl Replica {
             .filter(|c| c.column_name == "slug" && c.value.is_null() && c.delivered_at.is_none())
             .map(|c| (c.row_pks, c.hlc_timestamp))
             .collect()
+    }
+
+    /// The HLCs of the merge records this store wrote: like a clear, a
+    /// merge is a write the crate makes while it applies (spec 011).
+    pub fn merge_records(&self) -> Vec<String> {
+        let filters = ScanFilters {
+            origin_node: Some(self.device),
+            ..ScanFilters::default()
+        };
+        self.db()
+            .scan_table_for_local_changes("haex_merged_rows", None, filters)
+            .expect("scan merge records")
+            .into_iter()
+            .filter(|c| c.delivered_at.is_none())
+            .map(|c| c.hlc_timestamp)
+            .collect()
+    }
+
+    /// Every note that refers to a contact this store merged away, as the
+    /// note's id and the merged contact's id.
+    pub fn references_to_merged(&self) -> Vec<(String, String)> {
+        self.db()
+            .read(|ro| {
+                ro.query_map(
+                    "SELECT n.id, n.contact_id FROM notes n JOIN haex_merged_rows m \
+                     ON m.table_name = 'contacts' AND m.merged_pks = json_object('id', n.contact_id)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(haex_crdt::Error::from)
+            })
+            .expect("read references to merged contacts")
     }
 
     /// Every conflict this store holds, open or resolved, as its key, the

@@ -256,7 +256,7 @@ values (quickstart scenario 1).
   every rewritten cell is re-signed by this store with `sign_stored_columns` under the HLC it carried (spec FR-007).
 - [x] T029 [US2] Add `ApplyReport::merged` in `src/crdt/apply/report.rs`, counted by T026. Commit as
   `feat(apply)!: ...` with a `BREAKING CHANGE:` footer.
-- [ ] T030 [US2] Sync model: a `contacts` table with `email TEXT NOT NULL` and `CREATE UNIQUE INDEX contacts_email_merge`,
+- [x] T030 [US2] Sync model: a `contacts` table with `email TEXT NOT NULL` and `CREATE UNIQUE INDEX contacts_email_merge`,
   notes referring to contacts, operations that create contacts with clashing emails, in `tests/sync_model/schema.rs`
   and `tests/sync_model/ops.rs`; invariant: no row refers to a merged row once synced (SC-003), checked in
   `tests/sync_model/world.rs`.

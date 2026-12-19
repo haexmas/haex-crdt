@@ -25,7 +25,8 @@ pub struct World {
     push_cursor: Vec<Option<String>>,
     pull_cursor: Vec<usize>,
     /// The HLC of every value a local write made, recorded after each write,
-    /// and of every `UNIQUE` clear a store wrote, recorded after it applied.
+    /// and of every `UNIQUE` clear and merge record a store wrote, recorded
+    /// after it applied.
     pub written: HashSet<String>,
     /// Every `UNIQUE` clear a store wrote: the note's row key and the HLC.
     pub cleared: HashSet<(usize, String, String)>,
@@ -45,13 +46,29 @@ impl World {
 
     /// Records the clears `replica` wrote, also as written HLCs. Ignore NULL
     /// slugs from user writes: their HLCs are already in `written`; a
-    /// conflict clear has a fresh HLC when it is first seen.
+    /// conflict clear has a fresh HLC when it is first seen. Records the
+    /// HLCs of its merge records too.
     fn record_clears(&mut self, replica: usize) {
         for (row, hlc) in self.replicas[replica].clears() {
             if self.written.insert(hlc.clone()) {
                 self.cleared.insert((replica, row, hlc));
             }
         }
+        self.written.extend(self.replicas[replica].merge_records());
+    }
+
+    /// What breaks SC-003 of spec 011 on any replica: a note that still
+    /// refers to a contact merged away.
+    pub fn references_to_merged_rows(&self) -> Vec<String> {
+        let mut broken = Vec::new();
+        for (index, replica) in self.replicas.iter().enumerate() {
+            for (note, contact) in replica.references_to_merged() {
+                broken.push(format!(
+                    "replica {index}: note {note} refers to merged contact {contact}"
+                ));
+            }
+        }
+        broken
     }
 
     /// What breaks SC-002 of spec 011 on any replica: a clear whose
