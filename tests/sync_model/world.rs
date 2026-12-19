@@ -43,13 +43,14 @@ impl World {
         }
     }
 
-    /// Records the clears `replica` wrote, also as written HLCs. Its own
-    /// `NULL` slugs include those a local write set, whose HLCs `written`
-    /// holds since the write; a clear's HLC is new when it is first seen.
+    /// Records the clears `replica` wrote, also as written HLCs. Ignore NULL
+    /// slugs from user writes: their HLCs are already in `written`; a
+    /// conflict clear has a fresh HLC when it is first seen.
     fn record_clears(&mut self, replica: usize) {
         for (row, hlc) in self.replicas[replica].clears() {
-            self.written.insert(hlc.clone());
-            self.cleared.insert((row, hlc));
+            if self.written.insert(hlc.clone()) {
+                self.cleared.insert((row, hlc));
+            }
         }
     }
 
