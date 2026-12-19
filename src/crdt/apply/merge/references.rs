@@ -117,11 +117,14 @@ pub(super) fn rewrite_references(
     moved: &mut Moved,
 ) -> Result<Vec<MovedRow>> {
     let mut moved_rows = Vec::new();
-    for fk in foreign_keys.iter().filter(|fk| fk.parent == parent) {
+    for fk in foreign_keys
+        .iter()
+        .filter(|fk| fk.parent.eq_ignore_ascii_case(parent))
+    {
         let values: Vec<JsonValue> = fk
             .to
             .iter()
-            .filter_map(|c| merged.get(c).cloned())
+            .filter_map(|c| key_value(merged, c).cloned())
             .collect();
         if values.len() != fk.to.len() || !is_safe_identifier(&fk.child) {
             continue;
@@ -180,45 +183,58 @@ fn point_row_at(
     let mut target = key.clone();
     let mut in_place: Vec<(String, JsonValue)> = Vec::new();
     for (from, to) in fk.from.iter().zip(&fk.to) {
-        let Some(value) = parent.get(to) else {
+        let Some(value) = key_value(parent, to) else {
             continue;
         };
-        if key.contains_key(from) {
-            target.insert(from.clone(), value.clone());
+        let Some(column) = schema
+            .iter()
+            .find(|column| column.name.eq_ignore_ascii_case(from))
+        else {
+            continue;
+        };
+        if key_value(key, from).is_some() {
+            target.insert(column.name.clone(), value.clone());
         } else {
-            in_place.push((from.clone(), value.clone()));
+            in_place.push((column.name.clone(), value.clone()));
         }
     }
-    let moved_row = if target == *key {
-        None
-    } else {
-        absorb(tx, &fk.child, key, &target, moved)?;
-        Some((fk.child.clone(), key.clone(), target.clone()))
-    };
-    if in_place.is_empty() {
-        return Ok(moved_row);
+    // Rewrite the source before absorbing it. Otherwise a newer destination
+    // value can win `absorb` and then be overwritten by this FK rewrite while
+    // retaining the destination's older HLC.
+    if !in_place.is_empty() {
+        let Some((where_clause, pk_values)) = build_pk_where_from_map(key) else {
+            return Ok(None);
+        };
+        let Some((row_hlc, _)) = fetch_existing_hlcs(tx, &fk.child, &where_clause, &pk_values)?
+        else {
+            return Ok(None);
+        };
+        let values: Vec<JsonValue> = in_place.iter().map(|(_, v)| v.clone()).collect();
+        let cells: Vec<_> = in_place
+            .iter()
+            .map(|(c, _)| c.clone())
+            .zip(ValueConverter::convert_params(&values)?)
+            .collect();
+        let row_key = canonical(&schema, key)?;
+        let row = LocalRow {
+            table_name: &fk.child,
+            row_key: &row_key,
+            where_clause: &where_clause,
+            pk_values: &pk_values,
+            row_hlc: &row_hlc,
+            has_sigs_column: schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN),
+        };
+        write_local_cells(tx, writer.signer, &row, &cells, writer.stamp)?;
     }
-    let Some((where_clause, pk_values)) = build_pk_where_from_map(&target) else {
-        return Ok(moved_row);
-    };
-    let Some((row_hlc, _)) = fetch_existing_hlcs(tx, &fk.child, &where_clause, &pk_values)? else {
-        return Ok(moved_row);
-    };
-    let values: Vec<JsonValue> = in_place.iter().map(|(_, v)| v.clone()).collect();
-    let cells: Vec<_> = in_place
-        .iter()
-        .map(|(c, _)| c.clone())
-        .zip(ValueConverter::convert_params(&values)?)
-        .collect();
-    let row_key = canonical(&schema, &target)?;
-    let row = LocalRow {
-        table_name: &fk.child,
-        row_key: &row_key,
-        where_clause: &where_clause,
-        pk_values: &pk_values,
-        row_hlc: &row_hlc,
-        has_sigs_column: schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN),
-    };
-    write_local_cells(tx, writer.signer, &row, &cells, writer.stamp)?;
-    Ok(moved_row)
+    if target == *key {
+        return Ok(None);
+    }
+    absorb(tx, &fk.child, key, &target, moved)?;
+    Ok(Some((fk.child.clone(), key.clone(), target)))
+}
+
+fn key_value<'a>(key: &'a Key, column: &str) -> Option<&'a JsonValue> {
+    key.iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(column))
+        .map(|(_, value)| value)
 }
