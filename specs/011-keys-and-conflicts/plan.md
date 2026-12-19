@@ -9,7 +9,7 @@
 Lift the single-id-column key rule, so a synced table is keyed by what identifies it, references included. Replace the
 two outcomes of a `UNIQUE` collision that lose data or never converge with three that need no consumer code: identity
 in the key merges by LWW; a `_merge` index merges two rows into the one with the smaller key, moving references and
-redirecting late changes; any other `UNIQUE` index clears the older claim as in spec 004 and records the displaced
+deleting the merged row through the delete log; any other `UNIQUE` index clears the older claim as in spec 004 and records the displaced
 values as a conflict in a synced, crate-owned table, read and resolved only by naming tables. Setup refuses indexes no
 rule can resolve. Hiding keys from a sync server stays with the transport.
 
@@ -23,7 +23,7 @@ cell's own HLC and re-sign it locally; key conflicts by the displaced claim so d
 
 **Primary Dependencies**: rusqlite 0.40 (bundled SQLite), serde_json, uuid; proptest for the sync model
 
-**Storage**: SQLite; two new crate migrations (`0007_conflicts`, `0008_merged_rows`)
+**Storage**: SQLite; one new crate migration (`0007_conflicts`)
 
 **Testing**: `cargo test --all-features`; unit tests beside the code, store-level tests in `src/database/tests/`, the
 property-based sync model in `tests/sync_model/`
@@ -33,7 +33,7 @@ property-based sync model in `tests/sync_model/`
 **Project Type**: library
 
 **Performance Goals**: no measurable cost on applies without collisions: index metadata is read only after a `UNIQUE`
-failure, as today; merge records are loaded once per apply, like the delete shadow map
+failure, as today
 
 **Constraints**: every store converges whatever the delivery order (sync model); no source file over 500 lines;
 last-writer-wins ordering of cells never changes because of a merge
@@ -66,7 +66,7 @@ Re-check after Phase 1: unchanged. No violations, so Complexity Tracking stays e
   ordering (research R3).
 - `build_pk_where_from_map` (`src/crdt/apply/grouping.rs`): composite-key `WHERE` clause.
 - `discover_crdt_tables` (`src/db/init.rs:42`): makes the two new crate tables synced and triggered without new code.
-- `CRATE_MIGRATIONS` (`src/db/migrations/bootstrap.rs:34`): gains `0007_conflicts` and `0008_merged_rows`.
+- `CRATE_MIGRATIONS` (`src/db/migrations/bootstrap.rs:34`): gains `0007_conflicts`.
 - `sign_stored_columns` (`src/crdt/sign/commit.rs:48`), `resend::queue_local_write`,
   `HlcService::timestamp_after_and_persist`: signing, queueing and stamping of own writes.
 - `paginate_changes` (`src/crdt/scanner/paginate.rs:62`): keeps the clear and its conflict in one group through their
@@ -83,13 +83,13 @@ Re-check after Phase 1: unchanged. No violations, so Complexity Tracking stays e
 - `resolve` (`src/crdt/apply/unique.rs:71`): gains the merge branch and tells clear from merge. Caller:
   `src/crdt/apply/phase.rs:151`.
 - `clear_and_stamp` / `stamp_cleared` (`src/crdt/apply/unique.rs:142`): the "write cells as this store's own write"
-  part goes to `src/crdt/apply/local_write.rs`, shared by clear, conflict record, merge record and re-signing. Caller:
+  part goes to `src/crdt/apply/local_write.rs`, shared by clear, conflict record, merge writes and re-signing. Caller:
   `src/crdt/apply/phase.rs:166`.
 - `ApplyOutcome` / `ApplyReport` (`src/crdt/apply/report.rs`): `conflicts` and `merged`.
-- `is_crate_table` (`src/database/guard.rs:232`): both new tables.
+- `is_crate_table` (`src/database/guard.rs:232`): the conflict table.
 - `propagate_deleted_rows_to_target_tables` / `load_delete_shadow_map` (`src/crdt/apply/delete_propagation.rs`): the
-  pattern the merge fan-out and redirect follow; the delete log itself is unchanged, and the redirect runs before the
-  delete shadow check (`src/crdt/apply/row.rs:147`).
+  a merge deletes the merged row through the unchanged delete log, and receivers move references before propagating
+  the delete (revised 2026-12-19: no merge record and no redirect, research R4).
 - Sync model (`tests/sync_model/schema.rs`, `world.rs`): a composite-key join table, a `_merge` index, conflict and
   reference invariants.
 
@@ -97,7 +97,7 @@ Re-check after Phase 1: unchanged. No violations, so Complexity Tracking stays e
 
 - `src/crdt/apply/conflict.rs`: write a conflict with the clear; find conflicts newly open after an apply. Candidates
   looked at: the clear in `unique.rs` writes only the losing row; `crdt/hold` stores groups, not data.
-- `src/crdt/apply/merge.rs`: merge, fan-out, redirect. No code merges rows today.
+- `src/crdt/apply/merge.rs`: merge: move cells, rewrite references, delete the merged row. No code merges rows today.
 - `src/database/conflicts.rs`: `Database::conflicts` and `resolve_conflict`, shaped like `src/database/held.rs`.
 
 ## Project Structure
@@ -126,15 +126,14 @@ src/
 │       ├── unique.rs               # collision dispatch: clear or merge
 │       ├── local_write.rs          # stamp, sign, queue own writes
 │       ├── conflict.rs             # conflict records, newly opened conflicts
-│       ├── merge.rs                # merge, fan-out, redirect
+│       ├── merge.rs                # merge: cells, references, delete
 │       └── report.rs               # merged, conflicts
 ├── database/
 │   ├── conflicts.rs                # read and resolve, filtered by tables
-│   └── guard.rs                    # new crate tables
+│   └── guard.rs                    # conflict table
 ├── db/migrations/sql/
-│   ├── 0007_conflicts.sql
-│   └── 0008_merged_rows.sql
-└── table_names.rs / crdt/columns.rs  # the two table names
+│   └── 0007_conflicts.sql
+└── table_names.rs / crdt/columns.rs  # the conflict table name
 tests/sync_model/                   # extended schema and invariants
 README.md                           # three cases, setup rule, transport note
 ```
