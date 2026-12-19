@@ -7,6 +7,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0](https://github.com/haexmas/haex-crdt/compare/v0.6.8...v0.7.0) - 2026-12-19
+
+### Added
+
+- *(apply)* [**breaking**] report the conflicts an apply opens
+- *(database)* [**breaking**] read and resolve conflicts by the tables named
+- *(apply)* record the values a unique clear displaces as a conflict
+- *(sync)* add the haex_conflicts crate table
+- *(setup)* [**breaking**] refuse UNIQUE indexes no rule can resolve
+- *(setup)* [**breaking**] accept primary keys of several columns and foreign-key key columns
+
+### Fixed
+
+- *(sync)* restamp conflicts with later clears
+- *(sync)* preserve conflict delivery grouping
+- *(sync)* preserve displaced conflict snapshots
+- *(guard)* deny guarded reads of the conflict log
+- *(review)* address setup and sync design findings
+- *(setup)* check UNIQUE indexes in the write that creates them
+
+### Other
+
+- *(sync)* scope clear matching per replica
+- *(sync)* distinguish clears from null writes
+- *(sync)* match full-scan and resend groups
+- *(sync)* assert conflict pair delivery
+- *(readme)* describe the conflict log and its guard rule
+- *(sync)* check that no value a unique clear displaces is lost
+- *(readme)* describe composite keys and the unique index rule
+- *(sync)* add a join table keyed by two foreign keys to the sync model
+- *(apply)* draw the store's own writes during apply out of the UNIQUE clear
+- *(apply)* read UNIQUE indexes in one place for setup and apply
+- *(setup)* move the key rules into their own module
+- *(specs)* close analysis findings on merges and conflicts
+- *(specs)* break natural keys, merge indexes and conflicts into tasks
+- *(specs)* plan natural keys, merge indexes and a conflict table
+- *(specs)* specify natural keys, merge indexes and a conflict table
+
 ## [0.6.8](https://github.com/haexmas/haex-crdt/compare/v0.6.7...v0.6.8) - 2026-12-17
 
 ### Fixed
