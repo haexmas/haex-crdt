@@ -58,6 +58,18 @@ its survivor (following chains), and a value of a foreign-key column naming a me
 snapshot of the merge records loaded once per apply, as `load_delete_shadow_map` does for deletes, and runs before the
 delete shadow check.
 
+A late change is verified against its row key and values as they arrived (preflight, before the transaction); the
+rewrite comes after, and the rewritten cell is re-signed by this store under the HLC it carried.
+
+A foreign key is rewritten as a whole: all `pragma_foreign_key_list` rows of one `id` together, `to` `NULL` meaning the
+parent's key. A foreign key whose `to` columns are the merge index's own columns needs no rewrite: both rows hold equal
+values there.
+
+A merge record cannot apply on a store where the survivor row has not arrived yet (its cells travel under their own
+HLCs, not with the record), nor on a store whose policy offers no `local_signer` (it could not sign the moved cells).
+There the record's group goes to the apply policy as a constraint, `SignatureApplyPolicy` holds it, and the ordinary
+retry applies it once the survivor is there. This reuses the hold of spec 002; nothing new waits elsewhere.
+
 **Rationale**: Stamping moved cells with a new HLC would let an old value beat a newer write that another store made to
 the survivor meanwhile (spec FR-007 was corrected for this). Every store derives the same result from the same record and
 the same HLCs, so the fan-out need not ship anything but the record. Removing the merged row without a tombstone avoids
