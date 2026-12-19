@@ -11,9 +11,10 @@
 //! store wrote is decided by LWW ([`super::unique`]). Only a write that
 //! still fails goes to [`ApplyPolicy::on_constraint`]. NOT NULL and CHECK
 //! depend on the row alone and go to the hook at once. A collision on a
-//! merge index instead merges the two rows ([`super::merge`]), and a write
+//! merge index instead merges the two rows ([`super::merge`]). A write
 //! that cannot follow a merge yet (no local signer, survivor not here) is
-//! refused as a UNIQUE collision.
+//! refused as a UNIQUE collision and tried once more after every other
+//! write of the phase, which can bring its survivor.
 //!
 //! Within a phase no other group writes the same row, so a retried write
 //! carries the same LWW decision it was planned with.
@@ -76,6 +77,9 @@ struct Refused<'g> {
     plan: PlannedWrite<'g>,
     error: rusqlite::Error,
     kind: ConstraintKind,
+    /// Refused by a merge, not by SQLite: it waits for its survivor, which
+    /// a collision resolved later in the phase can bring.
+    waits_for_merge: bool,
 }
 
 /// Plans and writes every group of one phase; see the module docs.
@@ -126,6 +130,9 @@ pub(super) fn run_phase<'g>(
         }
     }
 
+    let (waiting, refused): (Vec<_>, Vec<_>) = refused
+        .into_iter()
+        .partition(|refused| refused.waits_for_merge);
     for refused in refused {
         let refused = match refused.kind {
             ConstraintKind::Unique => resolve_unique(
@@ -140,7 +147,24 @@ pub(super) fn run_phase<'g>(
             )?,
             _ => Some(refused),
         };
-        if let Some(Refused { plan, error, kind }) = refused {
+        if let Some(Refused {
+            plan, error, kind, ..
+        }) = refused
+        {
+            report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
+        }
+    }
+    // Written last: a collision resolved above may have brought the
+    // survivor, or merged the same rows here, so the write is planned again.
+    for Refused { mut plan, .. } in waiting {
+        if !merge::replan(tx, &mut plan, outcome)? {
+            continue;
+        }
+        let attempted = attempt(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
+        if let Some(Refused {
+            plan, error, kind, ..
+        }) = attempted.refused()
+        {
             report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
         }
     }
@@ -256,7 +280,7 @@ fn attempt<'g>(
 }
 
 /// [`attempt`], handing back the plan of a write that landed. A write a
-/// merge does not let land yet goes to the policy as a UNIQUE violation.
+/// merge does not let land yet comes back refused as a UNIQUE violation.
 fn attempt_inner<'g>(
     tx: &Transaction<'_>,
     policy: &mut dyn ApplyPolicy,
@@ -267,16 +291,13 @@ fn attempt_inner<'g>(
     holds: &mut Vec<RowHold>,
 ) -> Result<(Attempt<'g>, Option<PlannedWrite<'g>>)> {
     if let Some(error) = merges.blocked(tx, policy.local_signer().is_some(), &plan)? {
-        report_refused(
-            tx,
-            policy,
-            &plan,
+        let refused = Refused {
+            plan,
             error,
-            ConstraintKind::Unique,
-            outcome,
-            holds,
-        )?;
-        return Ok((Attempt::Reported, None));
+            kind: ConstraintKind::Unique,
+            waits_for_merge: true,
+        };
+        return Ok((Attempt::Refused(Box::new(refused)), None));
     }
     let written = if plan.exists {
         write_update(
@@ -330,7 +351,12 @@ fn attempt_inner<'g>(
     rollback_row_savepoint(tx)?;
     if matches!(kind, ConstraintKind::Unique | ConstraintKind::PrimaryKey) {
         return Ok((
-            Attempt::Refused(Box::new(Refused { plan, error, kind })),
+            Attempt::Refused(Box::new(Refused {
+                plan,
+                error,
+                kind,
+                waits_for_merge: false,
+            })),
             None,
         ));
     }
