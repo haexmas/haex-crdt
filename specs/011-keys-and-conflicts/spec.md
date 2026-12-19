@@ -84,27 +84,31 @@ different values in a non-key column; after exchanging changes both hold one row
 
 A contacts table keys a contact by a random id and declares `UNIQUE (email)` as `contacts_email_merge`. Two devices,
 offline, each create a contact for the same email address and attach notes to it. After syncing, every device holds
-one contact for that address, with the newer value of each field, and every note points at it. A device that edits the
-merged contact afterwards, not yet knowing of the merge, has its edit land on the surviving contact.
+one contact for that address, with the newer value of each field, and every note points at it. A device that edited the
+merged contact, not yet knowing of the merge, merges it itself once the surviving contact reaches it, so its edit and its
+notes land on the survivor.
 
 **Why this priority**: It is the merge of "entries that are actually the same" that the review asked for, and it needs
 no decision from the user.
 
 **Independent Test**: Two stores each insert a contact with the same email and a note referring to it. After exchanging
-changes, both hold one contact, both notes refer to it, and a later edit sent to the merged contact's key changes the
-survivor.
+changes, both hold one contact and both notes refer to it. A third store that edited the merged contact and added a
+note to it before it learned of the merge ends with its edit and its note on the survivor.
 
 **Acceptance Scenarios**:
 
 1. **Given** two rows colliding on a merge index, **When** a store applies the collision, **Then** it keeps the survivor,
-   gives each of its cells the newer of the two rows' values, and removes the merged row.
+   gives each of its cells the newer of the two rows' values, and deletes the merged row as an ordinary delete.
 2. **Given** rows of any synced table that refer to the merged row, **When** the merge is applied, **Then** they refer to
-   the survivor.
-3. **Given** a change to the merged row that arrives after the merge, also on a store that learned of the merge only from
-   another store, **When** it is applied, **Then** it applies to the survivor and does not bring the merged row back.
+   the survivor, before the merged row is deleted.
+3. **Given** a store that changed the merged row or added a reference to it before it learned of the merge, **When** the
+   survivor reaches it, **Then** it merges the two rows itself, so its newer cells and its references land on the
+   survivor.
 4. **Given** any order and batch boundaries in which the stores receive the two rows and each other's merges, **When**
    they have exchanged everything, **Then** every store holds the same survivor with the same cells.
 5. **Given** a merge, **When** it is applied, **Then** no conflict is recorded.
+6. **Given** a merged row's key, **When** a row is created under it after the merge, **Then** it is a new row on every
+   store, and merges again only if it collides again.
 
 ---
 
@@ -196,21 +200,24 @@ error naming table and index; the same index named `..._merge`, or with one null
   row and merge cell by cell.
 - **A merge across two merge indexes.** Rows that collide on two merge indexes at once merge once; the survivor is the
   same whichever index is resolved first.
-- **A chain of merges.** A row merged into a row that is itself merged later ends in the final survivor; a late change to
-  either merged row lands there.
+- **A chain of merges.** A row merged into a row that is itself merged later ends in the final survivor; each merge is
+  an ordinary merge of two rows.
 - **A merge index with nullable columns.** `NULL`s never collide, so a row with `NULL` in the index merges with nothing.
 - **A survivor deleted concurrently.** A merge that meets a delete of its survivor follows the delete and resurrection
   rules that apply to the survivor's cells; the merged row does not come back.
 - **Equal claim HLCs.** As in spec 004, a collision on an index that is not a merge index, whose claims carry the same
   HLC, cannot be ordered; the group is held and visible in the held groups, and no conflict is recorded. A merge does
   not depend on claim HLCs (the key decides), so equal claims merge.
-- **A merge record before its survivor.** A store that receives a merge record before the survivor row holds the record
-  until the survivor arrives, then applies it.
+- **A late change to a merged row.** It follows the delete and resurrection rules of the merged row's delete. A store
+  that still holds the merged row merges it itself when the survivor arrives (scenario 3); a change newer than the
+  delete brings the row back, and if it still collides, it merges again. A reference to the merged row that no store
+  holding the merged row knows of behaves as a reference to any deleted row.
+- **A key reused after a merge.** The merged row's key is an ordinary deleted key; a row created under it later is a new
+  row on every store.
 - **A conflict whose table is dropped.** Its conflicts stay readable by naming the table, and can be resolved.
 - **Replay.** Receiving the older claim again after its clear opens no conflict: its cells are older than the clear.
 - **A store without a signer of its own.** As in spec 004, it clears nothing, merges nothing, records no conflict; the
-  collision goes to the apply policy. A merge record it receives would need its signature on the cells it moves, so that
-  record goes to the apply policy too.
+  collision goes to the apply policy.
 
 ## Requirements *(mandatory)*
 
@@ -235,15 +242,19 @@ error naming table and index; the same index named `..._merge`, or with one null
 
 - **FR-004**: When a remote write collides on a merge index after the in-call retries, the store MUST merge the two rows:
   the survivor is the row whose key is the smaller under one ordering of key values that every store computes alike; each
-  cell of the survivor gets the newer of the two rows' values for that column; the merged row is removed.
-- **FR-005**: The merge MUST move every reference to the merged row, in any synced table whose foreign key declares it,
-  to the survivor.
-- **FR-006**: A change to a merged row that arrives after the merge MUST apply to its survivor, on every store, also on a
-  store that learned of the merge only from another store's changes. It MUST NOT bring the merged row back.
-- **FR-007**: A cell a merge moves to the survivor or rewrites (a moved reference, a redirected late change) MUST keep
-  the HLC it carried, so last-writer-wins orders it as before, and MUST be signed by the store that writes it, since its
-  row or value changed. The record of the merge itself MUST be a write of the merging store, stamped, signed and shipped
-  by the next scan like the clear of spec 004.
+  cell of the survivor gets the newer of the two rows' values for that column; the merged row is then deleted as an
+  ordinary delete of the merging store, through the delete log.
+- **FR-005**: Before the merged row is deleted, the merge MUST move every reference to it, in any synced table whose
+  foreign key declares it, to the survivor. The moved references and the delete MUST travel in one group, so a store
+  that applies the group moves the references before it deletes.
+- **FR-006**: The crate MUST keep no alias from a merged key to its survivor. A change to a merged row that arrives after
+  the merge follows the delete and resurrection rules of that delete; a store that still holds the merged row when the
+  survivor reaches it merges the two itself (FR-004, FR-005). A row created under a merged key after the merge is a new
+  row.
+- **FR-007**: A cell a merge moves to the survivor MUST keep the HLC it carried, so last-writer-wins orders it as before,
+  and MUST be signed by the store that writes it and shipped again. A moved reference, a row whose key moves with a
+  reference, and the delete of the merged row MUST be new writes of the merging store, stamped, signed and shipped by
+  the next scan like the clear of spec 004.
 - **FR-008**: A merge MUST NOT record a conflict.
 
 **Conflicts**
@@ -279,7 +290,6 @@ error naming table and index; the same index named `..._merge`, or with one null
 - **Conflict**: table, index, key of the row that lost, key of the row that kept the value, the displaced values with
   their HLCs and signatures, and whether it is resolved. One per collision of one row on one index.
 - **Merge index**: a `UNIQUE` index named `..._merge`; its collisions merge rows instead of opening conflicts.
-- **Merge record**: what lets a store send a late change of a merged row to its survivor; it travels like any change.
 
 ## Success Criteria *(mandatory)*
 
