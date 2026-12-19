@@ -73,6 +73,22 @@ pub enum Op {
         owner: usize,
         hash: usize,
     },
+    /// Joins note `note` and tag `tag` if both exist here (the foreign keys
+    /// hold locally) and the pair is not joined yet.
+    Join {
+        note: usize,
+        tag: usize,
+        label: Option<usize>,
+    },
+    SetJoinLabel {
+        note: usize,
+        tag: usize,
+        label: Option<usize>,
+    },
+    Unjoin {
+        note: usize,
+        tag: usize,
+    },
 }
 
 fn text(values: &[&str], index: usize) -> Value {
@@ -100,6 +116,7 @@ impl Op {
         let note = |id: usize| text(&IDS, id);
         let tag = |id: usize| text(&TAG_IDS, id);
         let attachment = |owner: usize, hash: usize| vec![note(owner), blob(&HASHES, hash)];
+        let join = |on: usize, by: usize| vec![note(on), tag(by)];
         let with = |mut key: Vec<Value>, value: Value| {
             key.push(value);
             key
@@ -159,6 +176,29 @@ impl Op {
                 "DELETE FROM attachments WHERE owner = ?1 AND hash = ?2",
                 attachment(owner, hash),
             ),
+            Op::Join {
+                note: on,
+                tag: by,
+                label,
+            } => (
+                "INSERT INTO note_tags (note_id, tag_id, label) SELECT ?1, ?2, ?3 \
+                 WHERE EXISTS (SELECT 1 FROM notes WHERE id = ?1) \
+                 AND EXISTS (SELECT 1 FROM tags WHERE id = ?2) \
+                 ON CONFLICT(note_id, tag_id) DO NOTHING",
+                with(join(on, by), optional_text(&LABELS, label)),
+            ),
+            Op::SetJoinLabel {
+                note: on,
+                tag: by,
+                label,
+            } => (
+                "UPDATE note_tags SET label = ?3 WHERE note_id = ?1 AND tag_id = ?2",
+                with(join(on, by), optional_text(&LABELS, label)),
+            ),
+            Op::Unjoin { note: on, tag: by } => (
+                "DELETE FROM note_tags WHERE note_id = ?1 AND tag_id = ?2",
+                join(on, by),
+            ),
         }
     }
 }
@@ -172,6 +212,7 @@ pub fn op() -> impl Strategy<Value = Op> {
     let label = 0..LABELS.len();
     let hash = 0..HASHES.len();
     let body = proptest::option::of(0..BODIES.len());
+    let join_label = proptest::option::of(0..LABELS.len());
     prop_oneof![
         3 => (id.clone(), title.clone(), n.clone()).prop_map(|(id, title, n)| Op::Insert { id, title, n }),
         1 => (id.clone(), title.clone()).prop_map(|(id, title)| Op::Upsert { id, title }),
@@ -181,9 +222,12 @@ pub fn op() -> impl Strategy<Value = Op> {
         2 => id.clone().prop_map(|id| Op::Delete { id }),
         2 => (tag.clone(), id.clone(), label.clone()).prop_map(|(id, note, label)| Op::Tag { id, note, label }),
         2 => (tag.clone(), label).prop_map(|(id, label)| Op::Relabel { id, label }),
-        1 => tag.prop_map(|id| Op::Untag { id }),
+        1 => tag.clone().prop_map(|id| Op::Untag { id }),
         2 => (id.clone(), hash.clone(), body.clone()).prop_map(|(owner, hash, body)| Op::Attach { owner, hash, body }),
         2 => (id.clone(), hash.clone(), body).prop_map(|(owner, hash, body)| Op::SetBody { owner, hash, body }),
-        1 => (id, hash).prop_map(|(owner, hash)| Op::Detach { owner, hash }),
+        1 => (id.clone(), hash).prop_map(|(owner, hash)| Op::Detach { owner, hash }),
+        2 => (id.clone(), tag.clone(), join_label.clone()).prop_map(|(note, tag, label)| Op::Join { note, tag, label }),
+        2 => (id.clone(), tag.clone(), join_label).prop_map(|(note, tag, label)| Op::SetJoinLabel { note, tag, label }),
+        1 => (id, tag).prop_map(|(note, tag)| Op::Unjoin { note, tag }),
     ]
 }
