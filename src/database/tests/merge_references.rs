@@ -1,12 +1,11 @@
 //! What refers to a merged row follows it to the survivor (spec 011, US2):
 //! a join row keyed by the merged row moves to the survivor's key and merges
 //! with a row already there, a chain of merges ends in the last survivor,
-//! a row written later against the merged row points at the survivor, and a
-//! two-column foreign key is rewritten in both columns.
+//! a row a store that still held the merged row wrote against it points at
+//! the survivor, and a two-column foreign key is rewritten in both columns.
 
-use super::merge_rows::{count, exchange, open, own_changes, query, CONTACTS, NOTES};
+use super::merge_rows::{exchange, merge_deletes, open, own_changes, query, CONTACTS, NOTES};
 use super::unique_conflict::{apply, nothing_held, write};
-use crate::crdt::columns::MERGED_ROWS_TABLE;
 
 const TAGS: (&str, &str) = (
     "0003_tags",
@@ -71,6 +70,59 @@ fn a_join_row_moves_to_the_survivor_key_and_merges_with_the_row_there() {
             [row(&["n", "ta", "second"])],
             "one join row under the survivor's key, with the newer label"
         );
+        assert_eq!(
+            strings(
+                store,
+                "SELECT row_pks, merged_into FROM haex_deleted_rows \
+                 WHERE table_name = 'note_tags'"
+            ),
+            [row(&[
+                r#"{"note_id":"n","tag_id":"tb"}"#,
+                r#"{"note_id":"n","tag_id":"ta"}"#
+            ])],
+            "the row at the old key is merged away in turn"
+        );
+    }
+    nothing_held(&[&first, &second]);
+}
+
+#[test]
+fn a_join_row_moved_onto_a_key_deleted_later_stays_deleted() {
+    let (first, second) = (
+        open(&[CONTACTS, NOTES, TAGS]),
+        open(&[CONTACTS, NOTES, TAGS]),
+    );
+    write(
+        &first,
+        "INSERT INTO notes (id, body) VALUES ('n', 'shared')",
+    );
+    apply(&second, own_changes(&first));
+    write(&second, "INSERT INTO tags (id, name) VALUES ('tb', 'red')");
+    write(
+        &second,
+        "INSERT INTO note_tags (note_id, tag_id, label) VALUES ('n', 'tb', 'second')",
+    );
+    write(&first, "INSERT INTO tags (id, name) VALUES ('ta', 'red')");
+    write(
+        &first,
+        "INSERT INTO note_tags (note_id, tag_id, label) VALUES ('n', 'ta', 'first')",
+    );
+    // Newer than the join row the merge moves onto this key.
+    write(&first, "DELETE FROM note_tags WHERE tag_id = 'ta'");
+
+    apply(&second, own_changes(&first));
+
+    assert_eq!(
+        strings(&second, "SELECT note_id, tag_id FROM note_tags"),
+        Vec::<Vec<Option<String>>>::new()
+    );
+    exchange(&[&first, &second]);
+
+    for store in [&first, &second] {
+        assert_eq!(
+            strings(store, "SELECT note_id, tag_id FROM note_tags"),
+            Vec::<Vec<Option<String>>>::new()
+        );
     }
     nothing_held(&[&first, &second]);
 }
@@ -99,7 +151,8 @@ fn a_chain_of_merges_ends_in_the_last_survivor() {
         s3,
         "INSERT INTO contacts (id, email, phone) VALUES ('a', 'two@example.org', '1')",
     );
-    // Made by a store that has heard of no merge, delivered last.
+    // Made by a store that still holds `c` and has heard of no merge,
+    // delivered last.
     write(s2, "UPDATE contacts SET name = 'late' WHERE id = 'c'");
     let late: Vec<_> = own_changes(s2)
         .into_iter()
@@ -111,10 +164,6 @@ fn a_chain_of_merges_ends_in_the_last_survivor() {
     exchange(&[s1, s3]);
     apply(s3, late);
 
-    assert_eq!(
-        strings(s3, "SELECT id, name FROM contacts"),
-        [row(&["a", "late"])]
-    );
     exchange(&[s1, s2, s3]);
     for store in &stores {
         assert_eq!(
@@ -125,7 +174,16 @@ fn a_chain_of_merges_ends_in_the_last_survivor() {
             strings(store, "SELECT id, contact_id FROM notes"),
             [row(&["nc", "a"])]
         );
-        assert_eq!(count(store, MERGED_ROWS_TABLE), 2);
+        let mut deletes = merge_deletes(store);
+        deletes.dedup();
+        assert_eq!(
+            deletes,
+            [
+                [r#"{"id":"b"}"#, r#"{"id":"a"}"#],
+                [r#"{"id":"c"}"#, r#"{"id":"b"}"#]
+            ],
+            "every store that held both rows of a merge logs its delete"
+        );
     }
     nothing_held(&[s1, s2, s3]);
 }
@@ -151,12 +209,7 @@ fn a_row_written_later_against_the_merged_row_points_at_the_survivor() {
     write(s3, "INSERT INTO notes (id, contact_id) VALUES ('n', 'b')");
 
     exchange(&[s1, s2]);
-    apply(s1, own_changes(s3));
 
-    assert_eq!(
-        strings(s1, "SELECT id, contact_id FROM notes"),
-        [row(&["n", "a"])]
-    );
     exchange(&[s1, s2, s3]);
     for store in &stores {
         assert_eq!(strings(store, "SELECT id FROM contacts"), [row(&["a"])]);

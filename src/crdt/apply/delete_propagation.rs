@@ -8,6 +8,10 @@
 //! semantics so a row that was inserted or updated *after* the delete does
 //! not vanish (see [`should_propagate_delete`]).
 //!
+//! A merge's delete names the survivor in `merged_into` (spec 011). It
+//! propagates after the round's other writes, so the survivor shipped with
+//! it is here, and a row it deletes is first merged into that survivor.
+//!
 //! The mirror problem — an insert arriving *after* a shadowing delete —
 //! is handled at the insert site via [`insert_suppressed_by_deletes`] so
 //! the shadow decision uses a preloaded snapshot rather than a per-insert
@@ -18,7 +22,9 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::{
+    COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN, MERGED_INTO_COLUMN,
+};
 use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, HlcService};
 use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
@@ -29,6 +35,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
+use super::merge::Merges;
 use super::report::{ApplyOutcome, ApplyReport};
 use super::resurrect::{columns_to_resend, newest_shipped_hlc, shipped_columns, shipped_hlcs};
 use super::row::fetch_existing_hlcs;
@@ -139,27 +146,36 @@ pub fn insert_suppressed_by_deletes(
 /// `delivery` is the one delivery HLC every row this apply keeps is queued
 /// for resend under; the first kept row creates it, and a later call of the
 /// same apply reuses it.
-pub fn propagate_deleted_rows_to_target_tables(
+///
+/// A winning delete whose entry names a survivor (`merged_into`, spec 011)
+/// first merges the row into the survivor if this store can sign
+/// (`can_merge`) and holds the survivor ([`Merges::merge_on_delete`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn propagate_deleted_rows_to_target_tables(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
     delete_log_ids: &HashSet<String>,
     delivery: &mut Option<String>,
+    merges: &mut Merges,
+    can_merge: bool,
     report: &mut ApplyReport,
 ) -> crate::error::Result<()> {
     for id in delete_log_ids {
         let entry = tx.query_row(
             &format!(
-                "SELECT table_name, row_pks, {HLC_TIMESTAMP_COLUMN} FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1"
+                "SELECT table_name, row_pks, {HLC_TIMESTAMP_COLUMN}, {MERGED_INTO_COLUMN} \
+                 FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1"
             ),
             params![id],
             |row| {
                 let table_name: String = row.get(0)?;
                 let row_pks: String = row.get(1)?;
                 let delete_hlc: Option<String> = row.get(2)?;
-                Ok((table_name, row_pks, delete_hlc))
+                let merged_into: Option<String> = row.get(3)?;
+                Ok((table_name, row_pks, delete_hlc, merged_into))
             },
         );
-        let (target_table, row_pks_json, delete_hlc) = match entry {
+        let (target_table, row_pks_json, delete_hlc, merged_into) = match entry {
             Ok(r) => r,
             Err(rusqlite::Error::QueryReturnedNoRows) => continue,
             Err(e) => return Err(e.into()),
@@ -269,12 +285,37 @@ pub fn propagate_deleted_rows_to_target_tables(
             continue;
         }
 
+        if let Some(survivor) = merged_into.filter(|_| can_merge) {
+            if merges.merge_on_delete(tx, &target_table, &row_pks, &survivor)? {
+                report.merged += 1;
+                continue;
+            }
+        }
+
         let delete_sql = format!("DELETE FROM \"{target_table}\" WHERE {where_clause}");
         tx.execute(&delete_sql, param_refs.as_slice())?;
         // The triggers are off, so the row's resend entries go here.
         resend::remove_row(tx, &target_table, &row_key)?;
     }
     Ok(())
+}
+
+/// The ids among `delete_ids` whose entry is a merge's delete, naming a
+/// survivor in `merged_into`.
+pub(super) fn merge_delete_ids(
+    tx: &Transaction<'_>,
+    delete_ids: &HashSet<String>,
+) -> crate::error::Result<HashSet<String>> {
+    let mut stmt = tx.prepare_cached(&format!(
+        "SELECT 1 FROM \"{DELETED_ROWS_TABLE}\" WHERE id = ?1 AND {MERGED_INTO_COLUMN} IS NOT NULL"
+    ))?;
+    let mut ids = HashSet::new();
+    for id in delete_ids {
+        if stmt.exists([id])? {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
 }
 
 /// The rows `delete_ids` delete, each with the ids of its delete-log

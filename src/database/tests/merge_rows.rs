@@ -1,17 +1,17 @@
 //! Two rows found to be one (spec 011, US2): rows that collide on a merge
 //! index (`_merge`) merge into the row with the smaller canonical key, cell
-//! by cell, and every reference follows. A late change of the merged row
-//! lands on the survivor. A merge records no conflict.
+//! by cell, every reference follows, and the merged row is deleted through
+//! the delete log, its entry naming the survivor. A store that still holds
+//! the merged row merges it when that delete reaches it. A merge records no
+//! conflict.
 //!
 //! References through join-table keys, chains and two-column foreign keys
-//! are in `merge_references`.
-
-use std::collections::HashSet;
+//! are in `merge_references`, late changes to a merged row in `merge_late`.
 
 use super::super::*;
 use super::unique_conflict::{apply, nothing_held, write};
 use super::{source, Fixture};
-use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_ROWS_TABLE};
+use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_INTO_COLUMN};
 use crate::crdt::scanner::{ColumnChange, ScanFilters};
 
 pub(super) const CONTACTS: (&str, &str) = (
@@ -87,16 +87,16 @@ pub(super) fn query<T: rusqlite::types::FromSql>(db: &Database, sql: &str) -> Ve
 }
 
 /// `(id, email, name)` of every contact.
-fn contacts(db: &Database) -> Vec<Vec<Option<String>>> {
+pub(super) fn contacts(db: &Database) -> Vec<Vec<Option<String>>> {
     query(db, "SELECT id, email, name FROM contacts ORDER BY id")
 }
 
 /// `(id, contact_id)` of every note.
-fn notes(db: &Database) -> Vec<Vec<Option<String>>> {
+pub(super) fn notes(db: &Database) -> Vec<Vec<Option<String>>> {
     query(db, "SELECT id, contact_id FROM notes ORDER BY id")
 }
 
-fn row(values: &[&str]) -> Vec<Option<String>> {
+pub(super) fn row(values: &[&str]) -> Vec<Option<String>> {
     values.iter().map(|v| Some(v.to_string())).collect()
 }
 
@@ -106,7 +106,7 @@ pub(super) fn count(db: &Database, table: &str) -> i64 {
 
 /// Two stores, each with a contact for `x@example.org` and a note referring
 /// to it: `a` on the first, then `b` on the second, whose name is newer.
-fn two_contacts() -> (Database, Database) {
+pub(super) fn two_contacts() -> (Database, Database) {
     let (first, second) = (open(&[CONTACTS, NOTES]), open(&[CONTACTS, NOTES]));
     write(
         &first,
@@ -127,6 +127,31 @@ fn two_contacts() -> (Database, Database) {
     (first, second)
 }
 
+/// `(row_pks, merged_into)` of every merge's delete in the log.
+pub(super) fn merge_deletes(db: &Database) -> Vec<Vec<String>> {
+    query(
+        db,
+        &format!(
+            "SELECT row_pks, {MERGED_INTO_COLUMN} FROM {DELETED_ROWS_TABLE} \
+             WHERE {MERGED_INTO_COLUMN} IS NOT NULL ORDER BY row_pks"
+        ),
+    )
+}
+
+/// `changes` split into the group of the merge's delete and the rest.
+pub(super) fn split_merge_group(
+    changes: Vec<ColumnChange>,
+) -> (Vec<ColumnChange>, Vec<ColumnChange>) {
+    let delivery = changes
+        .iter()
+        .find(|c| c.table_name == DELETED_ROWS_TABLE && c.column_name == MERGED_INTO_COLUMN)
+        .map(|c| c.delivery_hlc().to_string())
+        .expect("a merge's delete");
+    changes
+        .into_iter()
+        .partition(|c| c.delivery_hlc() == delivery)
+}
+
 #[test]
 fn contacts_with_one_email_merge_into_the_smaller_key_with_the_newer_cells() {
     let (first, second) = two_contacts();
@@ -141,67 +166,117 @@ fn contacts_with_one_email_merge_into_the_smaller_key_with_the_newer_cells() {
             0,
             "a merge records no conflict"
         );
-        assert_eq!(count(store, MERGED_ROWS_TABLE), 1);
         assert_eq!(
-            query::<String>(store, "SELECT survivor_pks FROM haex_merged_rows"),
-            [[r#"{"id":"a"}"#.to_string()]]
+            merge_deletes(store),
+            [[r#"{"id":"b"}"#, r#"{"id":"a"}"#]],
+            "the merged row's delete names its survivor"
         );
     }
     assert_eq!(
         merged,
         [0, 1],
-        "the second store meets the collision; the first receives its merge"
+        "the second store meets the collision; the first only receives it"
     );
     nothing_held(&[&first, &second]);
 }
 
 #[test]
-fn a_merge_record_shipped_with_its_survivor_applies_where_the_merged_row_is() {
-    let (first, second) = two_contacts();
-    // The first store merges `b` into `a`: `b`'s newer name moves into `a`
-    // and ships with the merge record, `a` not yet on the second store.
-    apply(&first, own_changes(&second));
+fn a_store_holding_the_merged_row_and_a_note_merges_on_the_delete_whatever_the_batch_boundaries() {
+    for order in ["one batch", "survivor first", "merge first"] {
+        let (first, second) = two_contacts();
+        // The first store merges `b` into `a`; the second still holds `b`
+        // and its note.
+        apply(&first, own_changes(&second));
+        let (merge, rest) = split_merge_group(own_changes(&first));
+        match order {
+            "one batch" => {
+                apply(&second, own_changes(&first));
+            }
+            "survivor first" => {
+                apply(&second, rest);
+                apply(&second, merge);
+            }
+            _ => {
+                apply(&second, merge);
+                apply(&second, rest);
+            }
+        }
 
-    apply(&second, own_changes(&first));
-
-    assert_eq!(contacts(&second), [row(&["a", "x@example.org", "Bob"])]);
-    assert_eq!(notes(&second), [row(&["na", "a"]), row(&["nb", "a"])]);
-    nothing_held(&[&first, &second]);
-}
-
-#[test]
-fn the_merged_row_leaves_no_tombstone() {
-    let (first, second) = two_contacts();
-    exchange(&[&first, &second]);
-    for store in [&first, &second] {
-        assert_eq!(count(store, DELETED_ROWS_TABLE), 0);
+        assert_eq!(
+            contacts(&second),
+            [row(&["a", "x@example.org", "Bob"])],
+            "{order}"
+        );
+        assert_eq!(
+            notes(&second),
+            [row(&["na", "a"]), row(&["nb", "a"])],
+            "{order}"
+        );
+        exchange(&[&first, &second]);
+        assert_eq!(notes(&first), notes(&second), "{order}");
+        nothing_held(&[&first, &second]);
     }
 }
 
 #[test]
-fn a_late_edit_of_the_merged_row_lands_on_the_survivor() {
+fn a_store_whose_copy_no_longer_collides_still_merges_it_on_the_delete() {
     let (first, second) = two_contacts();
     let third = open(&[CONTACTS, NOTES]);
     apply(&third, own_changes(&second));
+    // Unaware of `a`, the third store gives `b` a phone; the merge's
+    // delete is newer still.
+    write(&third, "UPDATE contacts SET phone = '7' WHERE id = 'b'");
     exchange(&[&first, &second]);
-    // The third store knows `b` but not the merge.
-    write(&third, "UPDATE contacts SET name = 'Cy' WHERE id = 'b'");
-    write(
-        &third,
-        "UPDATE notes SET contact_id = 'b', body = 'late' WHERE id = 'nb'",
+
+    apply(&third, own_changes(&second));
+
+    assert_eq!(
+        query::<Option<String>>(&third, "SELECT id, phone FROM contacts"),
+        [row(&["a", "7"])]
     );
-
-    apply(&first, own_changes(&third));
-
-    assert_eq!(contacts(&first), [row(&["a", "x@example.org", "Cy"])]);
-    assert_eq!(notes(&first), [row(&["na", "a"]), row(&["nb", "a"])]);
-
+    assert_eq!(notes(&third), [row(&["nb", "a"])]);
     exchange(&[&first, &second, &third]);
     for store in [&first, &second, &third] {
-        assert_eq!(contacts(store), [row(&["a", "x@example.org", "Cy"])]);
-        assert_eq!(notes(store), [row(&["na", "a"]), row(&["nb", "a"])]);
+        assert_eq!(
+            query::<Option<String>>(store, "SELECT id, phone FROM contacts"),
+            [row(&["a", "7"])]
+        );
     }
     nothing_held(&[&first, &second, &third]);
+}
+
+#[test]
+fn the_survivor_ships_whole_with_the_merges_delete() {
+    let stores = [
+        open(&[CONTACTS, NOTES]),
+        open(&[CONTACTS, NOTES]),
+        open(&[CONTACTS, NOTES]),
+        open(&[CONTACTS, NOTES]),
+    ];
+    let [origin, merging, second, holder] = &stores;
+    write(
+        second,
+        "INSERT INTO contacts (id, email, name) VALUES ('b', 'x@example.org', 'Bob')",
+    );
+    apply(holder, own_changes(second));
+    write(
+        holder,
+        "INSERT INTO notes (id, contact_id) VALUES ('nh', 'b')",
+    );
+    // `a` is newer than every cell of `b`: the merge moves nothing.
+    write(
+        origin,
+        "INSERT INTO contacts (id, email, name) VALUES ('a', 'x@example.org', 'Ann')",
+    );
+    apply(merging, own_changes(origin));
+    apply(merging, own_changes(second));
+
+    // The holder has never heard of `a` or of its origin.
+    apply(holder, own_changes(merging));
+
+    assert_eq!(contacts(holder), [row(&["a", "x@example.org", "Ann"])]);
+    assert_eq!(notes(holder), [row(&["nh", "a"])]);
+    nothing_held(&[holder]);
 }
 
 #[test]
@@ -221,7 +296,7 @@ fn two_merge_indexes_colliding_at_once_merge_once() {
     assert_eq!(merged, [0, 1]);
     for store in [&first, &second] {
         assert_eq!(contacts(store).len(), 1);
-        assert_eq!(count(store, MERGED_ROWS_TABLE), 1);
+        assert_eq!(merge_deletes(store).len(), 1);
     }
     nothing_held(&[&first, &second]);
 }
@@ -243,14 +318,10 @@ fn a_survivor_deleted_by_a_newer_delete_stays_deleted_and_the_merged_row_stays_g
     exchange(&[&first, &second]);
     write(&third, "DELETE FROM contacts WHERE id = 'a'");
     // The fourth store holds the merged row and only the delete of the
-    // survivor when the merge record reaches it.
+    // survivor when the merge reaches it.
     apply(&fourth, own_changes(&third));
 
-    exchange(&[&first, &second, &third]);
-    // Not sent the delete again: only the shadow keeps the survivor away.
-    for source in [&first, &second] {
-        apply(&fourth, own_changes(source));
-    }
+    exchange(&[&first, &second, &third, &fourth]);
 
     for store in [&first, &second, &third, &fourth] {
         assert_eq!(contacts(store), Vec::<Vec<Option<String>>>::new());
@@ -259,11 +330,49 @@ fn a_survivor_deleted_by_a_newer_delete_stays_deleted_and_the_merged_row_stays_g
 }
 
 #[test]
-fn a_merge_record_before_its_survivor_is_held_until_the_survivor_arrives() {
-    let (first, second, third) = (
-        open(&[CONTACTS, NOTES]),
-        open(&[CONTACTS, NOTES]),
-        open(&[CONTACTS, NOTES]),
+fn an_ordinary_delete_and_an_unrelated_insert_of_one_value_in_one_batch_do_not_merge() {
+    let (first, second) = (open(&[CONTACTS]), open(&[CONTACTS]));
+    write(
+        &first,
+        "INSERT INTO contacts (id, email, name) VALUES ('c', 'x@example.org', 'Cy')",
+    );
+    apply(&second, own_changes(&first));
+    write(&first, "DELETE FROM contacts WHERE id = 'c'");
+    write(
+        &first,
+        "INSERT INTO contacts (id, email, name) VALUES ('d', 'x@example.org', 'Di')",
+    );
+
+    let changes = own_changes(&first);
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.column_name == MERGED_INTO_COLUMN && c.value.is_null()),
+        "an ordinary delete ships `merged_into` as NULL"
+    );
+
+    let outcome = apply(&second, changes);
+
+    assert_eq!(outcome.report.merged, 0);
+    assert_eq!(contacts(&second), [row(&["d", "x@example.org", "Di"])]);
+    assert!(merge_deletes(&second).is_empty());
+    nothing_held(&[&second]);
+}
+
+#[test]
+fn on_delete_cascade_deletes_nothing_on_a_receiver() {
+    const CASCADING_NOTES: (&str, &str) = (
+        "0002_notes",
+        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, \
+         contact_id TEXT REFERENCES contacts(id) ON DELETE CASCADE, body TEXT);",
+    );
+    let (first, second) = (
+        open(&[CONTACTS, CASCADING_NOTES]),
+        open(&[CONTACTS, CASCADING_NOTES]),
+    );
+    write(
+        &first,
+        "INSERT INTO contacts (id, email, name) VALUES ('a', 'x@example.org', 'Ann')",
     );
     write(
         &second,
@@ -271,42 +380,17 @@ fn a_merge_record_before_its_survivor_is_held_until_the_survivor_arrives() {
     );
     write(
         &second,
-        "INSERT INTO notes (id, contact_id, body) VALUES ('nb', 'b', 'from b')",
+        "INSERT INTO notes (id, contact_id) VALUES ('nb', 'b')",
     );
-    apply(&third, own_changes(&second));
-    // Every cell of `a` is newer than `b`'s: the merge moves none of them,
-    // so the merge record travels without the survivor.
-    write(
-        &first,
-        "INSERT INTO contacts (id, email, name) VALUES ('a', 'x@example.org', 'Ann')",
-    );
-    let outcome = apply(&first, own_changes(&second));
-    assert_eq!(outcome.report.merged, 1);
-    let deliveries: HashSet<String> = own_changes(&first)
-        .iter()
-        .filter(|change| change.table_name == MERGED_ROWS_TABLE)
-        .map(|change| change.delivery_hlc().to_string())
-        .collect();
-    let (merge, survivor): (Vec<_>, Vec<_>) = own_changes(&first)
-        .into_iter()
-        .partition(|change| deliveries.contains(change.delivery_hlc()));
-    assert!(survivor
-        .iter()
-        .all(|change| change.table_name != MERGED_ROWS_TABLE));
+    // The first store merges `b` into `a`; the second still holds `b`.
+    apply(&first, own_changes(&second));
 
-    let outcome = apply(&third, merge);
+    apply(&second, own_changes(&first));
 
-    assert!(outcome.report.held > 0, "{outcome:?}");
-    assert_eq!(
-        contacts(&third),
-        [row(&["b", "x@example.org", "Bob"])],
-        "the merged row stays until its survivor arrives"
-    );
-
-    let outcome = apply(&third, survivor);
-
-    assert!(outcome.report.released > 0, "{outcome:?}");
-    assert_eq!(contacts(&third), [row(&["a", "x@example.org", "Ann"])]);
-    assert_eq!(notes(&third), [row(&["nb", "a"])]);
-    nothing_held(&[&third]);
+    assert_eq!(notes(&second), [row(&["nb", "a"])]);
+    exchange(&[&first, &second]);
+    for store in [&first, &second] {
+        assert_eq!(notes(store), [row(&["nb", "a"])]);
+    }
+    nothing_held(&[&first, &second]);
 }

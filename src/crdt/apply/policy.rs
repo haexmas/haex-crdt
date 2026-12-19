@@ -41,8 +41,9 @@
 //!   different invariants; conflating the two would let a remote peer's
 //!   input drive locally-authoritative signing. The writes the crate
 //!   itself makes for this store during apply, the clear of a `UNIQUE`
-//!   collision and the record and moved cells of a merge, are signed by
-//!   the core with [`ApplyPolicy::local_signer`], never by a hook.
+//!   collision and the moved cells, rewritten references and delete of a
+//!   merge, are signed by the core with [`ApplyPolicy::local_signer`],
+//!   never by a hook.
 //! - No network calls, event emission, or other externally-visible /
 //!   irreversible action belongs in a hook. Every hook may run multiple
 //!   times across a retried call, and any hook's effects are discarded if
@@ -167,8 +168,8 @@ pub trait ApplyPolicy {
     /// [`ApplyReport::merged`](super::ApplyReport::merged). The hook is
     /// called for the rest: the incoming claim is the newer one (the value
     /// may be about to be released), the holder carries no HLC, the index
-    /// is partial or an expression index, a received merge record's
-    /// survivor has not arrived, or the policy has no local signer.
+    /// is partial or an expression index, or the policy has no local
+    /// signer.
     ///
     /// [`ConstraintDecision::Hold`] keeps every transaction group with a
     /// change in the row for a later retry: the engine rolls back what the
@@ -189,18 +190,18 @@ pub trait ApplyPolicy {
 
     /// The provider that signs the writes the core makes as this store
     /// during the call: the clear that ends a `UNIQUE` collision by LWW
-    /// (see [`Self::on_constraint`]), and a merge's record and the cells it
-    /// moves to the survivor. The core decides those writes from the merge
+    /// (see [`Self::on_constraint`]), and a merge's moved cells, rewritten
+    /// references and delete. The core decides those writes from the merge
     /// rules alone and signs them like any local write, so they verify on
     /// every peer.
     ///
     /// Not a hook: the core calls it, never the other way round, and the
     /// provider signs only those writes, never a peer's value as received.
     ///
-    /// Default: `None`. The core then writes no clear and no merge, and
-    /// every `UNIQUE` collision and received merge record goes to
-    /// [`Self::on_constraint`]; a write without a signature would be
-    /// refused by every peer.
+    /// Default: `None`. The core then writes no clear and merges nothing:
+    /// every `UNIQUE` collision goes to [`Self::on_constraint`], and a
+    /// received merge's delete deletes as any delete. A write without a
+    /// signature would be refused by every peer.
     fn local_signer(&self) -> Option<&dyn SignatureProvider> {
         None
     }

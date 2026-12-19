@@ -20,10 +20,9 @@
 //! - In [`Database::read_guarded`] the authorizer is combined with the
 //!   read-only rule of [`Database::read`]: a statement passes only when both
 //!   allow it.
-//! - In both, the caller may not read the conflict log (`haex_conflicts`)
-//!   or the merge records (`haex_merged_rows`): they hold displaced values
-//!   and row keys of every table, and the consumer hands conflicts out table
-//!   by table through [`Database::conflicts`].
+//! - In both, the caller may not read the conflict log (`haex_conflicts`):
+//!   it holds displaced values of every table, and the consumer hands them
+//!   out table by table through [`Database::conflicts`].
 //! - A denial is [`DatabaseError::SqlGuardDenied`]; a progress callback that
 //!   returns `true` interrupts the statement with
 //!   [`DatabaseError::SqlGuardInterrupted`], and the guarded write can no
@@ -52,7 +51,7 @@ use rusqlite::{Connection, ErrorCode};
 
 use super::{CrdtTransaction, Database, ReadOnlyConnection};
 use crate::crdt::cleanup::with_fk_disabled;
-use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_ROWS_TABLE};
+use crate::crdt::columns::{CONFLICTS_TABLE, DELETED_ROWS_TABLE};
 use crate::crdt::trigger::is_crdt_trigger;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -206,7 +205,7 @@ pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
 /// caller's statement may not touch the crate's bookkeeping tables; the CRDT
 /// triggers it fires may write them.
 fn crate_rule(context: &AuthContext<'_>) -> Authorization {
-    if reads_conflicts_or_merges(context) {
+    if reads_conflicts(context) {
         return Authorization::Deny;
     }
     let fired_by_crdt_trigger = context.accessor.is_some_and(is_crdt_trigger);
@@ -236,17 +235,14 @@ fn crate_rule(context: &AuthContext<'_>) -> Authorization {
     }
 }
 
-/// Whether the caller's statement reads the conflict log or the merge
-/// records. They hold displaced values and row keys of every table; which
-/// caller sees which is the consumer's call through
-/// [`crate::Database::conflicts`] (spec 011, R8), so guarded SQL may not
-/// read them at all.
-fn reads_conflicts_or_merges(context: &AuthContext<'_>) -> bool {
+/// Whether the caller's statement reads the conflict log. It holds the
+/// displaced values of every table; which caller sees which is the
+/// consumer's call through [`crate::Database::conflicts`] (spec 011, R8), so
+/// guarded SQL may not read it at all.
+fn reads_conflicts(context: &AuthContext<'_>) -> bool {
     matches!(
         context.action,
-        AuthAction::Read { table_name, .. }
-            if table_name.eq_ignore_ascii_case(CONFLICTS_TABLE)
-                || table_name.eq_ignore_ascii_case(MERGED_ROWS_TABLE)
+        AuthAction::Read { table_name, .. } if table_name.eq_ignore_ascii_case(CONFLICTS_TABLE)
     )
 }
 
@@ -254,7 +250,6 @@ fn is_crate_table(name: &str) -> bool {
     [
         DELETED_ROWS_TABLE,
         CONFLICTS_TABLE,
-        MERGED_ROWS_TABLE,
         TABLE_CRDT_CONFIGS,
         TABLE_CRDT_DIRTY_TABLES,
         TABLE_CRDT_MIGRATIONS,
@@ -319,7 +314,7 @@ fn install(
             }))?
         }
         GuardScope::Read => conn.authorizer(Some(move |context: AuthContext<'_>| {
-            if reads_conflicts_or_merges(&context) {
+            if reads_conflicts(&context) {
                 return Authorization::Deny;
             }
             match read_only_rule(&context) {

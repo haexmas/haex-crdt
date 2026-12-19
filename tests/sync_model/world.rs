@@ -25,8 +25,8 @@ pub struct World {
     push_cursor: Vec<Option<String>>,
     pull_cursor: Vec<usize>,
     /// The HLC of every value a local write made, recorded after each write,
-    /// and of every `UNIQUE` clear and merge record a store wrote, recorded
-    /// after it applied.
+    /// and of every `UNIQUE` clear and merge a store wrote, recorded after
+    /// it applied.
     pub written: HashSet<String>,
     /// Every `UNIQUE` clear a store wrote: the note's row key and the HLC.
     pub cleared: HashSet<(usize, String, String)>,
@@ -47,14 +47,14 @@ impl World {
     /// Records the clears `replica` wrote, also as written HLCs. Ignore NULL
     /// slugs from user writes: their HLCs are already in `written`; a
     /// conflict clear has a fresh HLC when it is first seen. Records the
-    /// HLCs of its merge records too.
+    /// HLCs of its merges too.
     fn record_clears(&mut self, replica: usize) {
         for (row, hlc) in self.replicas[replica].clears() {
             if self.written.insert(hlc.clone()) {
                 self.cleared.insert((replica, row, hlc));
             }
         }
-        self.written.extend(self.replicas[replica].merge_records());
+        self.written.extend(self.replicas[replica].merge_writes());
     }
 
     /// What breaks SC-003 of spec 011 on any replica: a note that still

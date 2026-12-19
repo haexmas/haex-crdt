@@ -56,6 +56,6 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
     ),
     // Displaced UNIQUE values, synced to every store (spec 011).
     ("0007_conflicts", include_str!("sql/0007_conflicts.sql")),
-    // Rows merged into a survivor by a merge index, synced (spec 011).
-    ("0008_merged_rows", include_str!("sql/0008_merged_rows.sql")),
+    // The survivor a merge's delete names, synced with it (spec 011).
+    ("0008_merged_into", include_str!("sql/0008_merged_into.sql")),
 ];
