@@ -20,6 +20,9 @@
 //! - In [`Database::read_guarded`] the authorizer is combined with the
 //!   read-only rule of [`Database::read`]: a statement passes only when both
 //!   allow it.
+//! - In both, the caller may not read the conflict log (`haex_conflicts`):
+//!   it holds displaced values of every table, and the consumer hands them
+//!   out table by table through [`Database::conflicts`].
 //! - A denial is [`DatabaseError::SqlGuardDenied`]; a progress callback that
 //!   returns `true` interrupts the statement with
 //!   [`DatabaseError::SqlGuardInterrupted`], and the guarded write can no
@@ -202,6 +205,9 @@ pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
 /// caller's statement may not touch the crate's bookkeeping tables; the CRDT
 /// triggers it fires may write them.
 fn crate_rule(context: &AuthContext<'_>) -> Authorization {
+    if reads_conflicts(context) {
+        return Authorization::Deny;
+    }
     let fired_by_crdt_trigger = context.accessor.is_some_and(is_crdt_trigger);
     if matches!(
         context.action,
@@ -227,6 +233,17 @@ fn crate_rule(context: &AuthContext<'_>) -> Authorization {
     } else {
         Authorization::Allow
     }
+}
+
+/// Whether the caller's statement reads the conflict log. It holds the
+/// displaced values of every table; which caller sees which is the
+/// consumer's call through [`crate::Database::conflicts`] (spec 011, R8), so
+/// guarded SQL may not read it at all.
+fn reads_conflicts(context: &AuthContext<'_>) -> bool {
+    matches!(
+        context.action,
+        AuthAction::Read { table_name, .. } if table_name.eq_ignore_ascii_case(CONFLICTS_TABLE)
+    ) && !context.accessor.is_some_and(is_crdt_trigger)
 }
 
 fn is_crate_table(name: &str) -> bool {
@@ -297,6 +314,9 @@ fn install(
             }))?
         }
         GuardScope::Read => conn.authorizer(Some(move |context: AuthContext<'_>| {
+            if reads_conflicts(&context) {
+                return Authorization::Deny;
+            }
             match read_only_rule(&context) {
                 Authorization::Allow => authorizer(&context),
                 denied => denied,
