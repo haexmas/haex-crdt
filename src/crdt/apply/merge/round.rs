@@ -36,6 +36,12 @@ struct Merge {
     log: bool,
 }
 
+enum Survivor {
+    Present(Key),
+    Deleted,
+    Missing,
+}
+
 /// The merges of one round, and the work they leave for its end.
 #[derive(Default)]
 pub(crate) struct Merges {
@@ -107,11 +113,19 @@ impl Merges {
         key: &Key,
         survivor: &str,
     ) -> Result<bool> {
-        let Some(survivor) = last_survivor(tx, table, survivor)? else {
-            return Err(DatabaseError::ValidationError {
-                reason: format!("merge survivor for {table} is not available yet"),
+        let survivor = match last_survivor(tx, table, survivor)? {
+            Survivor::Present(survivor) => survivor,
+            // A later ordinary delete already removed the survivor. The
+            // merged row must stay deleted too; there is no row to absorb.
+            Survivor::Deleted => return Ok(false),
+            // No survivor and no tombstone means this delete arrived ahead
+            // of its required merge group. Abort so it can be retried.
+            Survivor::Missing => {
+                return Err(DatabaseError::ValidationError {
+                    reason: format!("merge survivor for {table} is not available yet"),
+                }
+                .into())
             }
-            .into());
         };
         if &survivor == key || !self.absorb(tx, table, key, &survivor)? {
             return Ok(false);
@@ -184,32 +198,35 @@ impl Merges {
 
 /// The row `survivor` names, or the survivor it merged into in turn if it
 /// is gone; `None` if none of them is here.
-fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Option<Key>> {
+fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Survivor> {
     let mut current = survivor.to_string();
     for _ in 0..MAX_CHAIN {
         let Ok(key) = serde_json::from_str::<Key>(&current) else {
-            return Ok(None);
+            return Ok(Survivor::Missing);
         };
         if row_exists(tx, table, &key)? {
-            return Ok(Some(key));
+            return Ok(Survivor::Present(key));
         }
-        let next: Option<String> = tx
+        let latest: Option<Option<String>> = tx
             .query_row(
                 &format!(
                     "SELECT {MERGED_INTO_COLUMN} FROM {DELETED_ROWS_TABLE} \
-                     WHERE table_name = ?1 AND row_pks = ?2 AND {MERGED_INTO_COLUMN} IS NOT NULL \
+                     WHERE table_name = ?1 AND row_pks = ?2 AND {HLC_TIMESTAMP_COLUMN} IS NOT NULL \
                      ORDER BY {HLC_TIMESTAMP_COLUMN} DESC LIMIT 1"
                 ),
                 (table, &current),
                 |row| row.get(0),
             )
             .optional()?;
-        let Some(next) = next else {
-            return Ok(None);
+        let Some(latest) = latest else {
+            return Ok(Survivor::Missing);
+        };
+        let Some(next) = latest else {
+            return Ok(Survivor::Deleted);
         };
         current = next;
     }
-    Ok(None)
+    Ok(Survivor::Missing)
 }
 
 /// Writes the delete of `merge`'s merged row into the delete log, naming
