@@ -227,7 +227,7 @@ values (quickstart scenario 1).
 
 ### Implementation for User Story 2
 
-- [ ] T025 [US2] Add `MERGED_ROWS_TABLE = "haex_merged_rows"` in `src/crdt/columns.rs`, add it to `is_crate_table` in
+- [x] T025 [US2] Add `MERGED_ROWS_TABLE = "haex_merged_rows"` in `src/crdt/columns.rs`, add it to `is_crate_table` in
   `src/database/guard.rs`, and a migration `src/db/migrations/sql/0008_merged_rows.sql` registered in
   `src/db/migrations/bootstrap.rs` creating exactly: `table_name TEXT NOT NULL`, `merged_pks TEXT NOT NULL`,
   `survivor_pks TEXT NOT NULL`, `haex_hlc_no_sync TEXT`, `haex_column_hlcs_no_sync TEXT NOT NULL DEFAULT '{}'`,

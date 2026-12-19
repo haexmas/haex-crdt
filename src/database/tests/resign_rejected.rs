@@ -241,11 +241,11 @@ fn an_interrupted_pass_resumes_after_the_last_committed_batch() {
     );
     let db = Database::open(fx.config.clone()).unwrap();
 
-    // One row per batch. The conflict table and the delete log come first and are batches 0 and
-    // 1, then the rows `a`, `b`, `c` of `items` are batches 2, 3, 4: stopping before batch 3
-    // leaves `a` signed and `c` for later.
+    // One row per batch. The conflict table, the delete log and the merge records come first and
+    // are batches 0, 1 and 2, then the rows `a`, `b`, `c` of `items` are batches 3, 4, 5:
+    // stopping before batch 4 leaves `a` signed and `c` for later.
     TEST_BATCH_ROWS.with(|n| n.set(Some(1)));
-    FAIL_BEFORE_BATCH.with(|n| n.set(Some(3)));
+    FAIL_BEFORE_BATCH.with(|n| n.set(Some(4)));
     let stopped = db.resign_rejected_once("attest-1");
     FAIL_BEFORE_BATCH.with(|n| n.set(None));
     assert!(stopped.is_err(), "the pass stops before its third batch");
