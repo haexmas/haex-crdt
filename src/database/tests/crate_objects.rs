@@ -111,8 +111,9 @@ fn guarded_sql_cannot_read_the_conflicts() {
         .write_guarded(&allow_all(), |tx| {
             tx.execute(
                 &format!(
-                    "WITH z_dirty_leak AS (SELECT loser_pks FROM {CONFLICTS_TABLE}) \
-                 INSERT INTO items (id, body) SELECT 'r1', loser_pks FROM z_dirty_leak"
+                    "UPDATE items SET body = (WITH z_dirty_leak AS \
+                     (SELECT loser_pks FROM {CONFLICTS_TABLE}) \
+                     SELECT loser_pks FROM z_dirty_leak)"
                 ),
                 &[],
             )

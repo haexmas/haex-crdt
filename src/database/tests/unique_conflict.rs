@@ -286,8 +286,9 @@ fn a_later_clear_requeues_earlier_conflicts_with_the_clear() {
     let conflict_deliveries: HashSet<_> = delivered
         .iter()
         .filter(|change| {
+            let key: JsonValue = serde_json::from_str(&change.row_pks).unwrap();
             change.table_name == CONFLICTS_TABLE
-                && change.row_pks.contains("\\\"x\\\"")
+                && key["loser_pks"].as_str() == Some(r#"{"id":"x"}"#)
                 && ["winner_pks", "displaced"].contains(&change.column_name.as_str())
         })
         .map(ColumnChange::delivery_hlc)
