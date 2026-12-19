@@ -220,16 +220,18 @@ impl Merges {
                 &survivor_values,
                 &mut self.moved,
             )?;
-            queue.extend(
-                moved_rows
-                    .into_iter()
-                    .map(|(table, merged, survivor)| Merge {
-                        table,
-                        merged,
-                        survivor,
-                        log: true,
-                    }),
-            );
+            for (table, merged, survivor, merged_values) in moved_rows {
+                let schema = get_table_schema(tx, &table).map_err(DatabaseError::from)?;
+                let row_key = canonical(&schema, &merged)?;
+                self.reference_values
+                    .insert((table.clone(), row_key), merged_values);
+                queue.push_back(Merge {
+                    table,
+                    merged,
+                    survivor,
+                    log: true,
+                });
+            }
             if merge.log {
                 log_delete(tx, &writer, &merge)?;
                 // The survivor ships whole with the delete, so a store

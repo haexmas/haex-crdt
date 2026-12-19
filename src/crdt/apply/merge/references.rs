@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use rusqlite::Transaction;
 use serde_json::Value as JsonValue;
 
-use super::fan_out::{absorb, canonical, quoted, Key, Moved};
+use super::fan_out::{absorb, canonical, quoted, row_values, Key, Moved};
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::row::fetch_existing_hlcs;
@@ -71,15 +71,7 @@ pub(super) fn foreign_keys(tx: &Transaction<'_>) -> Result<Vec<ForeignKey>> {
             } else {
                 to.into_iter().flatten().collect()
             };
-            let mut named = to.clone();
-            named.sort();
-            if from.len() == to.len()
-                && parent_keys.iter().any(|key| {
-                    let mut sorted = key.clone();
-                    sorted.sort();
-                    sorted == named
-                })
-            {
+            if from.len() == to.len() && parent_keys.iter().any(|key| same_column_set(key, &to)) {
                 found.push(ForeignKey {
                     child: child.clone(),
                     parent,
@@ -90,6 +82,15 @@ pub(super) fn foreign_keys(tx: &Transaction<'_>) -> Result<Vec<ForeignKey>> {
         }
     }
     Ok(found)
+}
+
+fn same_column_set(left: &[String], right: &[String]) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|name| {
+            right
+                .iter()
+                .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        })
 }
 
 fn unique_parent_keys(tx: &Transaction<'_>, table: &str) -> Result<Vec<Vec<String>>> {
@@ -115,7 +116,7 @@ fn unique_parent_keys(tx: &Transaction<'_>, table: &str) -> Result<Vec<Vec<Strin
 }
 
 /// A row a rewritten reference moved: `(table, old key, new key)`.
-pub(super) type MovedRow = (String, Key, Key);
+pub(super) type MovedRow = (String, Key, Key, Key);
 
 /// What a rewrite is made with: this store's signer and the stamp every
 /// write of the round's merges shares.
@@ -199,6 +200,7 @@ fn point_row_at(
     moved: &mut Moved,
 ) -> Result<Option<MovedRow>> {
     let schema = get_table_schema(tx, &fk.child).map_err(DatabaseError::from)?;
+    let old_values = row_values(tx, &fk.child, key)?.unwrap_or_else(|| key.clone());
     let mut target = key.clone();
     let mut in_place: Vec<(String, JsonValue)> = Vec::new();
     for (from, to) in fk.from.iter().zip(&fk.to) {
@@ -249,7 +251,7 @@ fn point_row_at(
         return Ok(None);
     }
     absorb(tx, &fk.child, key, &target, moved)?;
-    Ok(Some((fk.child.clone(), key.clone(), target)))
+    Ok(Some((fk.child.clone(), key.clone(), target, old_values)))
 }
 
 fn key_value<'a>(key: &'a Key, column: &str) -> Option<&'a JsonValue> {
