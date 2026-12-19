@@ -231,7 +231,7 @@ fn run_phases(
         .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
 
     let mut merges = Merges::default();
-    let can_merge = policy.local_signer().is_some();
+    let can_merge = policy.local_signer().is_some() && policy.authorizes_core_merges();
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
@@ -316,7 +316,7 @@ fn run_phases(
         .cloned()
         .collect();
     let mut delivery = None;
-    propagate_deleted_rows_to_target_tables(
+    let pending = propagate_deleted_rows_to_target_tables(
         tx,
         hlc_service,
         &early_delete_ids,
@@ -325,6 +325,10 @@ fn run_phases(
         can_merge,
         &mut outcome.report,
     )?;
+    hold_pending_merge_deletes(pending, holds);
+    if !holds.is_empty() {
+        return Ok(());
+    }
 
     // Apply updates to rows targeted by this batch's deletes next. The
     // fan-out then sees their final row HLC and preserves a newer update,
@@ -345,7 +349,7 @@ fn run_phases(
         return Ok(());
     }
 
-    propagate_deleted_rows_to_target_tables(
+    let pending = propagate_deleted_rows_to_target_tables(
         tx,
         hlc_service,
         &late_delete_ids,
@@ -354,6 +358,10 @@ fn run_phases(
         can_merge,
         &mut outcome.report,
     )?;
+    hold_pending_merge_deletes(pending, holds);
+    if !holds.is_empty() {
+        return Ok(());
+    }
 
     let shadow = load_delete_shadow_map(tx)?;
     run_phase(
@@ -371,7 +379,7 @@ fn run_phases(
         return Ok(());
     }
 
-    propagate_deleted_rows_to_target_tables(
+    let pending = propagate_deleted_rows_to_target_tables(
         tx,
         hlc_service,
         &last_delete_ids,
@@ -380,6 +388,10 @@ fn run_phases(
         can_merge,
         &mut outcome.report,
     )?;
+    hold_pending_merge_deletes(pending, holds);
+    if !holds.is_empty() {
+        return Ok(());
+    }
 
     // The round's merges point the rows referring to the merged rows at
     // their survivors and log the deletes last, once every row they refer
@@ -390,4 +402,13 @@ fn run_phases(
         policy.local_signer(),
         max_accepted_hlc.as_deref(),
     )
+}
+
+fn hold_pending_merge_deletes(ids: HashSet<String>, holds: &mut Vec<RowHold>) {
+    holds.extend(ids.into_iter().map(|id| RowHold {
+        table_name: DELETED_ROWS_TABLE.to_string(),
+        row_pks: serde_json::json!({"id": id}).to_string(),
+        kind: ConstraintKind::Unique,
+        write: RowWriteKind::Update,
+    }));
 }

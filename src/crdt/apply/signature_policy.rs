@@ -81,6 +81,10 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         Some(self.provider)
     }
 
+    fn authorizes_core_merges(&self) -> bool {
+        true
+    }
+
     fn on_constraint(
         &mut self,
         _tx: &Transaction<'_>,

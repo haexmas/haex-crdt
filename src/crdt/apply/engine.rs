@@ -76,8 +76,8 @@ use crate::crdt::apply::policy_types::{IndexedChange, RowDecision, RowInput};
 use crate::crdt::apply::preflight::preflight_batch;
 use crate::crdt::apply::report::{ApplyOutcome, SkipReason, SkippedChange};
 use crate::crdt::apply::row::{
-    classify_eligibility, fetch_existing_hlcs, insert_shadowed, max_hlc, select_staged_columns,
-    skip_whole_group,
+    classify_eligibility, fetch_existing_hlcs, fetch_existing_values, insert_shadowed, max_hlc,
+    select_staged_columns, skip_whole_group,
 };
 use crate::crdt::cleanup::with_fk_disabled;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
@@ -362,12 +362,21 @@ pub(super) fn plan_row_group<'g>(
         RowDecision::Columns(decisions) => decisions,
     };
 
+    let tie_columns = eligible_indices
+        .iter()
+        .map(|&i| indexed_changes[i].change.column_name.clone());
+    let column_values = if row_exists {
+        fetch_existing_values(tx, table_name, &where_clause, &pk_values, tie_columns)?
+    } else {
+        std::collections::HashMap::new()
+    };
     let staged = select_staged_columns(
         table_name,
         decisions,
         &indexed_changes,
         &eligible_indices,
         &column_hlcs,
+        &column_values,
         &mut outcome.report,
         &mut outcome.skipped,
     )?;

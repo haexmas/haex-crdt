@@ -35,7 +35,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Error;
 
 use super::grouping::build_pk_where_from_map;
-use super::merge::Merges;
+use super::merge::{MergeOnDeleteOutcome, Merges};
 use super::report::{ApplyOutcome, ApplyReport};
 use super::resurrect::{columns_to_resend, newest_shipped_hlc, shipped_columns, shipped_hlcs};
 use super::row::fetch_existing_hlcs;
@@ -159,7 +159,8 @@ pub(super) fn propagate_deleted_rows_to_target_tables(
     merges: &mut Merges,
     can_merge: bool,
     report: &mut ApplyReport,
-) -> crate::error::Result<()> {
+) -> crate::error::Result<HashSet<String>> {
+    let mut pending_merges = HashSet::new();
     for id in delete_log_ids {
         let entry = tx.query_row(
             &format!(
@@ -198,10 +199,20 @@ pub(super) fn propagate_deleted_rows_to_target_tables(
         // the target table's PK columns. A composite PK with only some keys
         // present would build a partial WHERE and over-DELETE every row
         // matching the partial key.
-        let schema = get_table_schema(tx, &target_table).map_err(DatabaseError::from)?;
+        let schema = match get_table_schema(tx, &target_table) {
+            Ok(schema) => schema,
+            Err(_) if merged_into.is_some() && can_merge => {
+                pending_merges.insert(id.clone());
+                continue;
+            }
+            Err(error) => return Err(DatabaseError::from(error).into()),
+        };
         if !schema.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN)
             || !schema.iter().any(|c| c.name == COLUMN_HLCS_COLUMN)
         {
+            if merged_into.is_some() && can_merge {
+                pending_merges.insert(id.clone());
+            }
             continue;
         }
         let expected_pks: HashSet<&str> = schema
@@ -286,9 +297,16 @@ pub(super) fn propagate_deleted_rows_to_target_tables(
         }
 
         if let Some(survivor) = merged_into.filter(|_| can_merge) {
-            if merges.merge_on_delete(tx, &target_table, &row_pks, &survivor)? {
-                report.merged += 1;
-                continue;
+            match merges.merge_on_delete(tx, &target_table, &row_pks, &survivor)? {
+                MergeOnDeleteOutcome::Merged => {
+                    report.merged += 1;
+                    continue;
+                }
+                MergeOnDeleteOutcome::Pending => {
+                    pending_merges.insert(id.clone());
+                    continue;
+                }
+                MergeOnDeleteOutcome::NotMerged => {}
             }
         }
 
@@ -297,7 +315,7 @@ pub(super) fn propagate_deleted_rows_to_target_tables(
         // The triggers are off, so the row's resend entries go here.
         resend::remove_row(tx, &target_table, &row_key)?;
     }
-    Ok(())
+    Ok(pending_merges)
 }
 
 /// The ids among `delete_ids` whose entry is a merge's delete, naming a

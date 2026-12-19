@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(apply)* [**breaking**] accept composite and foreign-key primary keys, merge `_merge` collisions, and record displaced nullable unique values as conflicts
+
 ## [0.7.0](https://github.com/haexmas/haex-crdt/compare/v0.6.8...v0.7.0) - 2026-12-19
 
 ### Added

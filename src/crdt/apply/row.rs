@@ -4,7 +4,7 @@
 //! logic; `engine.rs` still owns the structural checks that decide
 //! *eligibility*, and `phase.rs` runs the SQL write that follows selection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::Transaction;
@@ -14,8 +14,8 @@ use crate::crdt::apply::delete_propagation::{insert_suppressed_by_deletes, Delet
 use crate::crdt::apply::policy_types::{ColumnDecision, IndexedChange, SignatureWrite};
 use crate::crdt::apply::report::{ApplyOutcome, ApplyReport, SkipReason, SkippedChange};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::hlc_is_newer;
 use crate::crdt::scanner::ColumnChange;
+use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
 
@@ -44,6 +44,7 @@ pub(super) fn select_staged_columns<'a>(
     changes: &[IndexedChange<'a>],
     eligible_indices: &[usize],
     column_hlcs: &serde_json::Map<String, JsonValue>,
+    column_values: &HashMap<String, SqlValue>,
     report: &mut ApplyReport,
     skipped: &mut Vec<SkippedChange>,
 ) -> Result<Vec<StagedColumn<'a>>> {
@@ -76,23 +77,31 @@ pub(super) fn select_staged_columns<'a>(
             ColumnDecision::Accept { value, signature } => (value, signature),
         };
 
-        let running_hlc: String = staged
+        let prior: Option<(&str, &SqlValue)> = staged
             .iter()
             .find(|s| s.change.column_name == change.column_name)
-            .map(|s| s.change.hlc_timestamp.clone())
-            .unwrap_or_else(|| {
+            .map(|s| (s.change.hlc_timestamp.as_str(), &s.value))
+            .or_else(|| {
                 column_hlcs
                     .get(&change.column_name)
                     .and_then(JsonValue::as_str)
-                    .unwrap_or("")
-                    .to_string()
+                    .map(|hlc| {
+                        (
+                            hlc,
+                            column_values
+                                .get(&change.column_name)
+                                .unwrap_or(&NULL_SQL_VALUE),
+                        )
+                    })
             });
 
         // Preflight leaves incomplete timestamps to the skip path. A
         // numeric-only string can beat an empty stored HLC in the tolerant
         // comparator, but cannot be folded into the clock after writing.
-        if !change.hlc_timestamp.contains('/') || !hlc_is_newer(&change.hlc_timestamp, &running_hlc)
-        {
+        let wins = prior.is_none_or(|(hlc, prior_value)| {
+            cell_wins(&change.hlc_timestamp, &value, hlc, prior_value)
+        });
+        if !change.hlc_timestamp.contains('/') || !wins {
             let has_batch_competitor = staged
                 .iter()
                 .any(|s| s.change.column_name == change.column_name);
@@ -130,6 +139,27 @@ pub(super) fn select_staged_columns<'a>(
     }
 
     Ok(staged)
+}
+
+static NULL_SQL_VALUE: SqlValue = SqlValue::Null;
+
+/// A total, replica-independent order for equal-HLC values. HLC remains the
+/// primary order; canonical JSON only breaks ties between distinct values.
+#[allow(clippy::cmp_owned)] // JSON values lack Ord; their serialization is the stable tie-break.
+pub(super) fn cell_wins(
+    incoming_hlc: &str,
+    incoming_value: &SqlValue,
+    stored_hlc: &str,
+    stored_value: &SqlValue,
+) -> bool {
+    match crate::crdt::hlc::compare_hlc_strings(incoming_hlc, stored_hlc) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => {
+            ValueConverter::rusqlite_value_to_json(incoming_value).to_string()
+                > ValueConverter::rusqlite_value_to_json(stored_value).to_string()
+        }
+    }
 }
 
 /// The owner delete-shadow check for a fresh row: true if `staged`'s columns
@@ -233,6 +263,40 @@ pub(super) fn fetch_existing_hlcs(
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(Error::Sqlite(e)),
+    }
+}
+
+/// Reads the stored cells needed to break equal-HLC ties during planning.
+pub(super) fn fetch_existing_values(
+    tx: &Transaction<'_>,
+    table_name: &str,
+    where_clause: &str,
+    pk_values: &[JsonValue],
+    columns: impl IntoIterator<Item = String>,
+) -> Result<HashMap<String, SqlValue>> {
+    let columns: Vec<String> = columns.into_iter().collect();
+    if columns.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let selected = columns
+        .iter()
+        .map(|column| format!("\"{column}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let params = crate::db::core::ValueConverter::convert_params(pk_values)?;
+    let mut stmt = tx.prepare(&format!(
+        "SELECT {selected} FROM \"{table_name}\" WHERE {where_clause}"
+    ))?;
+    match stmt.query_row(rusqlite::params_from_iter(params.iter()), |row| {
+        columns
+            .iter()
+            .enumerate()
+            .map(|(index, column)| Ok((column.clone(), row.get(index)?)))
+            .collect::<rusqlite::Result<HashMap<_, _>>>()
+    }) {
+        Ok(values) => Ok(values),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(HashMap::new()),
+        Err(error) => Err(error.into()),
     }
 }
 

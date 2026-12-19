@@ -21,6 +21,7 @@ use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::row::fetch_existing_hlcs;
 use crate::crdt::columns::COLUMN_SIGS_COLUMN;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
+use crate::crdt::unique_index::unique_indexes;
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
@@ -64,16 +65,21 @@ pub(super) fn foreign_keys(tx: &Transaction<'_>) -> Result<Vec<ForeignKey>> {
             entry.2.push(to);
         }
         for (parent, from, to) in by_id.into_values() {
-            let key: Vec<String> = primary_key(tx, &parent)?;
+            let parent_keys = unique_parent_keys(tx, &parent)?;
             let to: Vec<String> = if to.iter().all(Option::is_none) {
-                key.clone()
+                parent_keys.first().cloned().unwrap_or_default()
             } else {
                 to.into_iter().flatten().collect()
             };
-            let (mut named, mut sorted_key) = (to.clone(), key);
+            let mut named = to.clone();
             named.sort();
-            sorted_key.sort();
-            if !sorted_key.is_empty() && from.len() == to.len() && named == sorted_key {
+            if from.len() == to.len()
+                && parent_keys.iter().any(|key| {
+                    let mut sorted = key.clone();
+                    sorted.sort();
+                    sorted == named
+                })
+            {
                 found.push(ForeignKey {
                     child: child.clone(),
                     parent,
@@ -86,13 +92,26 @@ pub(super) fn foreign_keys(tx: &Transaction<'_>) -> Result<Vec<ForeignKey>> {
     Ok(found)
 }
 
-fn primary_key(tx: &Transaction<'_>, table: &str) -> Result<Vec<String>> {
+fn unique_parent_keys(tx: &Transaction<'_>, table: &str) -> Result<Vec<Vec<String>>> {
     let mut stmt =
         tx.prepare_cached("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")?;
-    let names = stmt
+    let primary_key: Vec<String> = stmt
         .query_map([table], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    Ok(names)
+    let mut keys = vec![primary_key];
+    keys.extend(
+        unique_indexes(tx, table)?
+            .into_iter()
+            .filter(|index| !index.partial && !index.has_expression)
+            .map(|index| {
+                index
+                    .columns
+                    .into_iter()
+                    .map(|column| column.name)
+                    .collect()
+            }),
+    );
+    Ok(keys)
 }
 
 /// A row a rewritten reference moved: `(table, old key, new key)`.
@@ -112,8 +131,8 @@ pub(super) fn rewrite_references(
     writer: &Writer<'_>,
     foreign_keys: &[ForeignKey],
     parent: &str,
-    merged: &Key,
-    survivor: &Key,
+    merged_values: &Key,
+    survivor_values: &Key,
     moved: &mut Moved,
 ) -> Result<Vec<MovedRow>> {
     let mut moved_rows = Vec::new();
@@ -124,7 +143,7 @@ pub(super) fn rewrite_references(
         let values: Vec<JsonValue> = fk
             .to
             .iter()
-            .filter_map(|c| key_value(merged, c).cloned())
+            .filter_map(|c| key_value(merged_values, c).cloned())
             .collect();
         if values.len() != fk.to.len() || !is_safe_identifier(&fk.child) {
             continue;
@@ -162,7 +181,7 @@ pub(super) fn rewrite_references(
             rows.collect::<rusqlite::Result<_>>()?
         };
         for key in referring {
-            moved_rows.extend(point_row_at(tx, writer, fk, &key, survivor, moved)?);
+            moved_rows.extend(point_row_at(tx, writer, fk, &key, survivor_values, moved)?);
         }
     }
     Ok(moved_rows)
@@ -176,14 +195,14 @@ fn point_row_at(
     writer: &Writer<'_>,
     fk: &ForeignKey,
     key: &Key,
-    parent: &Key,
+    parent_values: &Key,
     moved: &mut Moved,
 ) -> Result<Option<MovedRow>> {
     let schema = get_table_schema(tx, &fk.child).map_err(DatabaseError::from)?;
     let mut target = key.clone();
     let mut in_place: Vec<(String, JsonValue)> = Vec::new();
     for (from, to) in fk.from.iter().zip(&fk.to) {
-        let Some(value) = key_value(parent, to) else {
+        let Some(value) = key_value(parent_values, to) else {
             continue;
         };
         let Some(column) = schema
