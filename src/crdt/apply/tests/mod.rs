@@ -89,6 +89,10 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0006_resend_kept_against.sql"
     ))
     .expect("resend delete tracking");
+    conn.execute_batch(include_str!(
+        "../../../db/migrations/sql/0007_conflicts.sql"
+    ))
+    .expect("conflicts");
 }
 
 pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {

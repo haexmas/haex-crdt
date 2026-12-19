@@ -19,6 +19,7 @@
 //! public surface stays flat.
 
 mod attempt;
+mod conflict;
 mod delete_propagation;
 mod engine;
 mod grouping;

@@ -137,7 +137,7 @@ values (quickstart scenario 1).
 
 ### Tests for User Story 3
 
-- [ ] T013 [P] [US3] Extend `src/database/tests/unique_conflict.rs`: after spec 004's two-store collision both stores
+- [x] T013 [P] [US3] Extend `src/database/tests/unique_conflict.rs`: after spec 004's two-store collision both stores
   hold one identical open conflict (table, index, `loser_pks`, `claim_hlc`, `winner_pks`, displaced value with its HLC
   and signature); the scan ships the clear and the conflict under one transaction HLC; two stores that both detect the
   collision end with one conflict row; the two-transaction move of spec 004 US2 records none; replaying the older claim
@@ -157,11 +157,11 @@ values (quickstart scenario 1).
   `displaced TEXT NOT NULL`, `resolved TEXT` (nullable: "`NULL` while open"), `haex_hlc_no_sync TEXT`,
   `haex_column_hlcs_no_sync TEXT NOT NULL DEFAULT '{}'`, `haex_column_sigs_no_sync TEXT NOT NULL DEFAULT '{}'`,
   `PRIMARY KEY (table_name, index_name, loser_pks, claim_hlc)`. Assert the table in `src/db/migrations/tests.rs`.
-- [ ] T017 [US3] In `src/crdt/apply/unique.rs` let `resolve` also capture what a conflict needs: the index name, the
+- [x] T017 [US3] In `src/crdt/apply/unique.rs` let `resolve` also capture what a conflict needs: the index name, the
   claim HLC, the holder's canonical row key (`Holder` gains it) and the displaced cells with the HLC and signature they
   carried (staged cells from the incoming change, unstaged ones from `haex_column_sigs_no_sync`). `Cleared` holds one
   such entry per resolved index.
-- [ ] T018 [US3] New `src/crdt/apply/conflict.rs`: `record_conflicts` writes one `haex_conflicts` row per entry through
+- [x] T018 [US3] New `src/crdt/apply/conflict.rs`: `record_conflicts` writes one `haex_conflicts` row per entry through
   `src/crdt/apply/local_write.rs`, stamping and signing only the detection columns and never `resolved`
   (research R5), with `displaced` as a JSON object column → `{value, hlc, sig}`, values spelled as the crate spells
   them (`convert_value_ref_to_json`), under the clear's stamp and delivery HLC (research R6). Call it from
