@@ -28,7 +28,7 @@ pub struct World {
     /// and of every `UNIQUE` clear a store wrote, recorded after it applied.
     pub written: HashSet<String>,
     /// Every `UNIQUE` clear a store wrote: the note's row key and the HLC.
-    pub cleared: HashSet<(String, String)>,
+    pub cleared: HashSet<(usize, String, String)>,
 }
 
 impl World {
@@ -49,7 +49,7 @@ impl World {
     fn record_clears(&mut self, replica: usize) {
         for (row, hlc) in self.replicas[replica].clears() {
             if self.written.insert(hlc.clone()) {
-                self.cleared.insert((row, hlc));
+                self.cleared.insert((replica, row, hlc));
             }
         }
     }
@@ -83,7 +83,15 @@ impl World {
             }
             // Match each clear to a distinct displaced claim, newest eligible
             // claim first. One old conflict cannot account for two clears.
-            let missing = missing_clear_conflicts(&self.cleared, &displaced);
+            // Each replica may independently clear the same displaced claim,
+            // so match distinct claims within that replica's clear history.
+            let replica_clears = self
+                .cleared
+                .iter()
+                .filter(|(cleared_by, _, _)| *cleared_by == index)
+                .map(|(_, row, clear)| (row.clone(), clear.clone()))
+                .collect();
+            let missing = missing_clear_conflicts(&replica_clears, &displaced);
             for (row, clear) in missing {
                 broken.push(format!(
                     "replica {index} has no conflict for the clear of {row} at {clear}"
