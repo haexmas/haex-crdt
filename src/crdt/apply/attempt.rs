@@ -31,6 +31,7 @@ use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
 use crate::crdt::apply::merge::Merges;
 use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
+use crate::crdt::apply::policy_types::LocalWriteKind;
 use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
 use crate::crdt::columns::DELETED_ROWS_TABLE;
 use crate::crdt::hlc::HlcService;
@@ -231,7 +232,6 @@ fn run_phases(
         .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
 
     let mut merges = Merges::default();
-    let can_merge = policy.local_signer().is_some() && policy.authorizes_core_merges();
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
@@ -308,6 +308,7 @@ fn run_phases(
     // its survivor: a row it still finds here merges into the survivor
     // before it goes (spec 011, research R4).
     let merge_ids = merge_delete_ids(tx, &inbound_delete_ids)?;
+    let can_merge = !merge_ids.is_empty() && policy.local_signer(LocalWriteKind::Merge).is_some();
     early_delete_ids.retain(|id| !merge_ids.contains(id));
     last_delete_ids.extend(merge_ids);
     let late_delete_ids: HashSet<String> = inbound_delete_ids
@@ -396,12 +397,7 @@ fn run_phases(
     // The round's merges point the rows referring to the merged rows at
     // their survivors and log the deletes last, once every row they refer
     // from has landed (spec 011, US2).
-    merges.finish(
-        tx,
-        hlc_service,
-        policy.local_signer(),
-        max_accepted_hlc.as_deref(),
-    )
+    merges.finish(tx, hlc_service, policy, max_accepted_hlc.as_deref())
 }
 
 fn hold_pending_merge_deletes(ids: HashSet<String>, holds: &mut Vec<RowHold>) {

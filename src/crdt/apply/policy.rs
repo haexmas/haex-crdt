@@ -75,7 +75,7 @@ use crate::crdt::apply::report::{ApplyOutcome, ConstraintViolation};
 use crate::error::Result;
 use crate::signature::{RemoteChanges, SignatureProvider, Verdict};
 
-use super::policy_types::{ConstraintDecision, RowDecision, RowInput, RowWrite};
+use super::policy_types::{ConstraintDecision, LocalWriteKind, RowDecision, RowInput, RowWrite};
 
 /// The transaction-aware extension point for `apply_remote_changes`. See the
 /// module docs for the trust contract every implementation must honor.
@@ -189,40 +189,18 @@ pub trait ApplyPolicy {
         Ok(ConstraintDecision::Abort)
     }
 
-    /// The provider that signs the writes the core makes as this store
-    /// during the call: the clear that ends a `UNIQUE` collision by LWW
-    /// (see [`Self::on_constraint`]), and a merge's moved cells, rewritten
-    /// references and delete. The core decides those writes from the merge
-    /// rules alone and signs them like any local write, so they verify on
-    /// every peer.
+    /// Authorize a core-generated write by supplying its signer. Return
+    /// `None` (the default) to send that collision to [`Self::on_constraint`].
+    /// Without merge permission, a received merge delete acts as a normal delete.
     ///
-    /// Not a hook: the core calls it, never the other way round, and the
-    /// provider signs only those writes, never a peer's value as received.
+    /// A row-scoped policy can allow [`LocalWriteKind::UniqueClear`] alone.
+    /// Crossed clears also change a second row. Merges can additionally
+    /// rewrite child rows, including when applying a peer's merge delete.
     ///
-    /// Default: `None`. The core then writes no clear and merges nothing:
-    /// every `UNIQUE` collision goes to [`Self::on_constraint`], and a
-    /// received merge's delete deletes as any delete. A write without a
-    /// signature would be refused by every peer.
-    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+    /// Keep the signer stable for the duration of apply. The engine may
+    /// request it again after a mutable hook, before signing the writes.
+    fn local_signer(&self, _kind: LocalWriteKind) -> Option<&dyn SignatureProvider> {
         None
-    }
-
-    /// Whether this policy authorizes the core's merge of an admitted row
-    /// into a different survivor, including the survivor's cells and every
-    /// synced child row whose reference must move. Row-scoped policies must
-    /// opt in only if those core-generated writes are within their policy.
-    ///
-    /// Default: `false`; a merge-index collision goes to `on_constraint`.
-    fn authorizes_core_merges(&self) -> bool {
-        false
-    }
-
-    /// Permit a signed clear on the other stored row when two rows
-    /// each win one of two disjoint UNIQUE claims. Independent of merge
-    /// permission because these rows keep their distinct identities.
-    /// The default leaves the collision to `on_constraint`.
-    fn authorizes_crossed_clears(&self) -> bool {
-        false
     }
 
     /// Runs once per call, after the generic owner-delete propagation and

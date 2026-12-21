@@ -32,7 +32,8 @@ use rusqlite::Transaction;
 
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{
-    ColumnDecision, ConstraintDecision, RowDecision, RowInput, RowWrite, SignatureWrite,
+    ColumnDecision, ConstraintDecision, LocalWriteKind, RowDecision, RowInput, RowWrite,
+    SignatureWrite,
 };
 use crate::crdt::apply::preflight::verify_all_signatures;
 use crate::crdt::apply::report::ConstraintViolation;
@@ -77,16 +78,8 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         Ok(RowDecision::Columns(decisions))
     }
 
-    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
+    fn local_signer(&self, _kind: LocalWriteKind) -> Option<&dyn SignatureProvider> {
         Some(self.provider)
-    }
-
-    fn authorizes_core_merges(&self) -> bool {
-        true
-    }
-
-    fn authorizes_crossed_clears(&self) -> bool {
-        true
     }
 
     fn on_constraint(

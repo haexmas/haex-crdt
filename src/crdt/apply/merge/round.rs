@@ -14,13 +14,13 @@ use super::fan_out::{self, canonical, row_exists, Key, Moved};
 use super::references::{self, Writer};
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
+use crate::crdt::apply::{ApplyPolicy, LocalWriteKind};
 use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN, MERGED_INTO_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::db::error::DatabaseError;
 use crate::error::Result;
-use crate::signature::SignatureProvider;
 
 /// One row merged into another.
 struct Merge {
@@ -189,16 +189,17 @@ impl Merges {
         mut self,
         tx: &Transaction<'_>,
         hlc_service: &HlcService,
-        signer: Option<&dyn SignatureProvider>,
+        policy: &dyn ApplyPolicy,
         newest_seen: Option<&str>,
     ) -> Result<()> {
         if self.merges.is_empty() && self.moved.is_empty() {
             return Ok(());
         }
-        let Some(signer) = signer else {
-            // Nothing merges without a signer.
-            return Ok(());
-        };
+        let signer = policy.local_signer(LocalWriteKind::Merge).ok_or_else(|| {
+            DatabaseError::ValidationError {
+                reason: "apply policy withdrew its local signer during a merge".into(),
+            }
+        })?;
         if let Some(hlc) = newest_seen {
             self.note(hlc);
         }

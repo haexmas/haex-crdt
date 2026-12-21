@@ -41,7 +41,7 @@ use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::row::parse_column_hlcs;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_max};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
 use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
@@ -58,6 +58,24 @@ pub(super) struct Cleared {
     pub newest_seen: Option<String>,
     /// One per resolved index: the claim the clear displaced.
     pub displaced: Vec<DisplacedClaim>,
+}
+
+impl Cleared {
+    /// Apply the planned NULLs only after the policy has granted permission.
+    /// The constraint hook must see the original values on refusal.
+    pub(super) fn stage(&self, plan: &mut PlannedWrite<'_>) {
+        for column in &self.columns {
+            if let Some(staged) = plan
+                .staged
+                .iter_mut()
+                .find(|s| s.change.column_name == *column)
+            {
+                staged.value = SqlValue::Null;
+            } else if plan.exists && !plan.unique_clear_columns.contains(column) {
+                plan.unique_clear_columns.push(column.clone());
+            }
+        }
+    }
 }
 
 /// How one collision of a planned write can be resolved.
@@ -78,7 +96,7 @@ pub(super) enum Resolution {
 /// nullable columns in `cleared` to stamp once the write has landed.
 pub(super) fn resolve(
     tx: &Transaction<'_>,
-    plan: &mut PlannedWrite<'_>,
+    plan: &PlannedWrite<'_>,
     cleared: &mut Cleared,
 ) -> Result<Resolution> {
     let mut indexes = unique_indexes(tx, plan.table_name)?;
@@ -158,25 +176,7 @@ pub(super) fn resolve(
                 .collect(),
             claim_hlc: claim.hlc.expect("ordered claim"),
         });
-        for staged in plan.staged.iter_mut() {
-            if index.nullable.contains(&staged.change.column_name) {
-                staged.value = SqlValue::Null;
-            }
-        }
-        for column in &index.nullable {
-            if plan.exists
-                && !plan
-                    .staged
-                    .iter()
-                    .any(|staged| staged.change.column_name == *column)
-                && !plan.unique_clear_columns.contains(column)
-            {
-                plan.unique_clear_columns.push(column.clone());
-            }
-            if !cleared.columns.contains(column) {
-                cleared.columns.push(column.clone());
-            }
-        }
+        cleared.columns.extend(index.nullable);
         cleared.newest_seen = hlc_max(
             [newest_seen.as_str()]
                 .into_iter()
@@ -193,23 +193,14 @@ pub(super) fn resolve(
 
 /// Sets the cleared columns of the written row to `NULL`, stamps them as a
 /// write of this store and signs them with `signer`; see [`Cleared`].
-/// Returns the stamp, for the conflicts the clear records, or `None` if it
-/// cleared nothing.
+/// Return the stored key so the conflict uses the same identity as the signature.
 pub(super) fn stamp_cleared(
     tx: &Transaction<'_>,
-    hlc_service: &HlcService,
     signer: &dyn SignatureProvider,
     plan: &PlannedWrite<'_>,
     cleared: &Cleared,
-    shared: Option<LocalStamp>,
-) -> Result<Option<LocalStamp>> {
-    let Some(newest_seen) = &cleared.newest_seen else {
-        return Ok(None);
-    };
-    let stamp = match shared {
-        Some(stamp) => stamp,
-        None => LocalStamp::after(tx, hlc_service, newest_seen)?,
-    };
+    stamp: &LocalStamp,
+) -> Result<String> {
     let row_key = written_row_key(tx, plan)?;
     let row = LocalRow {
         table_name: plan.table_name,
@@ -224,12 +215,12 @@ pub(super) fn stamp_cleared(
         .iter()
         .map(|column| (column.clone(), SqlValue::Null))
         .collect();
-    write_local_cells(tx, signer, &row, &cells, &stamp)?;
-    Ok(Some(stamp))
+    write_local_cells(tx, signer, &row, &cells, stamp)?;
+    Ok(row_key)
 }
 
 /// The canonical row key as SQLite stored it after applying `plan`.
-pub(super) fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> Result<String> {
+fn written_row_key(tx: &Transaction<'_>, plan: &PlannedWrite<'_>) -> Result<String> {
     let keys: Vec<_> = plan.schema.iter().filter(|column| column.is_pk).collect();
     let columns = keys
         .iter()

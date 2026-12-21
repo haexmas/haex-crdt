@@ -18,29 +18,34 @@ queries on the constraint path and replay work proportional to the group.
 ## Constitution check
 
 Before design, the fixes fit the existing crate, worktree and test harness. After design,
-a default-off policy method isolates cross-row clears. No migration table or dependency is required. Two setup restrictions
-require a breaking change notice. Run formatting, all-feature tests and lint before delivery.
+the existing signer method grants each kind of write separately. No migration table or
+dependency is required. The policy signature and two setup restrictions require a breaking
+change notice. Run formatting, all-feature tests and lint before delivery.
 
 ## Reuse
 
 ### Reused as it is
 
 - src/crdt/hold/store.rs:111 loads the persisted payload and scope.
-- src/crdt/apply/unique.rs:232 reads the key SQLite stored.
+- src/crdt/apply/unique.rs:223 reads the key SQLite stored.
 - src/database/tests/held_support.rs:1 supplies real databases with growing schemas.
 
 ### Extended
 
-- src/crdt/apply/unique.rs:79 and src/crdt/apply/phase.rs:149 order collisions and sign displaced
+- src/crdt/apply/unique.rs:97 and src/crdt/apply/phase.rs:151 order collisions and sign displaced
   claims for apply and retries. src/crdt/apply/merge.rs:47 and src/crdt/apply/merge/round.rs:101 keep reference keys.
 - src/crdt/hold/classify.rs:102 and src/crdt/hold/budget.rs:68 retain and charge missing changes.
   src/crdt/apply/engine.rs:159 verifies retained changes on each replay.
 - src/crdt/trigger/key_rules.rs:16 checks keys for both open and migration.
 
+- src/crdt/apply/policy.rs:202 takes the operation kind so the engine requests
+  permission and a signer together.
+
 ### New
 
-The default-off permission in src/crdt/apply/policy.rs protects custom policies that allow
-merges. src/crdt/apply/unique/crossed.rs stages the other row and captures its old claim.
+LocalWriteKind in src/crdt/apply/policy_types.rs distinguishes the effects of conflict
+resolution. RowWriteKind only distinguishes SQL inserts and updates.
+src/crdt/apply/unique/crossed.rs stages the other row and captures its old claim.
 Setup diagnostics in src/crdt/trigger/mod.rs distinguish collation and empty payload
 from missing or nullable keys. Regression cases cover combinations absent from prior tests.
 
