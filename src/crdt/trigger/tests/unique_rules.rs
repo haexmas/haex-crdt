@@ -80,8 +80,8 @@ fn a_not_null_index_named_merge_sets_up() {
 fn a_redundant_unique_index_on_the_primary_key_sets_up() {
     assert_eq!(
         refusal(
-            "CREATE TABLE items (id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL); \
-             CREATE UNIQUE INDEX items_id ON items (id COLLATE NOCASE);"
+            "CREATE TABLE items (id TEXT COLLATE BINARY PRIMARY KEY NOT NULL); \
+             CREATE UNIQUE INDEX items_id ON items (id COLLATE BINARY);"
         ),
         None
     );

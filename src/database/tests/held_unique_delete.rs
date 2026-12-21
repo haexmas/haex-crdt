@@ -147,114 +147,13 @@ fn a_claim_on_a_value_its_own_transaction_releases_is_not_held() {
     assert_eq!(b.count("SELECT COUNT(*) FROM items"), 0);
 }
 
-/// A delete naming the row the batch updates by another spelling of its
-/// key, equal under the table's collation, waits for the update like the
-/// delete spelt as the update is: the update is newer than both, so the
-/// row stays whole.
+/// Reject the schema before any store can sign `a` and forward it as
+/// `A`, or compare the two differently when replaying a tombstone.
 #[test]
-fn a_delete_spelling_an_updated_row_differently_waits_for_the_update() {
-    let (s, r, u) = nocase_stores(true);
-    let lower = delete_spelt_lower();
-    s.write("DELETE FROM items WHERE id = 'A'");
-    let upper = flat(&s.groups(&["haex_deleted_rows"]));
-    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
-    let update = u.groups(&["items"]).pop().unwrap();
-
-    let batch: Vec<crate::ColumnChange> = lower.into_iter().chain(upper).chain(update).collect();
-    let outcome = r.db.apply_remote_changes(batch).unwrap();
-
-    assert_eq!(
-        outcome.report.skipped_delete_target_newer, 2,
-        "both deletes find the updated row"
-    );
-    assert_eq!(r.count("SELECT COUNT(*) FROM items"), 1);
-    assert_eq!(
-        r.text("SELECT a FROM items WHERE id = 'A'"),
-        Some("keep".into()),
-        "the delete spelt `a` did not run before the update"
-    );
-    assert_eq!(
-        r.text("SELECT b FROM items WHERE id = 'A'"),
-        Some("new".into())
-    );
-}
-
-/// Stores with a key column under `COLLATE NOCASE`; `s` writes `A`, which
-/// `r` and `u` receive when `with_row` holds.
-fn nocase_stores(with_row: bool) -> (Store, Store, Store) {
-    let s = store(GrowingSource::with(&[NOCASE]));
-    s.write("INSERT INTO items (id, a, b) VALUES ('A', 'keep', 'old')");
-    let insert = flat(&s.groups(&["items"]));
-    let r = store(GrowingSource::with(&[NOCASE]));
-    if with_row {
-        r.db.apply_remote_changes(insert.clone()).unwrap();
-    }
-    let u = store(GrowingSource::with(&[NOCASE]));
-    u.db.apply_remote_changes(insert).unwrap();
-    (s, r, u)
-}
-
-/// The deletes of a row `a`, never `A`, from a store of its own.
-fn delete_spelt_lower() -> Vec<crate::ColumnChange> {
-    let other = store(GrowingSource::with(&[NOCASE]));
-    other.write("INSERT INTO items (id, a, b) VALUES ('a', 'x', 'x')");
-    other.write("DELETE FROM items WHERE id = 'a'");
-    flat(&other.groups(&["haex_deleted_rows"]))
-}
-
-/// With only the delete spelt `a`, the update of `A` still writes the row
-/// the batch deletes, so it lands before that delete fans out.
-#[test]
-fn an_update_lands_before_a_delete_naming_its_row_only_by_another_spelling() {
-    let (_s, r, u) = nocase_stores(true);
-    let lower = delete_spelt_lower();
-    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
-    let update = u.groups(&["items"]).pop().unwrap();
-
-    let batch: Vec<crate::ColumnChange> = lower.into_iter().chain(update).collect();
-    let outcome = r.db.apply_remote_changes(batch).unwrap();
-
-    assert_eq!(outcome.report.skipped_delete_target_newer, 1);
-    assert_eq!(
-        r.text("SELECT a FROM items WHERE id = 'A'"),
-        Some("keep".into())
-    );
-    assert_eq!(
-        r.text("SELECT b FROM items WHERE id = 'A'"),
-        Some("new".into())
-    );
-}
-
-/// A delete of a row this store lacks keeps its place after the updates:
-/// an update spelt differently can write that row, and the delete, newer
-/// than the update, then removes it.
-#[test]
-fn a_newer_delete_spelt_differently_removes_the_row_an_update_writes() {
-    let (s, r, u) = nocase_stores(false);
-    s.write("DELETE FROM items WHERE id = 'A'");
-    let upper = flat(&s.groups(&["haex_deleted_rows"]));
-    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
-    let update = u.groups(&["items"]).pop().unwrap();
-    let lower = delete_spelt_lower();
-
-    let batch: Vec<crate::ColumnChange> = upper.into_iter().chain(update).chain(lower).collect();
-    r.db.apply_remote_changes(batch).unwrap();
-
-    assert_eq!(r.count("SELECT COUNT(*) FROM items"), 0);
-}
-
-/// As above without a delete spelt `A`: the update of `A` is no update of a
-/// row the batch deletes and lands in the last phase. The delete spelt
-/// `a`, of a row this store lacks, fans out after it and removes it.
-#[test]
-fn a_newer_delete_spelt_differently_removes_the_row_a_later_write_creates() {
-    let (_s, r, u) = nocase_stores(false);
-    u.write("UPDATE items SET b = 'new' WHERE id = 'A'");
-    let update = u.groups(&["items"]).pop().unwrap();
-    let lower = delete_spelt_lower();
-
-    let batch: Vec<crate::ColumnChange> = update.into_iter().chain(lower).collect();
-    r.db.apply_remote_changes(batch).unwrap();
-
-    assert_eq!(r.count("SELECT COUNT(*) FROM items"), 0);
+fn nocase_identity_is_refused_when_opening_a_store() {
+    let fixture = super::Fixture::with_source(super::source(&[NOCASE]));
+    let err = crate::Database::open(fixture.config)
+        .err()
+        .expect("unsafe key");
+    assert!(err.to_string().contains("BINARY"), "{err}");
 }
