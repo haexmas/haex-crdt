@@ -37,6 +37,11 @@ Independent check: inspect links immediately and validate new setup diagnostics.
 - [X] T012 Correct README.md and CHANGELOG.md and document upgrade requirements
 - [X] T013 Run the verification in quickstart.md and review the diff
 
+## PR follow-up
+
+- [X] T014 [US1] Test denied writes and signer withdrawal in src/crdt/apply/tests/merge.rs
+- [X] T015 [US1] Request a signer by operation in src/crdt/apply/policy.rs and update README.md
+
 ## Dependencies and delivery
 
 After setup and foundation the three stories are independent. T003, T006 and T009 can run

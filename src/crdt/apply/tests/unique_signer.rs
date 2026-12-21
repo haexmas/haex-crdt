@@ -33,7 +33,7 @@ fn peer_hlc(hlc: &HlcService, minutes: u64) -> String {
 /// A store holding row `b` with `y`, and row `a` with the newer claim on
 /// `x`. Then `b`'s older claim on `x` arrives. Returns the outcome and the
 /// HLC of the newer claim.
-fn collide(
+pub(super) fn collide(
     conn: &mut Connection,
     hlc: &HlcService,
     policy: &mut dyn ApplyPolicy,

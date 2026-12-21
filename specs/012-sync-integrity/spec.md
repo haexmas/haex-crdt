@@ -56,7 +56,9 @@ winners across two uniqueness rules, and a change arriving after a deletion.
   until safe to resolve. Document which identities may be automatically merged.
 - **FR-002** Decide identity before clearing ordinary unique values. Keep a recoverable conflict
   for each displaced claim and propagate it alongside the clear.
-- **FR-003** Resolve crossed unique claims without permanent mutual waiting.
+- **FR-003** Resolve crossed unique claims without permanent mutual waiting. Respect the
+  consumer's separate permissions for single-row clears, crossed clears and merges.
+  If a required signer becomes unavailable mid-write, roll back the batch.
 - **FR-004** A partial replay cannot remove a pending field or release an incomplete group.
   Respect explicit replacement, verification and storage limits.
 - **FR-005** Preserve primary and alternative references in either merge direction.

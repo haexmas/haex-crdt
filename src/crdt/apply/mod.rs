@@ -42,8 +42,8 @@ pub(crate) use engine::toggle_triggers;
 pub use engine::{apply_remote_changes, apply_remote_changes_with};
 pub use policy::ApplyPolicy;
 pub use policy_types::{
-    ColumnDecision, ConstraintDecision, IndexedChange, RowDecision, RowInput, RowWrite,
-    SignatureWrite, WrittenColumn,
+    ColumnDecision, ConstraintDecision, IndexedChange, LocalWriteKind, RowDecision, RowInput,
+    RowWrite, SignatureWrite, WrittenColumn,
 };
 pub use preflight::{preflight_batch, verify_all_signatures};
 pub use preimage::{column_sig_preimage, column_sig_preimage_from_parts};

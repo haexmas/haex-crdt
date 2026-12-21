@@ -29,7 +29,9 @@ use crate::crdt::apply::engine::plan_row_group;
 use crate::crdt::apply::local_write::LocalStamp;
 use crate::crdt::apply::merge::{self, Merges};
 use crate::crdt::apply::policy::ApplyPolicy;
-use crate::crdt::apply::policy_types::{ConstraintDecision, RowWrite, WrittenColumn};
+use crate::crdt::apply::policy_types::{
+    ConstraintDecision, LocalWriteKind, RowWrite, WrittenColumn,
+};
 use crate::crdt::apply::report::{
     ApplyOutcome, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason, SkippedChange,
 };
@@ -156,21 +158,22 @@ fn resolve_unique<'g>(
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
 ) -> Result<Option<Refused<'g>>> {
-    if policy.local_signer().is_none() || !refused.plan.has_sigs_column {
+    if !refused.plan.has_sigs_column {
         return Ok(Some(refused));
     }
     let mut cleared = Cleared::default();
     for _ in 0..MAX_UNIQUE_RESOLUTIONS {
-        let mut stored_loss = None;
-        let mut shared_stamp = None;
-        match unique::resolve(tx, &mut refused.plan, &mut cleared)? {
+        let mut crossed = None;
+        match unique::resolve(tx, &refused.plan, &mut cleared)? {
             Resolution::Unresolved => return Ok(Some(refused)),
-            Resolution::Cleared => {}
-            Resolution::Crossed(pair) => {
-                if !policy.authorizes_crossed_clears() {
+            Resolution::Cleared => {
+                if policy.local_signer(LocalWriteKind::UniqueClear).is_none() {
                     return Ok(Some(refused));
                 }
-                let Some(signer) = policy.local_signer() else {
+                cleared.stage(&mut refused.plan);
+            }
+            Resolution::Crossed(pair) => {
+                let Some(signer) = policy.local_signer(LocalWriteKind::CrossedClear) else {
                     return Ok(Some(refused));
                 };
                 // A policy can skip the incoming write. Undo the companion
@@ -179,17 +182,17 @@ fn resolve_unique<'g>(
                 let newest = cleared.newest_seen.as_deref().expect("two ordered claims");
                 let stamp = LocalStamp::after(tx, hlc_service, newest)?;
                 match pair.clear(tx, signer, &refused.plan, &stamp) {
-                    Ok(loss) => stored_loss = Some(loss),
+                    Ok(loss) => crossed = Some((loss, stamp)),
                     Err(error) if error.sqlite_error().and_then(classify_constraint).is_some() => {
                         tx.execute_batch("ROLLBACK TO haex_crossed; RELEASE haex_crossed")?;
                         return Ok(Some(refused));
                     }
                     Err(error) => return Err(error),
                 }
-                shared_stamp = Some(stamp);
+                cleared.stage(&mut refused.plan);
             }
             Resolution::Merge { holder } => {
-                if !policy.authorizes_core_merges() {
+                if policy.local_signer(LocalWriteKind::Merge).is_none() {
                     return Ok(Some(refused));
                 }
                 if !merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome)? {
@@ -203,7 +206,7 @@ fn resolve_unique<'g>(
         }
         let plan = refused.plan;
         let result = attempt_inner(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
-        if stored_loss.is_some() {
+        if crossed.is_some() {
             if !matches!(result.0, Attempt::Written) {
                 tx.execute_batch("ROLLBACK TO haex_crossed")?;
             }
@@ -211,36 +214,44 @@ fn resolve_unique<'g>(
         }
         match result {
             (Attempt::Written, Some(plan)) => {
-                // Asked before the clear was planned; a policy must not
-                // take it back in between.
-                let signer = policy.local_signer().ok_or_else(|| {
-                    Error::from(DatabaseError::ValidationError {
-                        reason: "apply policy withdrew its local signer during a UNIQUE clear"
-                            .to_string(),
-                    })
-                })?;
-                if let Some(stamp) =
-                    unique::stamp_cleared(tx, hlc_service, signer, &plan, &cleared, shared_stamp)?
-                {
-                    outcome.report.unique_cleared += cleared.columns.len();
-                    let loser_pks = unique::written_row_key(tx, &plan)?;
-                    if let Some(loss) = stored_loss {
-                        loss.record(tx, signer, plan.table_name, &loser_pks, &stamp, outcome)?;
-                    }
-                    conflict::record_conflicts(
-                        tx,
-                        signer,
-                        plan.table_name,
-                        &loser_pks,
-                        &stamp,
-                        cleared.displaced,
-                        &mut outcome.conflicts,
-                    )?;
+                let Some(newest) = &cleared.newest_seen else {
+                    return Ok(None);
+                };
+                let (kind, stamp, stored_loss) = match crossed {
+                    Some((loss, stamp)) => (LocalWriteKind::CrossedClear, stamp, Some(loss)),
+                    None => (
+                        LocalWriteKind::UniqueClear,
+                        LocalStamp::after(tx, hlc_service, newest)?,
+                        None,
+                    ),
+                };
+                // after_row borrowed the policy mutably. Require the same
+                // permission again before committing either side.
+                let signer =
+                    policy
+                        .local_signer(kind)
+                        .ok_or_else(|| DatabaseError::ValidationError {
+                            reason: "apply policy withdrew its local signer during a UNIQUE clear"
+                                .into(),
+                        })?;
+                let loser_pks = unique::stamp_cleared(tx, signer, &plan, &cleared, &stamp)?;
+                outcome.report.unique_cleared += cleared.columns.len();
+                if let Some(loss) = stored_loss {
+                    loss.record(tx, signer, plan.table_name, &loser_pks, &stamp, outcome)?;
                 }
+                conflict::record_conflicts(
+                    tx,
+                    signer,
+                    plan.table_name,
+                    &loser_pks,
+                    &stamp,
+                    cleared.displaced,
+                    &mut outcome.conflicts,
+                )?;
                 return Ok(None);
             }
             (Attempt::Refused(again), _)
-                if again.kind == ConstraintKind::Unique && stored_loss.is_none() =>
+                if again.kind == ConstraintKind::Unique && crossed.is_none() =>
             {
                 refused = *again;
             }

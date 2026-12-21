@@ -10,11 +10,11 @@ use std::time::Duration;
 use rusqlite::Connection;
 use serde_json::{json, Map, Value as JsonValue};
 
-use super::unique_signer::WithoutLocalSigner;
+use super::unique_signer::{collide, WithoutLocalSigner};
 use super::{change, create_crdt_table, hlc_ahead_of_now, make_fixture};
 use crate::crdt::apply::{
     apply_remote_changes, column_sig_preimage_from_parts, ApplyPolicy, ConstraintDecision,
-    ConstraintKind, RowDecision, RowInput, RowWrite, SignatureApplyPolicy,
+    ConstraintKind, LocalWriteKind, RowDecision, RowInput, RowWrite, SignatureApplyPolicy,
 };
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, CONFLICTS_TABLE, DELETED_ROWS_TABLE, MERGED_INTO_COLUMN,
@@ -213,18 +213,21 @@ fn a_policy_without_a_local_signer_merges_nothing() {
     );
 }
 
-struct SignerWithoutMergeOptIn<'a>(SignatureApplyPolicy<'a>);
+struct RestrictedPolicy<'a> {
+    inner: SignatureApplyPolicy<'a>,
+    merge_until_write: bool,
+}
 
-impl ApplyPolicy for SignerWithoutMergeOptIn<'_> {
+impl ApplyPolicy for RestrictedPolicy<'_> {
     fn preflight(&mut self, changes: &crate::signature::RemoteChanges) -> crate::Result<()> {
-        ApplyPolicy::preflight(&mut self.0, changes)
+        ApplyPolicy::preflight(&mut self.inner, changes)
     }
 
     fn verdicts(
         &mut self,
         changes: &crate::signature::RemoteChanges,
     ) -> crate::Result<Vec<Verdict>> {
-        ApplyPolicy::verdicts(&mut self.0, changes)
+        ApplyPolicy::verdicts(&mut self.inner, changes)
     }
 
     fn prepare_row(
@@ -232,21 +235,40 @@ impl ApplyPolicy for SignerWithoutMergeOptIn<'_> {
         tx: &rusqlite::Transaction<'_>,
         row: RowInput<'_>,
     ) -> crate::Result<RowDecision> {
-        ApplyPolicy::prepare_row(&mut self.0, tx, row)
+        ApplyPolicy::prepare_row(&mut self.inner, tx, row)
     }
 
     fn on_constraint(
         &mut self,
         _tx: &rusqlite::Transaction<'_>,
-        _attempted: RowWrite<'_>,
+        attempted: RowWrite<'_>,
         _violation: crate::crdt::apply::ConstraintViolation,
         _error: &rusqlite::Error,
     ) -> crate::Result<ConstraintDecision> {
+        // The rejected write still owns its original values. A policy
+        // must never see a clear it did not authorize as attempted input.
+        assert!(attempted
+            .columns
+            .iter()
+            .all(|c| *c.value != rusqlite::types::Value::Null));
         Ok(ConstraintDecision::Hold)
     }
 
-    fn local_signer(&self) -> Option<&dyn SignatureProvider> {
-        ApplyPolicy::local_signer(&self.0)
+    fn after_row(
+        &mut self,
+        _tx: &rusqlite::Transaction<'_>,
+        _row: RowWrite<'_>,
+    ) -> crate::Result<()> {
+        self.merge_until_write = false;
+        Ok(())
+    }
+
+    fn local_signer(&self, kind: LocalWriteKind) -> Option<&dyn SignatureProvider> {
+        match kind {
+            LocalWriteKind::UniqueClear => self.inner.local_signer(kind),
+            LocalWriteKind::Merge if self.merge_until_write => self.inner.local_signer(kind),
+            _ => None,
+        }
     }
 }
 
@@ -265,7 +287,10 @@ fn a_row_scoped_policy_must_opt_in_before_core_merges_an_admitted_row() {
             json!("x"),
         )],
         &hlc,
-        &mut SignerWithoutMergeOptIn(SignatureApplyPolicy::new(&signer)),
+        &mut RestrictedPolicy {
+            inner: SignatureApplyPolicy::new(&signer),
+            merge_until_write: false,
+        },
     )
     .unwrap();
 
@@ -279,7 +304,10 @@ fn a_local_signer_alone_cannot_clear_a_different_rows_claim() {
     let (mut conn, hlc, _) = make_fixture();
     create_crdt_table(&conn, "items", "email TEXT UNIQUE, name TEXT UNIQUE");
     let signer = TestSigner::new("local");
-    let mut policy = SignerWithoutMergeOptIn(SignatureApplyPolicy::new(&signer));
+    let mut policy = RestrictedPolicy {
+        inner: SignatureApplyPolicy::new(&signer),
+        merge_until_write: false,
+    };
     let middle = peer_hlc(&hlc, 2);
     apply_remote_changes(
         &mut conn,
@@ -305,4 +333,46 @@ fn a_local_signer_alone_cannot_clear_a_different_rows_claim() {
     assert_eq!(outcome.report.unique_cleared, 0);
     assert_eq!(rows(&conn), [("a".into(), "x".into(), Some("Ann".into()))]);
     assert_eq!(count(&conn, CONFLICTS_TABLE), 0);
+}
+
+#[test]
+fn a_row_scoped_signer_can_resolve_an_ordinary_claim() {
+    let (mut conn, hlc, _) = make_fixture();
+    let signer = TestSigner::new("local");
+    let mut policy = RestrictedPolicy {
+        inner: SignatureApplyPolicy::new(&signer),
+        merge_until_write: false,
+    };
+    let (outcome, _) = collide(&mut conn, &hlc, &mut policy);
+    assert_eq!(outcome.report.unique_cleared, 1);
+    assert_eq!(count(&conn, CONFLICTS_TABLE), 1);
+}
+
+#[test]
+fn withdrawing_the_merge_signer_after_a_write_rolls_back_the_batch() {
+    let (mut conn, hlc, _) = make_fixture();
+    two_rows(&mut conn, &hlc);
+    let before = rows(&conn);
+    let signer = TestSigner::new("local");
+    let mut policy = RestrictedPolicy {
+        inner: SignatureApplyPolicy::new(&signer),
+        merge_until_write: true,
+    };
+    let stamp = peer_hlc(&hlc, 3);
+    let error = apply_remote_changes(
+        &mut conn,
+        vec![
+            change("items", "c", "email", &stamp, json!("x")),
+            change("items", "c", "name", &stamp, json!("Chris")),
+        ],
+        &hlc,
+        &mut policy,
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("withdrew its local signer"),
+        "{error}"
+    );
+    assert_eq!(rows(&conn), before);
+    assert!(merge_deletes(&conn).is_empty());
 }

@@ -7,6 +7,18 @@ use serde_json::Value as JsonValue;
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::ColumnInfo;
 
+/// A local write generated during remote apply. A policy grants permission
+/// for each kind by returning a signer from [`super::ApplyPolicy::local_signer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalWriteKind {
+    /// Clear a losing claim on the admitted row and record the conflict.
+    UniqueClear,
+    /// Clear one claim on each of two rows and record both conflicts.
+    CrossedClear,
+    /// Merge rows, move references and log the deletion of the losing key.
+    Merge,
+}
+
 /// One change from the original batch, still at its original position.
 pub struct IndexedChange<'a> {
     /// Index into the original, unfiltered batch passed to
