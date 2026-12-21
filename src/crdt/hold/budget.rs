@@ -26,6 +26,15 @@ pub(crate) struct Budget {
     pub refused_signature: Vec<(Candidate, Option<usize>)>,
 }
 
+impl Held {
+    fn additional_bytes(&self) -> usize {
+        if self.candidate.stored.is_some() && !self.received {
+            return 0;
+        }
+        group_bytes(&self.candidate.changes).saturating_sub(self.candidate.stored_bytes)
+    }
+}
+
 impl Budget {
     pub fn new(limits: HoldLimits) -> Self {
         Self {
@@ -57,7 +66,8 @@ impl Budget {
     /// Holds `held` within its scope's limit, or refuses its group. A group
     /// held already counts once, in the store.
     pub fn hold(&mut self, conn: &Connection, held: Held, into: &mut Vec<Held>) -> Result<()> {
-        if held.candidate.stored.is_some() {
+        let bytes = held.additional_bytes();
+        if bytes == 0 {
             into.push(held);
             return Ok(());
         }
@@ -66,7 +76,7 @@ impl Budget {
             Some(_) => self.limits.per_scope_bytes,
             None => self.limits.unscoped_bytes,
         };
-        let bytes = group_bytes(&held.candidate.changes);
+
         let used = self.used_in(conn, &scope)?;
         if used.saturating_add(bytes) > limit {
             self.refuse(held.candidate);
@@ -79,10 +89,7 @@ impl Budget {
 
     /// Gives back the bytes `held` took, when the call no longer holds it.
     pub fn release(&mut self, held: &Held) {
-        if held.candidate.stored.is_some() {
-            return;
-        }
-        let bytes = group_bytes(&held.candidate.changes);
+        let bytes = held.additional_bytes();
         if let Some(used) = self.used.get_mut(&held.candidate.scope) {
             *used = used.saturating_sub(bytes);
         }
@@ -129,10 +136,7 @@ impl Budget {
             .partition(|h| self.behind_refused(&h.candidate));
         *held = held_kept;
         for h in held_behind {
-            let bytes = group_bytes(&h.candidate.changes);
-            if let Some(used) = self.used.get_mut(&h.candidate.scope) {
-                *used = used.saturating_sub(bytes);
-            }
+            self.release(&h);
             self.refuse(h.candidate);
         }
         for candidate in behind {

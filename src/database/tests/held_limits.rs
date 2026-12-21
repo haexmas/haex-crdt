@@ -166,3 +166,24 @@ fn a_refusal_in_the_second_pass_stops_the_later_groups_of_its_origin() {
     );
     assert_eq!(a.count("SELECT COUNT(*) FROM nums WHERE id = 'm3'"), 0);
 }
+
+#[test]
+fn a_partial_replay_cannot_grow_a_stored_group_past_the_limit() {
+    let sender = store(GrowingSource::with(&[ITEMS]));
+    sender.write("INSERT INTO items (id,title) VALUES ('x','one'),('y','two')");
+    let group = flat(&sender.groups(&["items"]));
+    assert_eq!(group[0].delivery_hlc(), group[1].delivery_hlc());
+    let source = GrowingSource::with(&[]);
+    let target = store_with(source.clone(), |config| {
+        config.hold_limits.unscoped_bytes = group_bytes(&group[..1])
+    });
+    target.db.apply_remote_changes(group[..1].to_vec()).unwrap();
+    let outcome = target.db.apply_remote_changes(group[1..].to_vec()).unwrap();
+    assert_eq!(outcome.groups.refused.len(), 1);
+    source.add(ITEMS.0, ITEMS.1);
+    target.db.apply_migrations().unwrap();
+    assert_eq!(
+        target.text("SELECT title FROM items"),
+        group[0].value.as_str().map(String::from)
+    );
+}
