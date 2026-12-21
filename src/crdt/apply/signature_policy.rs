@@ -85,6 +85,10 @@ impl<'a> ApplyPolicy for SignatureApplyPolicy<'a> {
         true
     }
 
+    fn authorizes_crossed_clears(&self) -> bool {
+        true
+    }
+
     fn on_constraint(
         &mut self,
         _tx: &Transaction<'_>,

@@ -273,3 +273,36 @@ fn a_row_scoped_policy_must_opt_in_before_core_merges_an_admitted_row() {
     assert_eq!(outcome.report.held, 1);
     assert_eq!(rows(&conn).len(), 2);
 }
+
+#[test]
+fn a_local_signer_alone_cannot_clear_a_different_rows_claim() {
+    let (mut conn, hlc, _) = make_fixture();
+    create_crdt_table(&conn, "items", "email TEXT UNIQUE, name TEXT UNIQUE");
+    let signer = TestSigner::new("local");
+    let mut policy = SignerWithoutMergeOptIn(SignatureApplyPolicy::new(&signer));
+    let middle = peer_hlc(&hlc, 2);
+    apply_remote_changes(
+        &mut conn,
+        vec![
+            change("items", "a", "email", &peer_hlc(&hlc, 1), json!("x")),
+            change("items", "a", "name", &peer_hlc(&hlc, 3), json!("Ann")),
+        ],
+        &hlc,
+        &mut policy,
+    )
+    .unwrap();
+    let outcome = apply_remote_changes(
+        &mut conn,
+        vec![
+            change("items", "b", "email", &middle, json!("x")),
+            change("items", "b", "name", &middle, json!("Ann")),
+        ],
+        &hlc,
+        &mut policy,
+    )
+    .unwrap();
+    assert_eq!(outcome.report.held, 2);
+    assert_eq!(outcome.report.unique_cleared, 0);
+    assert_eq!(rows(&conn), [("a".into(), "x".into(), Some("Ann".into()))]);
+    assert_eq!(count(&conn, CONFLICTS_TABLE), 0);
+}

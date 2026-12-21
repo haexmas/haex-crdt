@@ -5,8 +5,8 @@ Branch `012-sync-integrity` · [Spec](spec.md) · 2026-12-21
 ## Summary
 
 Decide merge identity before clearing ordinary unique claims. Defer ambiguous reassignments.
-Resolve disjoint crossed claims on the same pair in the apply transaction. Keep the loser's
-complete reference values. Combine partial held replays and validate supported primary keys.
+Resolve disjoint crossed claims on the same pair in the apply transaction. Keep the original reference
+values of both rows. Combine partial held replays and validate supported primary keys.
 
 ## Technical context and structure
 
@@ -18,7 +18,7 @@ queries on the constraint path and replay work proportional to the group.
 ## Constitution check
 
 Before design, the fixes fit the existing crate, worktree and test harness. After design,
-no new public operation, migration table or dependency is required. Two setup restrictions
+a default-off policy method isolates cross-row clears. No migration table or dependency is required. Two setup restrictions
 require a breaking change notice. Run formatting, all-feature tests and lint before delivery.
 
 ## Reuse
@@ -26,19 +26,21 @@ require a breaking change notice. Run formatting, all-feature tests and lint bef
 ### Reused as it is
 
 - src/crdt/hold/store.rs:111 loads the persisted payload and scope.
-- src/crdt/apply/unique.rs:188 reads the key SQLite stored.
+- src/crdt/apply/unique.rs:232 reads the key SQLite stored.
 - src/database/tests/held_support.rs:1 supplies real databases with growing schemas.
 
 ### Extended
 
-- src/crdt/apply/unique.rs:75 and phase.rs:147 order collisions and sign displaced
-  claims for apply and retries. merge.rs:46 and merge/round.rs:102 keep reference keys.
-- src/crdt/hold/classify.rs:97 and budget.rs:59 retain and charge missing changes.
+- src/crdt/apply/unique.rs:79 and src/crdt/apply/phase.rs:149 order collisions and sign displaced
+  claims for apply and retries. src/crdt/apply/merge.rs:47 and src/crdt/apply/merge/round.rs:101 keep reference keys.
+- src/crdt/hold/classify.rs:102 and src/crdt/hold/budget.rs:68 retain and charge missing changes.
   src/crdt/apply/engine.rs:159 verifies retained changes on each replay.
 - src/crdt/trigger/key_rules.rs:16 checks keys for both open and migration.
 
 ### New
 
+The default-off permission in src/crdt/apply/policy.rs protects custom policies that allow
+merges. src/crdt/apply/unique/crossed.rs stages the other row and captures its old claim.
 Setup diagnostics in src/crdt/trigger/mod.rs distinguish collation and empty payload
 from missing or nullable keys. Regression cases cover combinations absent from prior tests.
 
