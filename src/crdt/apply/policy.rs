@@ -166,10 +166,11 @@ pub trait ApplyPolicy {
     /// the hook is not called. On a merge index (`_merge`) the two rows
     /// merge instead, counted in
     /// [`ApplyReport::merged`](super::ApplyReport::merged). The hook is
-    /// called for the rest: the incoming claim is the newer one (the value
-    /// may be about to be released), the holder carries no HLC, the index
-    /// is partial or an expression index, or the policy has no local
-    /// signer.
+    /// called for ambiguous transfers between established rows. Opposite
+    /// winners on two disjoint indexes of the same pair are cleared together
+    /// when the policy authorizes cross-row writes. Other incoming wins
+    /// wait for release. The hook also handles a holder without an HLC, an index
+    /// with a predicate or expression, or a policy without a local signer.
     ///
     /// [`ConstraintDecision::Hold`] keeps every transaction group with a
     /// change in the row for a later retry: the engine rolls back what the
@@ -213,6 +214,14 @@ pub trait ApplyPolicy {
     ///
     /// Default: `false`; a merge-index collision goes to `on_constraint`.
     fn authorizes_core_merges(&self) -> bool {
+        false
+    }
+
+    /// Permit a signed clear on the other stored row when two rows
+    /// each win one of two disjoint UNIQUE claims. Independent of merge
+    /// permission because these rows keep their distinct identities.
+    /// The default leaves the collision to `on_constraint`.
+    fn authorizes_crossed_clears(&self) -> bool {
         false
     }
 

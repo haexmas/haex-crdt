@@ -5,7 +5,7 @@
 //! claim wins, as LWW decides everywhere else. A claim is the index's
 //! columns of a row; its HLC is the newest HLC among them.
 //!
-//! Only a store that already holds the newer claim acts: when the older
+//! Normally the store that already holds the newer claim acts: when the older
 //! claim reaches it, it writes that row with the claim's columns `NULL`,
 //! stamps them as a write of its own and signs them with the policy's
 //! [`super::ApplyPolicy::local_signer`], so the clear reaches and verifies
@@ -16,7 +16,9 @@
 //! would be wrong when the claims are not concurrent at all: a store that
 //! moved the value from one row to another in two transactions is seen
 //! claiming it before its release arrives, and a clear stamped now would
-//! override that release.
+//! override that release. For opposite winners across disjoint indexes
+//! of the same two rows, both stores would wait forever. Resolve those
+//! together under one stamp when cross-row writes are authorized.
 //!
 //! The clear records the values it displaced as a conflict ([`super::conflict`])
 //! in the same local write, so the two travel together.
@@ -28,6 +30,8 @@
 //! index are left alone: their collision keeps going to the apply policy,
 //! which holds the row. Setup refuses all of them.
 
+mod crossed;
+
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{ToSql, Transaction};
 use serde_json::Value as JsonValue;
@@ -37,7 +41,7 @@ use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::row::parse_column_hlcs;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, hlc_max, HlcService};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_max, HlcService};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
 use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
@@ -60,6 +64,8 @@ pub(super) struct Cleared {
 pub(super) enum Resolution {
     /// The claim `plan` writes is the older one and is written as `NULL`.
     Cleared,
+    /// The two rows each lose a different claim.
+    Crossed(Box<crossed::Pair>),
     /// The collision is on a merge index: the rows merge, `holder` being
     /// the canonical key of the stored row (see [`super::merge`]).
     Merge { holder: String },
@@ -68,19 +74,22 @@ pub(super) enum Resolution {
 }
 
 /// Resolves the collision that refused `plan` on one of its table's
-/// `UNIQUE` indexes. On a merge index the two rows merge, whatever their
-/// claims' HLCs. On any other index, if the claim `plan` writes is the
-/// older one, it is written as `NULL` instead, and `cleared` collects those
-/// columns to stamp once the write has landed.
+/// `UNIQUE` indexes. Merge stable identities first. Collect the losing
+/// nullable columns in `cleared` to stamp once the write has landed.
 pub(super) fn resolve(
     tx: &Transaction<'_>,
     plan: &mut PlannedWrite<'_>,
     cleared: &mut Cleared,
 ) -> Result<Resolution> {
-    let resolvable = unique_indexes(tx, plan.table_name)?
+    let mut indexes = unique_indexes(tx, plan.table_name)?;
+    // Identity determines which row owns any displaced ordinary claim.
+    indexes.sort_by_key(|index| !index.is_merge);
+    let mut losses = Vec::new();
+    let mut wins = Vec::new();
+    for index in indexes
         .into_iter()
-        .filter(|index| !index.partial && !index.has_expression);
-    for index in resolvable {
+        .filter(|i| !i.partial && !i.has_expression)
+    {
         let Some(claim) = incoming_claim(tx, plan, &index)? else {
             continue;
         };
@@ -88,6 +97,11 @@ pub(super) fn resolve(
             continue;
         };
         if index.is_merge {
+            // An existing row taking a different row's identity may be the
+            // second half of a transfer whose release is still in flight.
+            if plan.exists && !plan.into_survivor && claim.hlc != holder.claim_hlc {
+                return Ok(Resolution::Unresolved);
+            }
             return Ok(Resolution::Merge {
                 holder: holder.row_key,
             });
@@ -101,25 +115,39 @@ pub(super) fn resolve(
         if index.nullable.is_empty() {
             return Ok(Resolution::Unresolved);
         }
-        let newest_seen = hlc_max([claim_hlc].into_iter().chain(holder.claim_hlc.as_deref()))
-            .unwrap_or(claim_hlc)
-            .to_string();
-        let incoming_wins = holder
-            .claim_hlc
-            .as_deref()
-            .is_none_or(|held| hlc_is_newer(claim_hlc, held));
-        if holder
-            .claim_hlc
-            .as_deref()
-            .is_some_and(|held| compare_hlc_strings(claim_hlc, held).is_eq())
+        let Some(held) = holder.claim_hlc.as_deref() else {
+            return Ok(Resolution::Unresolved);
+        };
+        match compare_hlc_strings(claim_hlc, held) {
+            std::cmp::Ordering::Equal => return Ok(Resolution::Unresolved),
+            std::cmp::Ordering::Greater => wins.push((index, claim, holder)),
+            std::cmp::Ordering::Less => losses.push((index, claim, holder)),
+        }
+    }
+
+    let crossed = if wins.is_empty() {
+        None
+    } else {
+        // A single incoming win can be a reordered transfer. Only the
+        // mutual wait between the same two rows is safe to break here.
+        if wins.len() != 1 || losses.len() != 1 || !cleared.columns.is_empty() {
+            return Ok(Resolution::Unresolved);
+        }
+        let (index, claim, holder) = wins.remove(0);
+        let (other, _, loser) = &losses[0];
+        if holder.row_key != loser.row_key
+            || index
+                .columns
+                .iter()
+                .any(|c| other.columns.iter().any(|d| d.name == c.name))
         {
-            // Equal claims cannot be resolved symmetrically: both replicas
-            // would clear their own row. Let the policy hold the collision.
             return Ok(Resolution::Unresolved);
         }
-        if incoming_wins {
-            return Ok(Resolution::Unresolved);
-        }
+        cleared.newest_seen = claim.hlc;
+        Some(crossed::Pair::new(index, holder))
+    };
+    if let Some((index, claim, holder)) = losses.into_iter().next() {
+        let newest_seen = holder.claim_hlc.expect("ordered holder");
         cleared.displaced.push(DisplacedClaim {
             index_name: index.name.clone(),
             winner_pks: holder.row_key,
@@ -128,7 +156,7 @@ pub(super) fn resolve(
                 .into_iter()
                 .filter(|cell| index.nullable.contains(&cell.column))
                 .collect(),
-            claim_hlc: claim_hlc.to_string(),
+            claim_hlc: claim.hlc.expect("ordered claim"),
         });
         for staged in plan.staged.iter_mut() {
             if index.nullable.contains(&staged.change.column_name) {
@@ -155,7 +183,10 @@ pub(super) fn resolve(
                 .chain(cleared.newest_seen.as_deref()),
         )
         .map(str::to_string);
-        return Ok(Resolution::Cleared);
+        return Ok(match crossed {
+            Some(pair) => Resolution::Crossed(Box::new(pair)),
+            None => Resolution::Cleared,
+        });
     }
     Ok(Resolution::Unresolved)
 }
@@ -170,11 +201,15 @@ pub(super) fn stamp_cleared(
     signer: &dyn SignatureProvider,
     plan: &PlannedWrite<'_>,
     cleared: &Cleared,
+    shared: Option<LocalStamp>,
 ) -> Result<Option<LocalStamp>> {
     let Some(newest_seen) = &cleared.newest_seen else {
         return Ok(None);
     };
-    let stamp = LocalStamp::after(tx, hlc_service, newest_seen)?;
+    let stamp = match shared {
+        Some(stamp) => stamp,
+        None => LocalStamp::after(tx, hlc_service, newest_seen)?,
+    };
     let row_key = written_row_key(tx, plan)?;
     let row = LocalRow {
         table_name: plan.table_name,
@@ -256,7 +291,13 @@ fn incoming_claim(
                 hlc: Some(staged.change.hlc_timestamp.clone()),
                 sig: staged.change.sig.clone(),
             },
-            None if plan.exists => stored_cell(tx, plan, &column.name)?,
+            None if plan.exists => stored_cell(
+                tx,
+                plan.table_name,
+                &plan.where_clause,
+                &plan.pk_values,
+                &column.name,
+            )?,
             None => DisplacedCell {
                 column: column.name.clone(),
                 value: match plan.row_pks.get(&column.name) {
@@ -279,26 +320,28 @@ fn incoming_claim(
     Ok(Some(Claim { cells, hlc }))
 }
 
-/// The stored cell `column` of the row `plan` writes, with the HLC the
+/// The stored cell `column` of the selected row, with the HLC the
 /// scanner ships for it and its signature.
 fn stored_cell(
     tx: &Transaction<'_>,
-    plan: &PlannedWrite<'_>,
+    table_name: &str,
+    where_clause: &str,
+    pk_values: &[JsonValue],
     column: &str,
 ) -> Result<DisplacedCell> {
-    let params = ValueConverter::convert_params(&plan.pk_values)?;
+    let params = ValueConverter::convert_params(pk_values)?;
     let refs: Vec<&dyn ToSql> = params.iter().map(|v| v as &dyn ToSql).collect();
     let (value, row_hlc, map, sigs): (SqlValue, Option<String>, Option<String>, Option<String>) =
         tx.query_row(
             &format!(
                 "SELECT \"{column}\", {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}, \
                  {COLUMN_SIGS_COLUMN} FROM \"{}\" WHERE {}",
-                plan.table_name, plan.where_clause
+                table_name, where_clause
             ),
             refs.as_slice(),
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )?;
-    let map = parse_column_hlcs(map.as_deref(), plan.table_name)?;
+    let map = parse_column_hlcs(map.as_deref(), table_name)?;
     let own = map.get(column).and_then(JsonValue::as_str);
     let hlc = shipped_hlc(own, row_hlc.as_deref(), map.is_empty()).map(str::to_string);
     let sig = sigs
@@ -316,6 +359,7 @@ fn stored_cell(
 /// Another row holding `values` in `index`'s columns: its canonical row key
 /// and the HLC of its claim (`None` if it carries none).
 struct Holder {
+    row_hlc: String,
     row_key: String,
     claim_hlc: Option<String>,
 }
@@ -384,7 +428,11 @@ fn holder_of(
         .into_iter()
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let row_key = row_key_json(keys.into_iter().zip(key_values.iter()))?;
-    Ok(Some(Holder { row_key, claim_hlc }))
+    Ok(Some(Holder {
+        row_key,
+        claim_hlc,
+        row_hlc: row_hlc.unwrap_or_default(),
+    }))
 }
 
 fn quote_identifier(identifier: &str) -> String {

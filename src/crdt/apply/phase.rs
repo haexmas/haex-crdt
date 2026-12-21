@@ -26,6 +26,7 @@ use crate::crdt::apply::attempt::RowHold;
 use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
 use crate::crdt::apply::engine::plan_row_group;
+use crate::crdt::apply::local_write::LocalStamp;
 use crate::crdt::apply::merge::{self, Merges};
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::{ConstraintDecision, RowWrite, WrittenColumn};
@@ -160,9 +161,33 @@ fn resolve_unique<'g>(
     }
     let mut cleared = Cleared::default();
     for _ in 0..MAX_UNIQUE_RESOLUTIONS {
+        let mut stored_loss = None;
+        let mut shared_stamp = None;
         match unique::resolve(tx, &mut refused.plan, &mut cleared)? {
             Resolution::Unresolved => return Ok(Some(refused)),
             Resolution::Cleared => {}
+            Resolution::Crossed(pair) => {
+                if !policy.authorizes_crossed_clears() {
+                    return Ok(Some(refused));
+                }
+                let Some(signer) = policy.local_signer() else {
+                    return Ok(Some(refused));
+                };
+                // A policy can skip the incoming write. Undo the companion
+                // clear in that case, even if the whole attempt commits.
+                tx.execute_batch("SAVEPOINT haex_crossed")?;
+                let newest = cleared.newest_seen.as_deref().expect("two ordered claims");
+                let stamp = LocalStamp::after(tx, hlc_service, newest)?;
+                match pair.clear(tx, signer, &refused.plan, &stamp) {
+                    Ok(loss) => stored_loss = Some(loss),
+                    Err(error) if error.sqlite_error().and_then(classify_constraint).is_some() => {
+                        tx.execute_batch("ROLLBACK TO haex_crossed; RELEASE haex_crossed")?;
+                        return Ok(Some(refused));
+                    }
+                    Err(error) => return Err(error),
+                }
+                shared_stamp = Some(stamp);
+            }
             Resolution::Merge { holder } => {
                 if !policy.authorizes_core_merges() {
                     return Ok(Some(refused));
@@ -177,7 +202,14 @@ fn resolve_unique<'g>(
             }
         }
         let plan = refused.plan;
-        match attempt_inner(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)? {
+        let result = attempt_inner(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
+        if stored_loss.is_some() {
+            if !matches!(result.0, Attempt::Written) {
+                tx.execute_batch("ROLLBACK TO haex_crossed")?;
+            }
+            tx.execute_batch("RELEASE haex_crossed")?;
+        }
+        match result {
             (Attempt::Written, Some(plan)) => {
                 // Asked before the clear was planned; a policy must not
                 // take it back in between.
@@ -188,10 +220,13 @@ fn resolve_unique<'g>(
                     })
                 })?;
                 if let Some(stamp) =
-                    unique::stamp_cleared(tx, hlc_service, signer, &plan, &cleared)?
+                    unique::stamp_cleared(tx, hlc_service, signer, &plan, &cleared, shared_stamp)?
                 {
                     outcome.report.unique_cleared += cleared.columns.len();
                     let loser_pks = unique::written_row_key(tx, &plan)?;
+                    if let Some(loss) = stored_loss {
+                        loss.record(tx, signer, plan.table_name, &loser_pks, &stamp, outcome)?;
+                    }
                     conflict::record_conflicts(
                         tx,
                         signer,
@@ -204,7 +239,9 @@ fn resolve_unique<'g>(
                 }
                 return Ok(None);
             }
-            (Attempt::Refused(again), _) if again.kind == ConstraintKind::Unique => {
+            (Attempt::Refused(again), _)
+                if again.kind == ConstraintKind::Unique && stored_loss.is_none() =>
+            {
                 refused = *again;
             }
             (Attempt::Refused(other), _) => return Ok(Some(*other)),

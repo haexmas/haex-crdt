@@ -95,8 +95,10 @@ fn a_store_whose_copy_never_collided_points_its_own_references_at_the_survivor()
     );
     for store in [merging, holder] {
         apply(store, own_changes(origin));
-        apply(store, own_changes(second));
     }
+    // Only the holder has seen both distinct identities. The merging
+    // store first sees b as a duplicate, not as a possible transfer.
+    apply(holder, own_changes(second));
     write(
         holder,
         "INSERT INTO notes (id, contact_id) VALUES ('nh', 'b')",

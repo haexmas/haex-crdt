@@ -139,6 +139,7 @@ mod signed_write_errors;
 mod signed_writes;
 mod stamp;
 mod statement_reuse;
+mod sync_integrity;
 mod tx_control;
 mod unique_conflict;
 mod unique_index_shapes;
