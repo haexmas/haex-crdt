@@ -300,3 +300,63 @@ fn a_two_column_foreign_key_is_rewritten_in_both_columns() {
     }
     nothing_held(&[&first, &second]);
 }
+
+#[test]
+fn a_note_received_with_an_unseen_loser_moves_in_the_same_apply() {
+    let (a, b) = super::merge_rows::two_contacts();
+    apply(&a, own_changes(&b));
+    assert_eq!(
+        super::merge_rows::notes(&a),
+        [row(&["na", "a"]), row(&["nb", "a"])]
+    );
+}
+
+#[test]
+fn an_incoming_survivor_keeps_the_stored_losers_original_alias_for_cards() {
+    let (a, b) = (open(&[ALTERNATE_KEY]), open(&[ALTERNATE_KEY]));
+    write(
+        &b,
+        "INSERT INTO people (id,email,alias) VALUES ('b','x','red')",
+    );
+    write(&b, "INSERT INTO cards (id,alias) VALUES ('c','red')");
+    write(
+        &a,
+        "INSERT INTO people (id,email,alias) VALUES ('a','x','blue')",
+    );
+    apply(&b, own_changes(&a));
+    assert_eq!(
+        strings(
+            &b,
+            "SELECT cards.id, people.id FROM cards JOIN people USING(alias)"
+        ),
+        [row(&["c", "a"])]
+    );
+}
+
+#[test]
+fn cards_using_the_survivors_previous_alias_still_find_the_parent() {
+    let (a, b) = (open(&[ALTERNATE_KEY]), open(&[ALTERNATE_KEY]));
+    write(
+        &a,
+        "INSERT INTO people (id,email,alias) VALUES ('a','x','blue')",
+    );
+    write(&a, "INSERT INTO cards (id,alias) VALUES ('ca','blue')");
+    write(
+        &b,
+        "INSERT INTO people (id,email,alias) VALUES ('b','x','red')",
+    );
+    write(&b, "INSERT INTO cards (id,alias) VALUES ('cb','red')");
+    let first = own_changes(&a);
+    let second = own_changes(&b);
+    apply(&a, second);
+    apply(&b, first);
+    for db in [&a, &b] {
+        assert_eq!(
+            strings(
+                db,
+                "SELECT cards.id, people.id FROM cards JOIN people USING(alias) ORDER BY cards.id"
+            ),
+            [row(&["ca", "a"]), row(&["cb", "a"])]
+        );
+    }
+}

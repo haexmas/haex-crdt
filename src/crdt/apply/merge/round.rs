@@ -50,8 +50,9 @@ pub(crate) struct Merges {
     merges: Vec<Merge>,
     /// Cells moved to a survivor, to sign and queue at the end.
     moved: Moved,
-    /// Alternate-key values captured before a merged row is removed.
-    reference_values: HashMap<(String, String), Key>,
+    /// Previous keys on both sides, indexed by the losing primary key.
+    /// Even the survivor can lose its old alternate key to a newer cell.
+    reference_values: HashMap<(String, String), Vec<Key>>,
     /// The newest HLC a merged row or an incoming write carried: the
     /// round's writes are stamped after it, so its delete wins.
     newest: Option<String>,
@@ -78,17 +79,15 @@ impl Merges {
         merged: &Key,
         survivor: &Key,
     ) -> Result<bool> {
-        if let Some(values) = fan_out::row_values(tx, table, merged)? {
-            self.reference_values.insert(
-                (
-                    table.to_string(),
-                    canonical(
-                        &get_table_schema(tx, table).map_err(DatabaseError::from)?,
-                        merged,
-                    )?,
-                ),
-                values,
-            );
+        let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+        let snapshots = self
+            .reference_values
+            .entry((table.to_string(), canonical(&schema, merged)?))
+            .or_default();
+        for key in [merged, survivor] {
+            if let Some(values) = fan_out::row_values(tx, table, key)? {
+                snapshots.push(values);
+            }
         }
         let taken = fan_out::absorb(tx, table, merged, survivor, &mut self.moved)?;
         if let Some(hlc) = &taken {
@@ -102,21 +101,33 @@ impl Merges {
     pub(super) fn remember_incoming_values(
         &mut self,
         table: &str,
-        key: &Key,
+        merged: &Key,
+        incoming: &Key,
         schema: &[crate::crdt::trigger::ColumnInfo],
         staged: &[crate::crdt::apply::row::StagedColumn<'_>],
     ) -> Result<()> {
-        let row_key = canonical(schema, key)?;
-        let values = self
+        let snapshots = self
             .reference_values
-            .entry((table.to_string(), row_key))
+            .entry((table.to_string(), canonical(schema, merged)?))
             .or_default();
+        // Keep the original snapshot too. Either spelling of an alternate
+        // key may already have children in this batch.
+        let mut values = snapshots
+            .iter()
+            .find(|row| {
+                incoming
+                    .iter()
+                    .all(|(column, value)| row.get(column) == Some(value))
+            })
+            .unwrap_or(incoming)
+            .clone();
         for column in staged {
             values.insert(
                 column.change.column_name.clone(),
                 crate::db::core::ValueConverter::rusqlite_value_to_json(&column.value),
             );
         }
+        snapshots.push(values);
         Ok(())
     }
 
@@ -205,26 +216,31 @@ impl Merges {
                 &get_table_schema(tx, &merge.table).map_err(DatabaseError::from)?,
                 &merge.merged,
             )?;
-            let merged_values = self
+            let snapshots = self
                 .reference_values
                 .remove(&(merge.table.clone(), merged_row_key))
                 .unwrap_or_default();
             let survivor_values =
                 fan_out::row_values(tx, &merge.table, &merge.survivor)?.unwrap_or_default();
-            let moved_rows = references::rewrite_references(
-                tx,
-                &writer,
-                &foreign_keys,
-                &merge.table,
-                &merged_values,
-                &survivor_values,
-                &mut self.moved,
-            )?;
+            let mut moved_rows = Vec::new();
+            for merged_values in snapshots {
+                moved_rows.extend(references::rewrite_references(
+                    tx,
+                    &writer,
+                    &foreign_keys,
+                    &merge.table,
+                    &merged_values,
+                    &survivor_values,
+                    &mut self.moved,
+                )?);
+            }
             for (table, merged, survivor, merged_values) in moved_rows {
                 let schema = get_table_schema(tx, &table).map_err(DatabaseError::from)?;
                 let row_key = canonical(&schema, &merged)?;
                 self.reference_values
-                    .insert((table.clone(), row_key), merged_values);
+                    .entry((table.clone(), row_key))
+                    .or_default()
+                    .push(merged_values);
                 queue.push_back(Merge {
                     table,
                     merged,
