@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0](https://github.com/haexmas/haex-crdt/compare/v0.8.0...v0.9.0) - 2026-12-21
+
+### Fixed
+
+- *(sync)* address review findings in sync resolution
+- *(sync)* [**breaking**] reject ambiguous primary keys and unsyncable composite joins
+- *(apply)* defer ambiguous merges and preserve displaced unique claims
+- *(apply)* preserve references through both original keys during merges
+- *(sync)* retain pending cells across partial replays and charge group growth
+
+### Other
+
+- *(apply)* [**breaking**] authorize generated writes through the signer by operation
+- *(specs)* map sync integrity checks to regression coverage
+- *(specs)* plan sync integrity fixes and regression checks
+- *(specs)* define sync integrity regression cases
+- *(specs)* mark the keys-and-conflicts polish tasks done
+- *(readme)* describe keys, merge indexes and the conflict log as one account
+
 ## [0.8.0](https://github.com/haexmas/haex-crdt/compare/v0.7.0...v0.8.0) - 2026-12-19
 
 ### Added
