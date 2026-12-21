@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(apply)* merge rows through the delete log
 - *(apply)* merge rows colliding on a merge index
 - *(apply)* [**breaking**] add ApplyReport::merged
-- *(sync)* add the haex_merged_rows crate table
+- *(sync)* store the surviving row key in `haex_deleted_rows.merged_into`
 
 ### Fixed
 

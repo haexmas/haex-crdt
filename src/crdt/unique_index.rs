@@ -32,46 +32,52 @@ pub(crate) struct UniqueColumn {
     pub collation: String,
 }
 
+/// Key columns with their index collations, or the integer rowid alias.
+pub(crate) fn primary_key(
+    conn: &Connection,
+    table_name: &str,
+) -> Result<(Vec<UniqueColumn>, bool)> {
+    let primary_key_index: Option<String> = conn
+        .query_row(
+            "SELECT name FROM pragma_index_list(?1) WHERE origin = 'pk'",
+            [table_name],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(match primary_key_index {
+        Some(name) => {
+            let mut stmt = conn.prepare(
+                "SELECT name, coll FROM pragma_index_xinfo(?1) \
+                     WHERE key = 1 ORDER BY seqno",
+            )?;
+            let rows = stmt.query_map([name], |row| {
+                Ok(UniqueColumn {
+                    name: row.get(0)?,
+                    collation: row.get(1)?,
+                })
+            })?;
+            (rows.collect::<Result<_>>()?, false)
+        }
+        None => {
+            // SQLite omits a primary-key index for an INTEGER PRIMARY KEY
+            // rowid alias. Its values are integers, so an extra unique
+            // index on that same column cannot add a collation rule.
+            let mut stmt =
+                conn.prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")?;
+            let rows = stmt.query_map([table_name], |row| {
+                Ok(UniqueColumn {
+                    name: row.get(0)?,
+                    collation: String::new(),
+                })
+            })?;
+            (rows.collect::<Result<_>>()?, true)
+        }
+    })
+}
+
 /// The table's `UNIQUE` indexes, its primary key left out.
 pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<UniqueIndex>> {
-    let (primary_key, rowid_alias): (Vec<UniqueColumn>, bool) = {
-        let primary_key_index: Option<String> = conn
-            .query_row(
-                "SELECT name FROM pragma_index_list(?1) WHERE origin = 'pk'",
-                [table_name],
-                |row| row.get(0),
-            )
-            .optional()?;
-        match primary_key_index {
-            Some(name) => {
-                let mut stmt = conn.prepare(
-                    "SELECT name, coll FROM pragma_index_xinfo(?1) \
-                     WHERE key = 1 ORDER BY seqno",
-                )?;
-                let rows = stmt.query_map([name], |row| {
-                    Ok(UniqueColumn {
-                        name: row.get(0)?,
-                        collation: row.get(1)?,
-                    })
-                })?;
-                (rows.collect::<Result<_>>()?, false)
-            }
-            None => {
-                // SQLite omits a primary-key index for an INTEGER PRIMARY KEY
-                // rowid alias. Its values are integers, so an extra unique
-                // index on that same column cannot add a collation rule.
-                let mut stmt = conn
-                    .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")?;
-                let rows = stmt.query_map([table_name], |row| {
-                    Ok(UniqueColumn {
-                        name: row.get(0)?,
-                        collation: String::new(),
-                    })
-                })?;
-                (rows.collect::<Result<_>>()?, true)
-            }
-        }
-    };
+    let (primary_key, rowid_alias) = primary_key(conn, table_name)?;
     let listed: Vec<(String, bool)> = {
         let mut stmt = conn.prepare(
             "SELECT name, partial FROM pragma_index_list(?1) \

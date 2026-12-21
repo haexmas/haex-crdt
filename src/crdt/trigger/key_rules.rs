@@ -36,6 +36,33 @@ pub(crate) fn check_primary_key(
             });
         }
     }
+    // Signed row keys and tombstones compare exact values. A column's
+    // default (used by WHERE) can differ from its primary index collation.
+    let (index, rowid_alias) = crate::crdt::unique_index::primary_key(conn, table_name)?;
+    for key in index {
+        let (_, collation, ..) =
+            conn.column_metadata(Some("main"), table_name, key.name.as_str())?;
+        if (!rowid_alias && !key.collation.eq_ignore_ascii_case("BINARY"))
+            || collation.is_some_and(|c| !c.to_bytes().eq_ignore_ascii_case(b"BINARY"))
+        {
+            return Err(CrdtSetupError::PrimaryKeyCollation {
+                table_name: table_name.to_string(),
+                column_name: key.name,
+            });
+        }
+    }
+    // Also check tables with current triggers on open. The scanner
+    // emits one change per tracked non-key column.
+    if pks.len() > 1
+        && columns
+            .iter()
+            .all(|c| c.is_pk || c.name.ends_with("_no_sync"))
+    {
+        return Err(CrdtSetupError::MissingMembershipColumn {
+            table_name: table_name.to_string(),
+        });
+    }
+
     Ok(pks)
 }
 

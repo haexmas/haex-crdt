@@ -67,6 +67,15 @@ pub enum CrdtSetupError {
         column_name: String,
     },
 
+    #[error("primary-key column '{column_name}' of table '{table_name}' requires BINARY collation on both column and primary key for sync")]
+    PrimaryKeyCollation {
+        table_name: String,
+        column_name: String,
+    },
+
+    #[error("table '{table_name}' has no synced value outside its composite key. Add a column such as present INTEGER NOT NULL DEFAULT 1")]
+    MissingMembershipColumn { table_name: String },
+
     /// A `UNIQUE` index other than the key whose collisions the crate cannot
     /// resolve: no column of it can be cleared and it is no merge index, or
     /// it is partial or covers an expression. Two stores could then hold a

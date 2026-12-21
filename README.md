@@ -2,7 +2,7 @@
 
 SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Logical Clocks). Extracted from haex-vault 2.x (Legacy); consumed by `haex-vault` 3.x, which supersedes it.
 
-**Status**: `v0.5.0`. Trait foundation, HLC service, SQL transformers, trigger installer, scanner, cleanup, migration engine, apply pipeline, public `Database` facade, cross-process file locking, held changes, per-origin progress, signed changes with resend, and the plan §8 end-to-end acceptance test all land. Dual-licensed **MIT OR Apache-2.0**. Depend on a release from crates.io, `haex-crdt = "0.5"`, or by its git tag; see [Releases](#releases) and [`CHANGELOG.md`](CHANGELOG.md).
+The latest release is **v0.8.0**. Install it from [crates.io](https://crates.io/crates/haex-crdt) or use the [release tag](#releases). See the [changelog](CHANGELOG.md) for breaking changes. Dual-licensed **MIT OR Apache-2.0**.
 
 **Ownership**: source lived in haex-vault 2.x (Legacy). This repository is the extraction target; `haex-vault` 3.x depends on it. The surface only haex-vault 2.x needed (the JSON `DbConnection` layer with `execute` / `execute_with_crdt` / `select` / `select_with_crdt`, `PostWriteHook`, the `test-shims` feature) has been removed; the write path is `Database::write`, the read path `Database::read`.
 
@@ -11,13 +11,13 @@ SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Lo
 **Depending on a release.** Every release `X.Y.Z` is published on [crates.io](https://crates.io/crates/haex-crdt) and tagged `vX.Y.Z` in this repository. Depend on it from crates.io:
 
 ```toml
-haex-crdt = "0.5"
+haex-crdt = "0.8"
 ```
 
 or by tag, not by commit:
 
 ```toml
-haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.5.0" }
+haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.8.0" }
 ```
 
 Tags are never moved, deleted or reused; a published version is never replaced, only yanked.
@@ -25,6 +25,26 @@ Tags are never moved, deleted or reused; a published version is never replaced, 
 **Versions.** Versions follow semantic versioning and are derived from the Conventional Commits on `main`. Below 1.0, a breaking change (`!` or a `BREAKING CHANGE:` footer) raises the minor version (`0.5.0` → `0.6.0`); any other `feat`, `fix`, `perf` or `refactor` raises the patch version (`0.5.0` → `0.5.1`). [`CHANGELOG.md`](CHANGELOG.md) has one entry per release and marks every breaking change `[**breaking**]`; to upgrade, read the entries between your current version and the new one.
 
 **Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the version is published on crates.io, then the tag and the GitHub release follow. Do not edit the version in `Cargo.toml`, create `v*` tags or run `cargo publish` by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request. It publishes through crates.io trusted publishing, without a registry secret. The release pull request also reports the result of [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) against the last published version; an API break that no commit declares still raises the minor version.
+
+## Upgrading from 0.8 (unreleased)
+
+Before rolling out the new version, check the following schema rules on every replica. Setup checks existing synced tables on open, including those whose triggers are current.
+
+- **Primary keys require BINARY collation** on both the column and the primary index. SQLite can treat `A` and `a` as one key under `NOCASE`, while signatures and tombstones distinguish them. Setup reports `PrimaryKeyCollation` for incompatible keys. Choose a stable spelling across replicas, reconcile existing records and foreign keys, and migrate to a binary key. Keep case-insensitive lookup on a separate data column. Changing a key's spelling requires reconciling its signed history too.
+- **Composite keys need a synced data column.** Setup reports `MissingMembershipColumn` when only key and `_no_sync` columns exist. Add a tracked value before upgrading. For an existing join, add `present INTEGER NOT NULL DEFAULT 1` and explicitly write the existing memberships through the sync write path so they receive clocks and signatures. Check the scan before retiring any replica that might have unique memberships.
+
+```sql
+CREATE TABLE note_tags (
+    note_id TEXT NOT NULL REFERENCES notes(id),
+    tag_id TEXT NOT NULL REFERENCES tags(id),
+    present INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (note_id, tag_id)
+);
+```
+
+Reserve `_merge` for stable identities. If a value can move between records, use an ordinary nullable unique index. When a peer first sees a new key claiming an existing merge identity it cannot distinguish a duplicate from reuse of that identity. For two established rows with distinct claim timestamps, the default policy holds the assignment until a release arrives. A genuine unresolved collision can remain held and needs a correction at the source. Deploy this rule to every writer before relying on it. Earlier versions can still emit a destructive merge.
+
+An ordinary repeat of a held delivery now retains previously received cells even when a relay sends only a subset. Explicit `Hold::Refetch` still requests a replacement. A larger pending group must fit the hold budget.
 
 ## Upgrading to 0.6
 
@@ -89,8 +109,8 @@ Not provided (intentionally):
 
 **Primary keys.** A synced table is keyed by its primary key, of one column or several, and a key column may be a foreign key, so a join table can be keyed by the two rows it joins. Setting up a table without a primary key fails with `CrdtSetupError::PrimaryKeyMissing`, and one with a key column that admits `NULL` with `CrdtSetupError::PrimaryKeyNullable`: SQLite allows `NULL` in a key column of a table with a rowid unless it is declared `NOT NULL` or is the `INTEGER PRIMARY KEY` that aliases the rowid (not `INTEGER PRIMARY KEY DESC`), but such a key names no single row. The key's values ship as plain values, as the crate ships every value; hiding them from a sync server is the transport's task, not the crate's. Where two stores, unaware of each other, may write rows that clash, the schema says which of three cases applies:
 
-1. **The row's identity is its key.** Two stores that create a row under the same key create the same row, and its cells merge by last-writer-wins like any update. A join table keyed `PRIMARY KEY (note_id, tag_id)` or a setting keyed `PRIMARY KEY (device, name)` needs nothing more.
-2. **The identity is found later.** Two rows created under different keys may turn out to be one, such as two contacts with the same email. A `UNIQUE` index whose name ends in `_merge` says so, and two rows that collide on it merge into one (*One row found twice* below).
+1. **The row's identity is its key.** Two stores that create a row under the same key create the same row, and its cells merge by last-writer-wins like any update. A join keyed by `(note_id, tag_id)` can ship a `present` column. A setting keyed by `(device, name)` can ship a `value` column.
+2. **The identity is found later.** Two rows created under different keys may turn out to be one, such as two contacts with the same immutable directory ID. A `UNIQUE` index whose name ends in `_merge` says so, and two rows that collide on it merge into one (*One row found twice* below).
 3. **Distinct rows that must not share a value.** A `UNIQUE` index with a nullable column, such as a slug, keeps two rows apart; when both claim one value, the newer claim keeps it, the older one is cleared and recorded as a conflict (*Two rows claiming one unique value* below).
 
 **Unique indexes.** Every `UNIQUE` index of a synced table other than its primary key must be case 2 or 3, or setting up the table fails with `CrdtSetupError::UniqueIndexUnresolvable`, naming the table, the index and a `UniqueIndexReason`. An index named `<name>_merge` merges, whatever its columns. Any other index with a nullable column is cleared. An index whose columns are all `NOT NULL` and whose name does not end in `_merge` is refused (`NotNullWithoutMerge`): move its columns into the primary key, make one of them nullable, or create it as `CREATE UNIQUE INDEX <name>_merge ON ...`. An inline `UNIQUE` on a column or a `UNIQUE (...)` table constraint gets an index SQLite names `sqlite_autoindex_*`, so it can never be a merge index; an inline `UNIQUE NOT NULL` is therefore always refused. A partial index (`Partial`) and an index on an expression (`Expression`) are refused, `_merge` or not: a `NULL` cannot be relied on to end a collision there. The rules run whenever a table's triggers are set up, in the write that creates a `UNIQUE` index, and, for every synced table, on every open after the migrations, so a store whose schema breaks them does not open until a migration fixes it.
@@ -99,11 +119,13 @@ Not provided (intentionally):
 
 The clear loses nothing: in the same transaction the device records the displaced values, each with the HLC and signature it carried, in the conflict log `haex_conflicts`, a synced table the crate owns. An entry is keyed by table, index, the losing row's key, the claim's HLC and a digest of its displaced cells, so distinct snapshots with the same newest HLC stay separate, and it names the row that kept the value. The entry and the clear travel in one group, and every store ends with the same entry. A transport that lists the tables it scans by hand lists `haex_conflicts` next to `haex_deleted_rows`. `ApplyOutcome::conflicts` lists the conflicts an apply opened on this store, recorded here or received. `db.conflicts(&tables)` reads the open conflicts of the named tables, and `db.resolve_conflict(&tables, &key)` closes one, as a write that syncs; a key of a table not named is `ConflictOutOfScope` and changes nothing. Once the stores have synced, a resolved conflict is closed on every store, and a later detection of the same collision does not open it again; a new collision of the row on that index opens a new one. The tables named are the authorization boundary, and the consumer owns it: it must not reassign a table name to another owner while that table's conflict history remains. Guarded SQL cannot read the log at all (see `write_guarded` below).
 
-**One row found twice.** A collision on a merge index merges the two rows on the device that applies it. The survivor is the row whose key, as canonical JSON, is the smaller byte string, so every device picks the same one whatever the claims' HLCs. The survivor takes each cell of the merged row that is newer than its own, with that cell's HLC, so last-writer-wins orders it as before. Every foreign key in a synced table that points at the merged row is rewritten to the survivor; a row whose key holds such a reference moves to its new key, merging cell by cell with a row already there. Then the merged row is deleted through the delete log, its entry naming the survivor in `merged_into`. The device writes all of it as its own write, in one group with the survivor, so applying such a batch leaves local changes to scan and push (`ApplyReport::merged` counts the rows). A merge records no conflict.
+**Crossed claims.** When two rows each win one of two disjoint unique indexes, waiting for the other store to release its claim would stall both stores. With a local signer and `authorizes_crossed_clears`, the device clears both losing claims and records both conflicts atomically. The default signature policy opts in. A custom policy must authorize these cross-row writes separately. Ties and ambiguous transfers go to the constraint policy.
+
+**One row found twice.** An unambiguous collision on a stable merge identity merges the two rows on the device that applies it. Merge identity is decided before any ordinary unique value is cleared. The survivor is the row whose key, as canonical JSON, is the smaller byte string, so every device picks the same one whatever the claims' HLCs. The survivor takes each cell of the merged row that is newer than its own, with that cell's HLC, so last-writer-wins orders it as before. Every foreign key in a synced table that points at the merged row is rewritten to the survivor; a row whose key holds such a reference moves to its new key, merging cell by cell with a row already there. Then the merged row is deleted through the delete log, its entry naming the survivor in `merged_into`. The device writes all of it as its own write, in one group with the survivor, so applying such a batch leaves local changes to scan and push (`ApplyReport::merged` counts the rows). A merge itself records no conflict. An ordinary unique value displaced on the survivor still records one.
 
 A device that still holds the merged row when that delete reaches it, and lets the delete win, first merges the row into the survivor the same way, so its own edits and the references only it knew land on the survivor too; until it holds the survivor, it holds the delete. A merged key keeps no alias: a later change to the merged row follows the delete and resurrection rules of that delete (a newer edit brings the row back, and if it still collides it merges again), and a row created under the merged key after the merge is a new row on every device.
 
-A device merges only if its `ApplyPolicy` offers a `local_signer`, which signs the moved cells, the rewritten references and the delete, and returns `true` from `authorizes_core_merges`; `SignatureApplyPolicy` does both. Otherwise the collision goes to `on_constraint`, and a received merge's delete deletes like any other. A custom row-scoped policy returns `true` from `authorizes_core_merges` only when its admission rules permit the survivor's cells and the reference writes the crate generates.
+A device merges only if its `ApplyPolicy` offers a `local_signer`, which signs the moved cells, the rewritten references and the delete, and returns `true` from `authorizes_core_merges`; `SignatureApplyPolicy` does both. Otherwise the collision goes to `on_constraint`, and a received merge's delete deletes like any other. A custom row-scoped policy returns `true` from `authorizes_core_merges` only when its admission rules permit the survivor's cells and generated reference writes.
 
 **Derived ids.** A row that more than one store may create under the same natural key, such as a setting every device may write, needs the same key on every store. That key can be the natural key itself, of one column or several, so a derived id is no longer needed to key a row by a natural key. A migration that re-keys a table from a random id to its natural key copies the rows with their HLCs:
 
@@ -122,7 +144,7 @@ The rows keep their HLCs, so last-writer-wins is unchanged, and every store that
 
 A table that keeps a single id column can still derive it. `derived_id(&namespace, &values)` returns a name-based UUID (version 5) of a namespace the consumer chooses per table and of the values, spelled as the crate spells a value everywhere, so `'1'` and `1` differ. Every connection the crate opens has the same function in SQL, `crdt_derived_id(namespace, value, ...)`, also while migrations run, so a migration can give existing rows their id with `SELECT crdt_derived_id('<namespace>', device, name), ...`. The id keeps the natural key out of plain text, but whoever can guess a natural key can check the guess against its id.
 
-**Known limitation: primary-key-only tables.** A synced table whose only column is its primary key has nothing to ship: the sync unit is one column of one row, so its rows are never returned by `scan_table_for_local_changes`. Give such a table at least one non-key column (a `created_at` is enough) if its rows must reach other devices.
+**Single-column tables.** A synced table whose only column is its primary key has nothing to ship: the sync unit is one column of one row, so its rows are never returned by `scan_table_for_local_changes`. Give such a table at least one non-key column (a `created_at` is enough) if its rows must reach other devices.
 
 `db.read(|connection| { ... })` runs a closure on a read-only query view. The
 view exposes `query_row` and `query_map`; SQLite's `query_only` mode and an

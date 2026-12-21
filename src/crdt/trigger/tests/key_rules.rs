@@ -163,3 +163,27 @@ fn an_integer_primary_key_desc_declared_not_null_is_accepted() {
         None
     );
 }
+
+#[test]
+fn ambiguous_key_spellings_are_rejected_before_forwarding_or_delete_replay() {
+    for key in [
+        "id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL",
+        "id TEXT NOT NULL, PRIMARY KEY (id COLLATE RTRIM)",
+        "id TEXT COLLATE NOCASE NOT NULL, PRIMARY KEY (id COLLATE BINARY)",
+    ] {
+        let sql = format!("CREATE TABLE items (title TEXT, {key});");
+        let err = setup(&sql).unwrap_err();
+        assert!(err.to_string().contains("BINARY"), "{err}");
+    }
+}
+
+#[test]
+fn a_join_needs_a_tracked_membership_column() {
+    for extra in ["", "memo_no_sync TEXT,"] {
+        let sql = format!(
+            "CREATE TABLE items (a TEXT NOT NULL,b TEXT NOT NULL,{extra} PRIMARY KEY(a,b));"
+        );
+        assert!(setup(&sql).unwrap_err().to_string().contains("present"));
+    }
+    setup("CREATE TABLE items (a TEXT NOT NULL,b TEXT NOT NULL,present INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(a,b));").unwrap();
+}
