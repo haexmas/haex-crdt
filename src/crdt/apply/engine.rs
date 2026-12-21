@@ -179,13 +179,20 @@ pub(crate) fn run_batch(
         // transaction; a held group a retry tries again is verified anew,
         // since the provider may have learned or revoked its signer.
         for candidate in &mut candidates {
-            candidate.verdicts = if candidate.in_batch {
-                candidate.indices.iter().map(|&i| verdicts[i]).collect()
-            } else {
-                let fresh = policy.verdicts(&candidate.changes)?;
-                check_verdict_count(&fresh, candidate.changes.len())?;
-                fresh
-            };
+            let received = candidate.received_len;
+            candidate.verdicts = candidate.indices[..received]
+                .iter()
+                .map(|&i| verdicts[i])
+                .collect();
+            if received < candidate.changes.len() {
+                let fresh = if received == 0 {
+                    policy.verdicts(&candidate.changes)?
+                } else {
+                    policy.verdicts(&candidate.changes[received..].to_vec())?
+                };
+                check_verdict_count(&fresh, candidate.changes.len() - received)?;
+                candidate.verdicts.extend(fresh);
+            }
         }
         let mut budget = Budget::new(options.limits);
         let (mut ready, mut held) = classify(&tx, candidates, &options, &mut budget)?;

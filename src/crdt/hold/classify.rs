@@ -43,6 +43,10 @@ pub(crate) struct Candidate {
     /// The index of each change, beside it: its position in the batch, or
     /// for a retried held group one past the batch and counting on.
     pub indices: Vec<usize>,
+    /// Only this prefix carries caller indices and preflight verdicts.
+    pub received_len: usize,
+    /// Bytes already charged to the current scope.
+    pub stored_bytes: usize,
     /// The stored group, when it was held before this call.
     pub stored: Option<(i64, HeldReason)>,
     /// Its refetch marker, retained when a retry has no replacement copy.
@@ -111,7 +115,8 @@ pub(crate) fn gather(
         by_hlc.entry(change.delivery_hlc()).or_default().push(index);
     }
     let mut candidates = Vec::with_capacity(by_hlc.len());
-    for (hlc, indices) in by_hlc {
+    let mut next_index = batch.len();
+    for (hlc, mut indices) in by_hlc {
         let origin = hlc_origin(hlc).unwrap_or_else(Uuid::nil);
         let stored_group = if any_held {
             store::find(conn, origin, hlc)?
@@ -119,11 +124,42 @@ pub(crate) fn gather(
             None
         };
         let stored_refetch = stored_group.as_ref().is_some_and(|group| group.refetch);
+        let received_len = indices.len();
+        let mut changes: Vec<ColumnChange> = indices.iter().map(|&i| batch[i].clone()).collect();
+        // Another peer can ship fewer cells under the same delivery HLC.
+        // Only a requested refetch is a replacement (e.g. after a rename).
+        if let Some(group) = stored_group.as_ref().filter(|g| !g.refetch) {
+            let identity = |c: &ColumnChange| {
+                (
+                    canonical_row_key(&c.table_name, &c.row_pks)
+                        .unwrap_or_else(|| (c.table_name.clone(), c.row_pks.clone())),
+                    c.column_name.clone(),
+                    c.hlc_timestamp.clone(),
+                )
+            };
+            let incoming: HashSet<_> = changes.iter().map(identity).collect();
+            changes.extend(
+                group
+                    .changes
+                    .iter()
+                    .filter(|c| !incoming.contains(&identity(c)))
+                    .cloned(),
+            );
+            let retained = changes.len() - received_len;
+            indices.extend(next_index..next_index + retained);
+            next_index += retained;
+        }
+        let scope = scope_of(&changes, options);
+        let stored_bytes = stored_group
+            .as_ref()
+            .filter(|g| g.scope == scope)
+            .map_or(0, |g| g.bytes);
         let stored = stored_group.map(|group| (group.id, group.reason));
-        let changes: Vec<ColumnChange> = indices.iter().map(|&i| batch[i].clone()).collect();
         candidates.push(Candidate {
             origin,
-            scope: scope_of(&changes, options),
+            scope,
+            stored_bytes,
+            received_len,
             hlc: hlc.to_string(),
             changes,
             indices,
@@ -136,7 +172,6 @@ pub(crate) fn gather(
 
     if any_held {
         let in_batch: HashSet<String> = candidates.iter().map(|c| c.hlc.clone()).collect();
-        let mut next_index = batch.len();
         for group in held_to_retry(conn, batch, retry)? {
             if in_batch.contains(&group.hlc) {
                 continue;
@@ -145,6 +180,8 @@ pub(crate) fn gather(
             next_index += group.changes.len();
             candidates.push(Candidate {
                 origin: group.origin,
+                received_len: 0,
+                stored_bytes: group.bytes,
                 scope: group.scope,
                 hlc: group.hlc,
                 changes: group.changes,
@@ -224,7 +261,7 @@ pub(crate) fn classify(
             .iter()
             .position(|v| *v == Verdict::Invalid)
         {
-            let change = candidate.in_batch.then(|| candidate.indices[position]);
+            let change = (position < candidate.received_len).then(|| candidate.indices[position]);
             budget.refuse_signature(candidate, change);
             continue;
         }
@@ -232,7 +269,8 @@ pub(crate) fn classify(
             let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
             let received = candidate.in_batch
                 && (candidate.stored.is_none()
-                    || !candidate.verdicts.contains(&Verdict::UnknownSigner));
+                    || !candidate.verdicts[..candidate.received_len]
+                        .contains(&Verdict::UnknownSigner));
             budget.hold(
                 conn,
                 Held {

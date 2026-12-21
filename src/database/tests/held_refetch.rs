@@ -178,3 +178,43 @@ fn a_same_hlc_stranger_copy_preserves_the_refetch_marked_payload_and_receipt() {
     assert_eq!(a.held().len(), 1);
     assert!(a.held()[0].refetch);
 }
+
+#[test]
+fn a_partial_replay_keeps_the_pending_field_until_migration() {
+    let base = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT, body TEXT);",
+    );
+    let sender = store(GrowingSource::with(&[base, NOTE]));
+    sender.write("INSERT INTO items (id,title,body,note) VALUES ('x','title','body','pending')");
+    let group = flat(&sender.groups(&["items"]));
+    let source = GrowingSource::with(&[base]);
+    let target = store(source.clone());
+    target.db.apply_remote_changes(group.clone()).unwrap();
+
+    // A relay changed the note. Its first page still carries the original
+    // transaction timestamp but no longer includes that column.
+    let relay = store(GrowingSource::with(&[base, NOTE]));
+    relay.db.apply_remote_changes(group).unwrap();
+    relay.write("UPDATE items SET note='later' WHERE id='x'");
+    let scanned = relay
+        .db
+        .scan_table_for_local_changes("items", None, crate::ScanFilters::default())
+        .unwrap();
+    let (partial, more) = crate::paginate_changes(scanned, 1);
+    assert!(more);
+    assert_eq!(partial.len(), 2);
+    assert!(partial.iter().all(|c| c.column_name != "note"));
+    for _ in 0..2 {
+        let replay = target.db.apply_remote_changes(partial.clone()).unwrap();
+        assert_eq!(replay.groups.held.len(), 1);
+        assert_eq!(target.count("SELECT COUNT(*) FROM items"), 0);
+    }
+    source.add(NOTE.0, NOTE.1);
+    target.db.apply_migrations().unwrap();
+    assert_eq!(
+        target.text("SELECT note FROM items"),
+        Some("pending".into())
+    );
+    assert!(target.held().is_empty());
+}

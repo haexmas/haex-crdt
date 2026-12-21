@@ -162,3 +162,31 @@ fn a_copy_from_an_unknown_signer_does_not_replace_the_held_group() {
     assert_eq!(db.retry_held().unwrap().released.len(), 1);
     assert_eq!(title(&db).as_deref(), Some("a"));
 }
+
+#[test]
+fn a_partial_replay_rechecks_the_retained_signer_without_exposing_an_internal_index() {
+    let signer = TestSigner::new("vault");
+    let (_fx, db, pending) = setup(&signer, "newcomer");
+    let other = signed_by("vault", change("b", &pending.hlc_timestamp));
+    db.apply_remote_changes(vec![pending]).unwrap();
+    signer.revoke("newcomer");
+    let outcome = db.apply_remote_changes(vec![other]).unwrap();
+    assert_eq!(
+        outcome.groups.refused[0].reason,
+        RefusalReason::Signature { change: None }
+    );
+    assert_eq!(rows(&db), 0);
+}
+
+#[test]
+fn new_cells_are_kept_while_the_retained_signer_is_unknown() {
+    let signer = TestSigner::new("vault");
+    let (_fx, db, pending) = setup(&signer, "newcomer");
+    let other = signed_by("vault", change("b", &pending.hlc_timestamp));
+    db.apply_remote_changes(vec![pending]).unwrap();
+    db.apply_remote_changes(vec![other]).unwrap();
+    assert_eq!(rows(&db), 0);
+    signer.learn("newcomer");
+    db.retry_held().unwrap();
+    assert_eq!(rows(&db), 2);
+}

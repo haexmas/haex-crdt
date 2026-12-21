@@ -109,6 +109,13 @@ pub(crate) fn settle(
         });
     }
     for candidate in &budget.refused {
+        // A replacement that did not fit still counts as a receipt. Otherwise
+        // finish_pull could discard the original refetch payload.
+        if candidate.stored_refetch {
+            if let Some((id, _)) = &candidate.stored {
+                store::mark_received(conn, *id)?;
+            }
+        }
         outcome.report.refused += candidate.changes.len();
         outcome.groups.refused.push(Refused {
             origin: candidate.origin,
