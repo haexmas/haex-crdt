@@ -104,6 +104,7 @@ pub(super) fn resolve(
     indexes.sort_by_key(|index| !index.is_merge);
     let mut losses = Vec::new();
     let mut wins = Vec::new();
+    let mut equal = Vec::new();
     for index in indexes
         .into_iter()
         .filter(|i| !i.partial && !i.has_expression)
@@ -137,10 +138,25 @@ pub(super) fn resolve(
             return Ok(Resolution::Unresolved);
         };
         match compare_hlc_strings(claim_hlc, held) {
-            std::cmp::Ordering::Equal => return Ok(Resolution::Unresolved),
+            std::cmp::Ordering::Equal => equal.push(index),
             std::cmp::Ordering::Greater => wins.push((index, claim, holder)),
             std::cmp::Ordering::Less => losses.push((index, claim, holder)),
         }
+    }
+
+    // A lower claim on one index can also free a value that collides on an
+    // index whose claim HLC is equal. Defer that decision until all proposed
+    // clears are known; otherwise an earlier index order can strand a write
+    // that the clear would make valid.
+    if equal.iter().any(|index| {
+        !index.nullable.iter().any(|column| {
+            cleared.columns.contains(column)
+                || losses
+                    .iter()
+                    .any(|(loss, _, _)| loss.nullable.contains(column))
+        })
+    }) {
+        return Ok(Resolution::Unresolved);
     }
 
     let crossed = if wins.is_empty() {
