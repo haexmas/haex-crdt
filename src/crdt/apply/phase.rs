@@ -173,16 +173,14 @@ fn resolve_unique<'g>(
                 cleared.stage(&mut refused.plan);
             }
             Resolution::Crossed(pair) => {
-                let Some(signer) = policy.local_signer(LocalWriteKind::CrossedClear) else {
+                if policy.local_signer(LocalWriteKind::CrossedClear).is_none() {
                     return Ok(Some(refused));
-                };
+                }
                 // A policy can skip the incoming write. Undo the companion
                 // clear in that case, even if the whole attempt commits.
                 tx.execute_batch("SAVEPOINT haex_crossed")?;
-                let newest = cleared.newest_seen.as_deref().expect("two ordered claims");
-                let stamp = LocalStamp::after(tx, hlc_service, newest)?;
-                match pair.clear(tx, signer, &refused.plan, &stamp) {
-                    Ok(loss) => crossed = Some((loss, stamp)),
+                match pair.clear(tx, &refused.plan) {
+                    Ok(loss) => crossed = Some(loss),
                     Err(error) if error.sqlite_error().and_then(classify_constraint).is_some() => {
                         tx.execute_batch("ROLLBACK TO haex_crossed; RELEASE haex_crossed")?;
                         return Ok(Some(refused));
@@ -218,7 +216,15 @@ fn resolve_unique<'g>(
                     return Ok(None);
                 };
                 let (kind, stamp, stored_loss) = match crossed {
-                    Some((loss, stamp)) => (LocalWriteKind::CrossedClear, stamp, Some(loss)),
+                    Some(loss) => (
+                        LocalWriteKind::CrossedClear,
+                        LocalStamp::after(
+                            tx,
+                            hlc_service,
+                            cleared.newest_seen.as_deref().expect("two ordered claims"),
+                        )?,
+                        Some(loss),
+                    ),
                     None => (
                         LocalWriteKind::UniqueClear,
                         LocalStamp::after(tx, hlc_service, newest)?,
@@ -235,6 +241,9 @@ fn resolve_unique<'g>(
                                 .into(),
                         })?;
                 let loser_pks = unique::stamp_cleared(tx, signer, &plan, &cleared, &stamp)?;
+                if let Some(loss) = stored_loss.as_ref() {
+                    loss.stamp(tx, signer, &stamp)?;
+                }
                 outcome.report.unique_cleared += cleared.columns.len();
                 if let Some(loss) = stored_loss {
                     loss.record(tx, signer, plan.table_name, &loser_pks, &stamp, outcome)?;

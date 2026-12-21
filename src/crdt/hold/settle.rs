@@ -94,8 +94,10 @@ pub(crate) fn settle(
         });
     }
     for (candidate, change) in &budget.refused_signature {
-        // Held before, now invalid (a revoked signer): out of the store.
-        if !candidate.in_batch {
+        // A retained cell with a revoked signer invalidates the stored group,
+        // even when a partial replay brought other cells in this batch. An
+        // invalid incoming copy leaves the trusted stored payload untouched.
+        if change.is_none() {
             if let Some((id, _)) = &candidate.stored {
                 store::delete(conn, *id)?;
             }

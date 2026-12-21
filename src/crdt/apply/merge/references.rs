@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
 use super::fan_out::{absorb, canonical, quoted, row_values, Key, Moved};
@@ -27,6 +27,9 @@ use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
 use crate::error::Result;
 use crate::signature::SignatureProvider;
+
+#[cfg(test)]
+mod tests;
 
 /// A foreign key of a synced table that names its parent's key: `from[i]`
 /// refers to the parent's `to[i]`.
@@ -155,6 +158,7 @@ pub(super) fn rewrite_references(
                 .iter()
                 .zip(&values)
                 .all(|(c, old)| key_value(survivor_values, c) == Some(old))
+            || active_owner(tx, parent, fk, &values, survivor_values)?
         {
             continue;
         }
@@ -195,6 +199,60 @@ pub(super) fn rewrite_references(
         }
     }
     Ok(moved_rows)
+}
+
+/// Historical values may have been acquired by another live row after the
+/// merge was recorded. In that case, children using those values already
+/// refer to the new owner and must not be redirected to the old survivor.
+fn active_owner(
+    tx: &Transaction<'_>,
+    parent: &str,
+    fk: &ForeignKey,
+    values: &[JsonValue],
+    survivor: &Key,
+) -> Result<bool> {
+    let schema = get_table_schema(tx, parent).map_err(DatabaseError::from)?;
+    let primary: Vec<_> = schema.iter().filter(|column| column.is_pk).collect();
+    let conditions = fk
+        .to
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("{} = ?{}", quote_identifier(column), i + 1))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {conditions} LIMIT 1",
+        primary
+            .iter()
+            .map(|column| quote_identifier(&column.name))
+            .collect::<Vec<_>>()
+            .join(", "),
+        quote_identifier(parent),
+    );
+    let params = ValueConverter::convert_params(values)?;
+    let refs: Vec<&dyn ToSql> = params.iter().map(|value| value as &dyn ToSql).collect();
+    let owner = tx
+        .query_row(&sql, refs.as_slice(), |row| {
+            primary
+                .iter()
+                .enumerate()
+                .map(|(i, column)| {
+                    Ok((
+                        column.name.clone(),
+                        ValueConverter::rusqlite_value_to_json(&row.get(i)?),
+                    ))
+                })
+                .collect::<rusqlite::Result<Key>>()
+        })
+        .optional()?;
+    let Some(owner) = owner else {
+        return Ok(false);
+    };
+    Ok(canonical(&schema, &owner)? != canonical(&schema, survivor)?)
+}
+
+fn quote_identifier(identifier: &str) -> String {
+    format!("\"{}\"", identifier.replace('"', "\"\""))
 }
 
 /// Points row `key` of `fk.child` at `parent` through `fk`: a referring
