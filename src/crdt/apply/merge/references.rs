@@ -146,7 +146,16 @@ pub(super) fn rewrite_references(
             .iter()
             .filter_map(|c| key_value(merged_values, c).cloned())
             .collect();
-        if values.len() != fk.to.len() || !is_safe_identifier(&fk.child) {
+        // The survivor's original primary key (and any unchanged
+        // alternate key) already points to the right row.
+        if values.len() != fk.to.len()
+            || !is_safe_identifier(&fk.child)
+            || fk
+                .to
+                .iter()
+                .zip(&values)
+                .all(|(c, old)| key_value(survivor_values, c) == Some(old))
+        {
             continue;
         }
         let schema = get_table_schema(tx, &fk.child).map_err(DatabaseError::from)?;

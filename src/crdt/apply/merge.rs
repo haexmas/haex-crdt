@@ -1,7 +1,8 @@
 //! Two rows found to be one (spec 011, US2).
 //!
-//! Rows that collide on a merge index (a `UNIQUE` index whose name ends in
-//! `_merge`) are one row found twice. The survivor is the row whose
+//! A new row that collides on a stable `_merge` identity represents a
+//! duplicate. The caller defers ambiguous transfers between established
+//! rows. For a merge the survivor is the row whose
 //! canonical row key is the smaller byte string: every store computes it
 //! alike, whatever the claims' HLCs, and a survivor's key is always smaller,
 //! so merges chain without cycles (research R3).
@@ -59,15 +60,17 @@ pub(super) fn merge_collision(
     };
     outcome.report.merged += 1;
     merges.note(&plan.row_hlc);
-    if incoming_survives {
-        // Frees the merge index's values for the incoming row.
-        merges.absorb(tx, plan.table_name, &merged, &survivor)?;
-    } else {
-        // The row may already exist here even though this incoming write is
-        // what exposed its collision. Move its stored cells and references
-        // before retargeting the write; replan then applies only the new
-        // cells that still win on the survivor.
-        merges.absorb(tx, plan.table_name, &merged, &survivor)?;
+    // Capture both original rows before moving any cells. The incoming
+    // values may describe either side and must stay with their own key.
+    merges.absorb(tx, plan.table_name, &merged, &survivor)?;
+    merges.remember_incoming_values(
+        plan.table_name,
+        &merged,
+        &plan.row_pks,
+        &plan.schema,
+        &plan.staged,
+    )?;
+    if !incoming_survives {
         let (where_clause, pk_values) =
             build_pk_where_from_map(&survivor).ok_or_else(|| unusable(holder))?;
         plan.row_pks = survivor.clone();
@@ -75,7 +78,6 @@ pub(super) fn merge_collision(
         plan.pk_values = pk_values;
         plan.into_survivor = true;
     }
-    merges.remember_incoming_values(plan.table_name, &merged, &plan.schema, &plan.staged)?;
     merges.merged(plan.table_name, merged, survivor, true);
     replan(tx, plan, outcome)
 }
@@ -154,11 +156,11 @@ fn planned_row_key(plan: &PlannedWrite<'_>) -> Result<String> {
     )?)
 }
 
-fn parse_key(key: &str) -> Result<Map<String, JsonValue>> {
+pub(super) fn parse_key(key: &str) -> Result<Map<String, JsonValue>> {
     serde_json::from_str(key).map_err(|_| unusable(key).into())
 }
 
-fn unusable(key: &str) -> DatabaseError {
+pub(super) fn unusable(key: &str) -> DatabaseError {
     DatabaseError::ValidationError {
         reason: format!("unusable row key {key} in a merge"),
     }
