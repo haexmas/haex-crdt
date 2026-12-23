@@ -179,6 +179,7 @@ fn ensure_journal_tables(conn: &Connection) -> Result<()> {
 
 type Loader<'a> = dyn Fn(&MigrationName) -> Result<String> + 'a;
 
+#[allow(clippy::too_many_arguments)] // Source policy, digest compatibility and hooks stay explicit.
 fn reconcile_and_apply(
     conn: &mut Connection,
     journal: MigrationJournal,
