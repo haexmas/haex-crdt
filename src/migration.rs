@@ -42,7 +42,12 @@ impl From<String> for MigrationName {
 ///   the current migration is a compatible replacement for databases that
 ///   already applied that content. An accepted historical digest skips the
 ///   migration; it never causes the current SQL to be applied to an existing
-///   migration name.
+///   migration name, and the journal keeps the historical digest.
+/// - Accepting a digest does not change the installed schema. Where the old
+///   content left something the crate refuses, such as an inline
+///   `UNIQUE NOT NULL` on a synced table, a new migration MUST rebuild the
+///   table; adding a named index next to it is not enough, and the database
+///   does not open until the old constraint is gone.
 /// - The engine stores a SHA-256 digest of each applied migration's SQL in
 ///   the journal. On subsequent starts a mismatch aborts with
 ///   `Error::MigrationContentDrift`, unless the source explicitly accepts the
@@ -57,8 +62,13 @@ pub trait MigrationSource: Send + Sync {
 
     /// Digests of earlier SQL that this migration can safely replace for a
     /// database where that earlier SQL is already journaled. By default, any
-    /// change to applied migration content remains an error. The returned list
-    /// should stay stable for a given migration across consumer releases.
+    /// change to applied migration content remains an error. A digest must stay
+    /// in the list as long as databases that journaled it may still be opened.
+    ///
+    /// Each digest is the SHA-256 of the exact earlier SQL bytes as 64
+    /// lowercase hex digits, the form the journal stores and
+    /// [`Error::MigrationContentDrift`] reports as `expected`. Any other
+    /// spelling never matches.
     fn accepted_historical_digests(&self, _name: &MigrationName) -> Vec<String> {
         Vec::new()
     }

@@ -68,7 +68,8 @@ pub enum Error {
     /// A migration's SQL content on disk differs from the SHA-256 digest
     /// stored in the journal when it was applied. Applied migration content
     /// is frozen; drift aborts open rather than re-running or silently
-    /// continuing.
+    /// continuing, unless the consumer source accepts the stored digest
+    /// through [`crate::migration::MigrationSource::accepted_historical_digests`].
     #[error("migration `{name}` content drifted; expected {expected}, found {found}")]
     MigrationContentDrift {
         name: String,
