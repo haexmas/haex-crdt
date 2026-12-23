@@ -7,10 +7,9 @@ use rusqlite::Connection;
 
 mod conflicts_table;
 mod held_tables;
+mod historical_digests;
 mod legacy;
 mod merged_into;
-#[path = "migration_compat_tests.rs"]
-mod migration_compat;
 mod resend_table;
 mod statements;
 

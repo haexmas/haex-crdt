@@ -70,7 +70,9 @@ pub struct MigrationReport {
 ///   distinguishes the two cases.
 /// - Aborts with [`Error::MigrationContentDrift`] if any journaled entry's
 ///   current source content produces a different SHA-256 digest than the one
-///   stored when it was applied.
+///   stored when it was applied, unless the consumer source lists the stored
+///   one in [`MigrationSource::accepted_historical_digests`]; that migration
+///   is skipped.
 /// - Otherwise applies pending migrations one at a time, each in its own
 ///   transaction. Returns a [`MigrationReport`] with the counts.
 pub fn run_migrations(
