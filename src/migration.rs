@@ -38,9 +38,15 @@ impl From<String> for MigrationName {
 /// - `load_migration` MUST return byte-identical content for the same name
 ///   across releases of the consumer. Applied migration content is frozen;
 ///   new work goes into a new migration name.
+/// - `accepted_historical_digests` MAY name digests of prior content only when
+///   the current migration is a compatible replacement for databases that
+///   already applied that content. An accepted historical digest skips the
+///   migration; it never causes the current SQL to be applied to an existing
+///   migration name.
 /// - The engine stores a SHA-256 digest of each applied migration's SQL in
 ///   the journal. On subsequent starts a mismatch aborts with
-///   `Error::MigrationContentDrift`.
+///   `Error::MigrationContentDrift`, unless the source explicitly accepts the
+///   stored digest as a compatible historical version.
 /// - On every open, each journal is reconciled independently against its
 ///   own source. Missing entries abort with
 ///   `Error::MigrationMissingFromSource { journal: ConsumerOwned, .. }`
@@ -48,6 +54,14 @@ impl From<String> for MigrationName {
 pub trait MigrationSource: Send + Sync {
     fn load_migration(&self, name: &MigrationName) -> Result<String>;
     fn list_migrations(&self) -> Result<Vec<MigrationName>>;
+
+    /// Digests of earlier SQL that this migration can safely replace for a
+    /// database where that earlier SQL is already journaled. By default, any
+    /// change to applied migration content remains an error. The returned list
+    /// should stay stable for a given migration across consumer releases.
+    fn accepted_historical_digests(&self, _name: &MigrationName) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// In-memory migration source for tests and simple consumers.

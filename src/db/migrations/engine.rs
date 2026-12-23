@@ -22,8 +22,9 @@
 //!   child tables, and their delete triggers would sync those cascaded
 //!   deletes to every peer.
 //! - Content drift on any journaled entry aborts open with
-//!   [`Error::MigrationContentDrift`]; the engine never re-runs a migration
-//!   whose content differs from what was applied.
+//!   [`Error::MigrationContentDrift`], except when its consumer migration
+//!   source explicitly accepts the stored digest as historical compatible
+//!   content. The engine never re-runs an accepted migration.
 //! - Consumer-owned migrations pass through [`CrdtTransformer`] so
 //!   `CREATE TABLE` statements gain the three CRDT metadata columns.
 //!   Crate-owned migrations skip the transformer — their SQL is authored
@@ -119,6 +120,7 @@ pub(crate) fn run_migrations_with(
         TABLE_CRDT_MIGRATIONS,
         &crate_migration_names(),
         &|name| load_crate_migration(name),
+        &|_| Vec::new(),
         /* transform_ddl = */ false,
         hooks,
     )?;
@@ -129,6 +131,7 @@ pub(crate) fn run_migrations_with(
         TABLE_APP_MIGRATIONS,
         &consumer_source.list_migrations()?,
         &|name| consumer_source.load_migration(name),
+        &|name| consumer_source.accepted_historical_digests(name),
         /* transform_ddl = */ true,
         hooks,
     )?;
@@ -182,6 +185,7 @@ fn reconcile_and_apply(
     journal_table: &str,
     source_list: &[MigrationName],
     load: &Loader<'_>,
+    accepted_historical_digests: &dyn Fn(&MigrationName) -> Vec<String>,
     transform_ddl: bool,
     hooks: &MigrationHooks<'_>,
 ) -> Result<usize> {
@@ -197,7 +201,9 @@ fn reconcile_and_apply(
         }
         let content = load(&source_name)?;
         let current = sha256_hex(content.as_bytes());
-        if &current != stored_digest {
+        if &current != stored_digest
+            && !accepted_historical_digests(&source_name).contains(stored_digest)
+        {
             return Err(Error::MigrationContentDrift {
                 name: name.clone(),
                 expected: stored_digest.clone(),
@@ -209,7 +215,15 @@ fn reconcile_and_apply(
     let mut applied = 0usize;
     for name in source_list {
         let content = load(name)?;
-        if apply_single_migration(conn, journal_table, name, &content, transform_ddl, hooks)? {
+        if apply_single_migration(
+            conn,
+            journal_table,
+            name,
+            &content,
+            &accepted_historical_digests(name),
+            transform_ddl,
+            hooks,
+        )? {
             applied += 1;
         }
     }
@@ -234,11 +248,20 @@ fn apply_single_migration(
     journal_table: &str,
     name: &MigrationName,
     content: &str,
+    accepted_historical_digests: &[String],
     transform_ddl: bool,
     hooks: &MigrationHooks<'_>,
 ) -> Result<bool> {
     with_fk_disabled(conn, |conn| {
-        apply_single_migration_tx(conn, journal_table, name, content, transform_ddl, hooks)
+        apply_single_migration_tx(
+            conn,
+            journal_table,
+            name,
+            content,
+            accepted_historical_digests,
+            transform_ddl,
+            hooks,
+        )
     })
 }
 
@@ -247,6 +270,7 @@ fn apply_single_migration_tx(
     journal_table: &str,
     name: &MigrationName,
     content: &str,
+    accepted_historical_digests: &[String],
     transform_ddl: bool,
     hooks: &MigrationHooks<'_>,
 ) -> Result<bool> {
@@ -261,7 +285,9 @@ fn apply_single_migration_tx(
         )
         .optional()?;
     match existing_digest {
-        Some(stored_digest) if stored_digest == digest => {
+        Some(stored_digest)
+            if stored_digest == digest || accepted_historical_digests.contains(&stored_digest) =>
+        {
             tx.commit()?;
             return Ok(false);
         }
@@ -389,7 +415,7 @@ fn rolls_back_to_savepoint(words: &[String]) -> bool {
     words.first().is_some_and(|word| word == "ROLLBACK") && words.iter().any(|word| word == "TO")
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     let out = hasher.finalize();
