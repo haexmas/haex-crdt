@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.1](https://github.com/haexmas/haex-crdt/compare/v0.9.0...v0.9.1) - 2026-12-23
+
+### Fixed
+
+- *(migrations)* keep compatibility checks within lint limits
+- *(migrations)* accept compatible historical digests
+
+### Other
+
+- *(migrations)* state what accepting a historical digest leaves unchanged
+- leave the version to the release workflow
+
 ## [0.9.0](https://github.com/haexmas/haex-crdt/compare/v0.8.0...v0.9.0) - 2026-12-21
 
 ### Fixed
