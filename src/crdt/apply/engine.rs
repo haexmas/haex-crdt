@@ -76,8 +76,8 @@ use crate::crdt::apply::policy_types::{IndexedChange, RowDecision, RowInput};
 use crate::crdt::apply::preflight::preflight_batch;
 use crate::crdt::apply::report::{ApplyOutcome, SkipReason, SkippedChange};
 use crate::crdt::apply::row::{
-    classify_eligibility, fetch_existing_hlcs, fetch_existing_values, insert_shadowed, max_hlc,
-    select_staged_columns, skip_whole_group,
+    cell_hlcs, classify_eligibility, data_columns, fetch_existing_hlcs, fetch_existing_values,
+    insert_shadowed, max_hlc, select_staged_columns, skip_whole_group,
 };
 use crate::crdt::cleanup::with_fk_disabled;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
@@ -309,6 +309,7 @@ pub(super) fn plan_row_group<'g>(
     let row_exists = existing.is_some();
     let (current_row_hlc, column_hlcs) =
         existing.unwrap_or_else(|| (String::new(), serde_json::Map::new()));
+    let column_hlcs = cell_hlcs(&data_columns(&schema), &current_row_hlc, column_hlcs);
 
     let existing_columns: HashSet<&str> = schema.iter().map(|c| c.name.as_str()).collect();
     let has_sigs_column = existing_columns.contains(COLUMN_SIGS_COLUMN);

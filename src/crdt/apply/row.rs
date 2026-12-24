@@ -15,6 +15,7 @@ use crate::crdt::apply::policy_types::{ColumnDecision, IndexedChange, SignatureW
 use crate::crdt::apply::report::{ApplyOutcome, ApplyReport, SkipReason, SkippedChange};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::scanner::ColumnChange;
+use crate::crdt::trigger::ColumnInfo;
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
@@ -230,6 +231,32 @@ pub(super) fn classify_eligibility(
         return Err(SkipReason::NoSyncColumn);
     }
     Ok(())
+}
+
+/// The data columns of `schema`: synced, not part of the key.
+pub(super) fn data_columns(schema: &[ColumnInfo]) -> Vec<&str> {
+    schema
+        .iter()
+        .filter(|c| !c.is_pk && !c.name.ends_with("_no_sync"))
+        .map(|c| c.name.as_str())
+        .collect()
+}
+
+/// A row's column HLCs with a legacy row's single row HLC spelled out for
+/// every data column, as the scanner ships them, so one column compares
+/// against it and changes without the others.
+pub(super) fn cell_hlcs(
+    columns: &[&str],
+    row_hlc: &str,
+    map: serde_json::Map<String, JsonValue>,
+) -> serde_json::Map<String, JsonValue> {
+    if !map.is_empty() || row_hlc.is_empty() {
+        return map;
+    }
+    columns
+        .iter()
+        .map(|c| (c.to_string(), JsonValue::from(row_hlc)))
+        .collect()
 }
 
 /// `(row_level_hlc, parsed_column_hlcs)` for a row that already exists.

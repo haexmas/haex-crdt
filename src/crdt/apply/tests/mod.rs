@@ -15,6 +15,7 @@ mod corrupt_meta;
 mod delete;
 mod delivery_clock;
 mod drift;
+mod legacy_row_lww;
 mod lww;
 mod merge;
 mod no_wedge;

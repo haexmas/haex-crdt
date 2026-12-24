@@ -14,7 +14,9 @@ use serde_json::{Map, Value as JsonValue};
 
 use crate::crdt::apply::delete_propagation::insert_suppressed_by_deletes;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
-use crate::crdt::apply::row::{cell_wins, fetch_existing_hlcs, fetch_existing_values};
+use crate::crdt::apply::row::{
+    cell_hlcs, cell_wins, data_columns, fetch_existing_hlcs, fetch_existing_values,
+};
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::hlc::hlc_max;
 use crate::crdt::resend;
@@ -155,15 +157,6 @@ pub(super) fn row_values(tx: &Transaction<'_>, table: &str, key: &Key) -> Result
     ))
 }
 
-/// The data columns of `schema`: synced, not part of the key.
-fn data_columns(schema: &[ColumnInfo]) -> Vec<&str> {
-    schema
-        .iter()
-        .filter(|c| !c.is_pk && !c.name.ends_with("_no_sync"))
-        .map(|c| c.name.as_str())
-        .collect()
-}
-
 pub(super) fn quoted(columns: &[&str]) -> String {
     columns
         .iter()
@@ -172,17 +165,6 @@ pub(super) fn quoted(columns: &[&str]) -> String {
         .join(", ")
 }
 
-/// A row's column HLCs with a legacy row's single row HLC spelled out for
-/// every data column, so one column can change without the others.
-fn cell_hlcs(columns: &[&str], row_hlc: &str, map: Key) -> Key {
-    if !map.is_empty() || row_hlc.is_empty() {
-        return map;
-    }
-    columns
-        .iter()
-        .map(|c| (c.to_string(), JsonValue::from(row_hlc)))
-        .collect()
-}
 /// A row [`absorb`] took out of its table: its data columns' values and
 /// the HLC of each cell.
 struct Taken {

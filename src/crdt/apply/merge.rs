@@ -30,7 +30,9 @@ use serde_json::{Map, Value as JsonValue};
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::report::{ApplyOutcome, SkipReason, SkippedChange};
-use crate::crdt::apply::row::{cell_wins, fetch_existing_hlcs, fetch_existing_values};
+use crate::crdt::apply::row::{
+    cell_hlcs, cell_wins, data_columns, fetch_existing_hlcs, fetch_existing_values,
+};
 use crate::crdt::hlc::hlc_is_newer;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::db::error::DatabaseError;
@@ -91,7 +93,8 @@ fn replan(
 ) -> Result<bool> {
     let existing = fetch_existing_hlcs(tx, plan.table_name, &plan.where_clause, &plan.pk_values)?;
     plan.exists = existing.is_some();
-    let (row_hlc, mut column_hlcs) = existing.unwrap_or_default();
+    let (row_hlc, column_hlcs) = existing.unwrap_or_default();
+    let mut column_hlcs = cell_hlcs(&data_columns(&plan.schema), &row_hlc, column_hlcs);
     let values = fetch_existing_values(
         tx,
         plan.table_name,
