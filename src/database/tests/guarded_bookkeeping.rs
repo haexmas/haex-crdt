@@ -185,3 +185,37 @@ fn caller_sql_cannot_bind_the_trigger_prefix_however_it_is_written() {
     })
     .unwrap();
 }
+
+#[test]
+fn guarded_triggers_cannot_write_the_crdt_columns_of_a_synced_table() {
+    let (_fx, db) = open();
+    let mut allowed = Vec::new();
+    for body in [
+        format!(
+            "UPDATE items SET {COLUMN_HLCS_COLUMN} = '{{\"body\":\"9/aa\"}}' WHERE id = NEW.id"
+        ),
+        format!(
+            "UPDATE items SET (body, \"{}\") = ('x', '9/aa')",
+            COLUMN_HLCS_COLUMN.to_uppercase()
+        ),
+        "INSERT INTO items (id, haex_hlc_no_sync) VALUES ('b', '9/aa')".to_string(),
+        "INSERT INTO items (id) VALUES ('b') ON CONFLICT (id) \
+         DO UPDATE SET haex_column_sigs_no_sync = '{}'"
+            .to_string(),
+        "INSERT INTO items VALUES ('b', 'x', '9/aa', '{}', '{}')".to_string(),
+    ] {
+        let sql = format!("CREATE TRIGGER t AFTER INSERT ON items BEGIN {body}; END");
+        if guarded(&db, &sql).is_ok() {
+            allowed.push(sql);
+            guarded(&db, "DROP TRIGGER t").unwrap();
+        }
+    }
+    assert!(allowed.is_empty(), "{allowed:#?}");
+    // A device-local table has no CRDT columns, so no column list is needed.
+    guarded(&db, "CREATE TABLE log_no_sync (id TEXT)").unwrap();
+    guarded(
+        &db,
+        "CREATE TRIGGER t AFTER INSERT ON items BEGIN INSERT INTO log_no_sync VALUES (NEW.id); END",
+    )
+    .unwrap();
+}

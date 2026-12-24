@@ -12,6 +12,8 @@ use sqlparser::ast::{
 
 use super::is_crate_table;
 use crate::crdt::columns::SIGN_FUNCTION_NAME;
+use crate::database::schema::NO_SYNC_SUFFIX;
+use crate::db::core::execute::{assigned_columns, explicitly_written_columns, is_crdt_meta_column};
 use crate::db::error::DatabaseError;
 
 pub(crate) fn check_guarded_statement(
@@ -39,7 +41,7 @@ pub(crate) fn check_guarded_statement(
                     || body.visit(&mut inspect).is_break())
                 .then_some(
                     "a trigger may only read, or write tables of the caller; it cannot write \
-                     bookkeeping tables or sign",
+                     bookkeeping tables or CRDT columns, or sign",
                 )
             }
             _ => Some("the trigger body cannot be inspected"),
@@ -85,7 +87,11 @@ impl Visitor for Inspect {
         let allowed = match statement {
             Statement::Query(_) => true,
             Statement::Insert(insert) => {
-                matches!(&insert.table, TableObject::TableName(name) if !names_crate_table(name))
+                matches!(&insert.table, TableObject::TableName(name)
+                    if !names_crate_table(name)
+                        // Without a column list the values reach the CRDT columns by position.
+                        && (!insert.columns.is_empty()
+                            || names(name, |table| table.ends_with(NO_SYNC_SUFFIX))))
             }
             Statement::Update(update) => is_callers_table(&update.table.relation),
             Statement::Delete(delete) => {
@@ -96,7 +102,11 @@ impl Visitor for Inspect {
             }
             _ => false,
         };
-        if allowed {
+        let forges_metadata = explicitly_written_columns(statement)
+            .iter()
+            .chain(&assigned_columns(statement))
+            .any(|column| is_crdt_meta_column(column));
+        if allowed && !forges_metadata {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
