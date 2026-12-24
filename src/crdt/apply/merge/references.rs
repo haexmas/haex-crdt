@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use super::fan_out::{absorb, canonical, quoted, row_values, Key, Moved};
+use super::fan_out::{absorb, canonical, quoted, row_values, Created, Key, Moved};
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::row::fetch_existing_hlcs;
@@ -126,6 +126,7 @@ pub(super) type MovedRow = (String, Key, Key, Key);
 pub(super) struct Writer<'a> {
     pub signer: &'a dyn SignatureProvider,
     pub stamp: &'a LocalStamp,
+    pub created: &'a Created,
 }
 
 /// Points every row that refers to row `merged` of `parent` at
@@ -317,7 +318,7 @@ fn point_row_at(
     if target == *key {
         return Ok(None);
     }
-    absorb(tx, &fk.child, key, &target, moved)?;
+    absorb(tx, &fk.child, key, &target, writer.created, moved)?;
     Ok(Some((fk.child.clone(), key.clone(), target, old_values)))
 }
 

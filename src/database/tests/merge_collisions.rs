@@ -2,7 +2,7 @@
 //! further rule of the table: a `UNIQUE` index over a reference, a key made
 //! of two references, a local column, a generated merge identity.
 
-use super::merge_rows::{exchange, open, query, row};
+use super::merge_rows::{exchange, open, own_changes, query, row, CONTACTS, NOTES};
 use super::unique_conflict::write;
 use super::{source, Fixture};
 use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
@@ -48,6 +48,72 @@ fn referrers_follow_a_row_whose_key_moves_in_both_columns() {
             [row(&["a", "a"])]
         );
     }
+}
+
+const PINNED: (&str, &str) = (
+    "0003_tags",
+    "CREATE TABLE tags (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL);
+--> statement-breakpoint
+     CREATE UNIQUE INDEX tags_name_merge ON tags (name);
+--> statement-breakpoint
+     CREATE TABLE note_tags (note_id TEXT NOT NULL REFERENCES notes(id), \
+     tag_id TEXT NOT NULL REFERENCES tags(id), label TEXT, \
+     pinned_no_sync INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (note_id, tag_id));",
+);
+
+#[test]
+fn a_row_moved_to_the_survivor_key_keeps_its_local_columns() {
+    let schema = [CONTACTS, NOTES, PINNED];
+    let (first, second) = (open(&schema), open(&schema));
+    write(&first, "INSERT INTO tags (id, name) VALUES ('ta', 'red')");
+    write(
+        &second,
+        "INSERT INTO notes (id, body) VALUES ('n', 'shared')",
+    );
+    write(&second, "INSERT INTO tags (id, name) VALUES ('tb', 'red')");
+    write(
+        &second,
+        "INSERT INTO note_tags (note_id, tag_id, label, pinned_no_sync) \
+         VALUES ('n', 'tb', 'l', 1)",
+    );
+
+    second.apply_remote_changes(own_changes(&first)).unwrap();
+
+    assert_eq!(
+        query::<String>(&second, "SELECT tag_id FROM note_tags"),
+        [["ta"]]
+    );
+    assert_eq!(
+        query::<i64>(&second, "SELECT pinned_no_sync FROM note_tags"),
+        [[1]]
+    );
+}
+
+/// The row the merge moves onto arrives in the same batch, holding only the
+/// column's default.
+#[test]
+fn a_local_value_moves_onto_a_row_the_batch_itself_brought() {
+    let schema = [CONTACTS, NOTES, PINNED];
+    let (first, second) = (open(&schema), open(&schema));
+    write(&first, "INSERT INTO tags (id, name) VALUES ('ta', 'red')");
+    write(
+        &second,
+        "INSERT INTO notes (id, body) VALUES ('n', 'shared')",
+    );
+    write(&second, "INSERT INTO tags (id, name) VALUES ('tb', 'red')");
+    write(
+        &second,
+        "INSERT INTO note_tags (note_id, tag_id, label, pinned_no_sync) \
+         VALUES ('n', 'tb', 'l', 1)",
+    );
+    first.apply_remote_changes(own_changes(&second)).unwrap();
+
+    second.apply_remote_changes(own_changes(&first)).unwrap();
+
+    assert_eq!(
+        query::<i64>(&second, "SELECT pinned_no_sync FROM note_tags"),
+        [[1]]
+    );
 }
 
 /// A generated column has no cell to claim a value with, so no rule could

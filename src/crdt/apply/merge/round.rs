@@ -10,7 +10,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
-use super::fan_out::{self, canonical, row_exists, Key, Moved};
+use super::fan_out::{self, canonical, row_exists, Created, Key, Moved};
 use super::references::{self, Writer};
 use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
 use crate::crdt::apply::phase::PlannedWrite;
@@ -57,6 +57,9 @@ pub(crate) struct Merges {
     /// Previous keys on both sides, indexed by the losing primary key.
     /// Even the survivor can lose its old alternate key to a newer cell.
     reference_values: HashMap<(String, String), Vec<Key>>,
+    /// Rows this round's writes inserted, by table and canonical key: they
+    /// hold no device-local values of their own yet.
+    created: Created,
     /// Where each row whose key a rewrite moved went, by table and old
     /// canonical key: one row can move once per referring column.
     moves: HashMap<(String, String), Key>,
@@ -96,7 +99,7 @@ impl Merges {
                 snapshots.push(values);
             }
         }
-        let taken = fan_out::absorb(tx, table, merged, survivor, &mut self.moved)?;
+        let taken = fan_out::absorb(tx, table, merged, survivor, &self.created, &mut self.moved)?;
         if let Some(hlc) = &taken {
             self.note(hlc);
         }
@@ -151,6 +154,11 @@ impl Merges {
     /// Notes a row this round wrote: one written into a survivor in place
     /// of the merged row it named has its cells signed again at the end.
     pub(crate) fn written(&mut self, plan: &PlannedWrite<'_>) -> Result<()> {
+        if !plan.exists && !fan_out::local_columns(&plan.schema).is_empty() {
+            let row_key = canonical(&plan.schema, &plan.row_pks)?;
+            self.created
+                .insert((plan.table_name.to_string(), row_key));
+        }
         if plan.into_survivor {
             let columns = plan.staged.iter().map(|s| s.change.column_name.clone());
             self.moved
@@ -233,6 +241,7 @@ impl Merges {
         let writer = Writer {
             signer,
             stamp: &stamp,
+            created: &self.created,
         };
         let foreign_keys = references::foreign_keys(tx)?;
         let mut queue: VecDeque<Merge> = std::mem::take(&mut self.merges).into();

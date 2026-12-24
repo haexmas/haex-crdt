@@ -6,7 +6,7 @@
 //! is written when the round ends ([`super::Merges::finish`]), or came
 //! with the delete that found it here.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Transaction};
@@ -17,7 +17,9 @@ use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::row::{
     cell_hlcs, cell_wins, data_columns, fetch_existing_hlcs, fetch_existing_values,
 };
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::columns::{
+    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
+};
 use crate::crdt::hlc::hlc_max;
 use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
@@ -31,6 +33,9 @@ use crate::signature::SignatureProvider;
 
 /// A row key as a JSON object, column → value.
 pub(super) type Key = Map<String, JsonValue>;
+
+/// Rows the round's writes inserted, by table and canonical row key.
+pub(super) type Created = HashSet<(String, String)>;
 
 /// Cells a merge moved or rewrote, by table and canonical row key.
 #[derive(Default)]
@@ -157,6 +162,22 @@ pub(super) fn row_values(tx: &Transaction<'_>, table: &str, key: &Key) -> Result
     ))
 }
 
+/// The device-local columns of `schema`, the crate's own left out. No sync
+/// can restore them, so a row keeps them when its key moves.
+pub(super) fn local_columns(schema: &[ColumnInfo]) -> Vec<&str> {
+    let crate_owned = [
+        HLC_TIMESTAMP_COLUMN,
+        COLUMN_HLCS_COLUMN,
+        COLUMN_SIGS_COLUMN,
+    ];
+    schema
+        .iter()
+        .filter(|c| !c.is_pk && c.name.ends_with("_no_sync"))
+        .map(|c| c.name.as_str())
+        .filter(|name| !crate_owned.contains(name))
+        .collect()
+}
+
 pub(super) fn quoted(columns: &[&str]) -> String {
     columns
         .iter()
@@ -166,9 +187,10 @@ pub(super) fn quoted(columns: &[&str]) -> String {
 }
 
 /// A row [`absorb`] took out of its table: its data columns' values and
-/// the HLC of each cell.
+/// the HLC of each cell, and its device-local values.
 struct Taken {
     values: Vec<SqlValue>,
+    local: Vec<(String, SqlValue)>,
     row_hlc: String,
     hlcs: Key,
 }
@@ -187,12 +209,14 @@ impl Taken {
 /// `to`'s goes there with its HLC, and `from` is taken out. Without a row
 /// `to`, `from` takes its key, unless a delete of `to` shadows all of
 /// `from`'s cells: then `from` just goes. Returns the row HLC `from` had,
-/// `None` if there was no row `from`.
+/// `None` if there was no row `from`. A row `to` among `created` holds only
+/// defaults for its device-local columns and takes `from`'s values.
 pub(super) fn absorb(
     tx: &Transaction<'_>,
     table: &str,
     from: &Key,
     to: &Key,
+    created: &Created,
     moved: &mut Moved,
 ) -> Result<Option<String>> {
     if from == to || !is_safe_identifier(table) {
@@ -228,6 +252,7 @@ pub(super) fn absorb(
                 &row_hlc,
                 kept,
                 kept_values,
+                created.contains(&(table.to_string(), canonical(&schema, to)?)),
             )?
         }
         None => insert_as(tx, table, &columns, taken, to)?,
@@ -273,7 +298,9 @@ fn take(
         return Ok(None);
     };
     let params = ValueConverter::convert_params(&values)?;
-    let select: String = columns.iter().map(|c| format!("\"{c}\", ")).collect();
+    let local = local_columns(schema);
+    let read: Vec<&str> = columns.iter().chain(&local).copied().collect();
+    let select: String = read.iter().map(|c| format!("\"{c}\", ")).collect();
     let stored = tx
         .query_row(
             &format!(
@@ -282,18 +309,18 @@ fn take(
             ),
             rusqlite::params_from_iter(params.iter()),
             |row| {
-                let values = (0..columns.len())
+                let values = (0..read.len())
                     .map(|i| row.get::<_, SqlValue>(i))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
                 Ok((
                     values,
-                    row.get::<_, String>(columns.len())?,
-                    row.get::<_, Option<String>>(columns.len() + 1)?,
+                    row.get::<_, String>(read.len())?,
+                    row.get::<_, Option<String>>(read.len() + 1)?,
                 ))
             },
         )
         .optional()?;
-    let Some((values, row_hlc, map)) = stored else {
+    let Some((mut values, row_hlc, map)) = stored else {
         return Ok(None);
     };
     let map: Key = map
@@ -305,7 +332,13 @@ fn take(
         rusqlite::params_from_iter(params.iter()),
     )?;
     resend::remove_row(tx, table, &canonical(schema, key)?)?;
+    let local = local
+        .into_iter()
+        .map(str::to_string)
+        .zip(values.split_off(columns.len()))
+        .collect();
     Ok(Some(Taken {
+        local,
         hlcs: cell_hlcs(columns, &row_hlc, map),
         values,
         row_hlc,
@@ -324,6 +357,7 @@ fn merge_into(
     to_row_hlc: &str,
     mut kept: Key,
     kept_values: HashMap<String, SqlValue>,
+    adopt_local: bool,
 ) -> Result<Vec<usize>> {
     let moving: Vec<(usize, String)> = columns
         .iter()
@@ -346,7 +380,8 @@ fn merge_into(
                 .then_some((i, hlc))
         })
         .collect();
-    if moving.is_empty() {
+    let local: &[(String, SqlValue)] = if adopt_local { &taken.local } else { &[] };
+    if moving.is_empty() && local.is_empty() {
         return Ok(Vec::new());
     }
     for (i, hlc) in &moving {
@@ -362,14 +397,17 @@ fn merge_into(
     .to_string();
     let set: String = moving
         .iter()
+        .map(|(i, _)| columns[*i])
+        .chain(local.iter().map(|(column, _)| column.as_str()))
         .enumerate()
-        .map(|(n, (i, _))| format!("\"{}\" = ?{}, ", columns[*i], n + 3))
+        .map(|(n, column)| format!("\"{column}\" = ?{}, ", n + 3))
         .collect();
     let mut params = vec![
         SqlValue::Text(row_hlc),
         SqlValue::Text(JsonValue::Object(kept).to_string()),
     ];
     params.extend(moving.iter().map(|(i, _)| taken.values[*i].clone()));
+    params.extend(local.iter().map(|(_, value)| value.clone()));
     // The bare `?` of the key's `WHERE` number on after the cells.
     params.extend(ValueConverter::convert_params(to_values)?);
     tx.execute(
@@ -404,6 +442,7 @@ fn insert_as(
         .keys()
         .map(String::as_str)
         .chain(columns.iter().copied())
+        .chain(taken.local.iter().map(|(column, _)| column.as_str()))
         .collect();
     let placeholders = (1..=all.len() + 2)
         .map(|n| format!("?{n}"))
@@ -412,6 +451,7 @@ fn insert_as(
     let mut params: Vec<SqlValue> =
         ValueConverter::convert_params(&to.values().cloned().collect::<Vec<_>>())?;
     params.extend(taken.values);
+    params.extend(taken.local.iter().map(|(_, value)| value.clone()));
     params.push(SqlValue::Text(taken.row_hlc));
     params.push(SqlValue::Text(JsonValue::Object(taken.hlcs).to_string()));
     tx.execute(
