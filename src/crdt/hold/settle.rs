@@ -97,9 +97,13 @@ pub(crate) fn settle(
         // A retained cell with a revoked signer invalidates the stored group,
         // even when a partial replay brought other cells in this batch. An
         // invalid incoming copy leaves the trusted stored payload untouched.
-        if change.is_none() {
-            if let Some((id, _)) = &candidate.stored {
+        if let Some((id, _)) = &candidate.stored {
+            if change.is_none() {
                 store::delete(conn, *id)?;
+            } else if candidate.stored_refetch {
+                // The peer did answer for this group, so finish_pull must not
+                // take the refused copy for none and drop the original.
+                store::mark_received(conn, *id)?;
             }
         }
         outcome.report.refused_signature += candidate.changes.len();
