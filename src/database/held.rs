@@ -79,12 +79,13 @@ impl Database {
 
     /// The progress to report to a peer this store serves: [`Self::progress`],
     /// lowered per origin to just below the oldest group this store holds from
-    /// it and below its floor (a group refused at its scope's limit). Neither
+    /// it and below a group refused at its scope's limit that no completed
+    /// pull has brought back. Neither
     /// is in the store's tables, so a peer that took the plain progress over
     /// would count it as received without having it, and never ask its origin
     /// for it (spec 008). An origin whose bound has nothing below it (an HLC
     /// of time 0) is left out. Equal to [`Self::progress`] where nothing is
-    /// held or floored; it changes nothing.
+    /// held or refused; it changes nothing.
     ///
     /// Read it and scan the tables to serve under the same exclusion as the
     /// consumer's writes, so no group is held between the two.
@@ -94,14 +95,16 @@ impl Database {
 
     /// The vector to request from a peer at the start of a pull: the
     /// progress, lowered to just below every held group marked for a fresh
-    /// copy. Clears the floors refused groups set, because a pull from here
-    /// sends those groups again.
+    /// copy and every refused group still awaited. The floors refused groups
+    /// set no longer limit progress, but the request for them stays until
+    /// [`Self::finish_pull`], so an interrupted pull asks again.
     pub fn begin_pull(&self) -> Result<ProgressVector> {
         self.in_transaction(progress::begin_pull)
     }
 
     /// Ends a pull: raises each origin to what the peer `served`, unless a
-    /// group of it was refused in this pull, and drops the held groups
+    /// group of it was refused in this pull, ends the requests for refused
+    /// groups the peer served up to, and drops the held groups
     /// marked for a fresh copy that their origin passed without bringing
     /// one.
     pub fn finish_pull(&self, served: &ProgressVector) -> Result<()> {

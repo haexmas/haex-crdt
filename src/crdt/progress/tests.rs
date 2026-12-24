@@ -64,6 +64,77 @@ fn a_floor_caps_the_served_progress_even_below_the_stored_one() {
     assert_eq!(read(&conn).unwrap()[&origin], "100/1");
     assert_eq!(served(&conn).unwrap()[&origin], "49/1");
 
+    // Asked for, but not received before the pull ends.
     begin_pull(&conn).unwrap();
+    assert_eq!(served(&conn).unwrap()[&origin], "49/1");
+
+    finish_pull(
+        &conn,
+        &ProgressVector::from([(origin, "100/1".to_string())]),
+    )
+    .unwrap();
     assert_eq!(served(&conn).unwrap()[&origin], "100/1");
+}
+
+/// Progress at 100 with a group refused at 50, asked for by a pull.
+fn requested_below_progress() -> (Connection, Uuid) {
+    let conn = conn();
+    let origin = Uuid::new_v4();
+    advance(&conn, &at(origin, "100/1")).unwrap();
+    set_floor(&conn, origin, "50/1").unwrap();
+    begin_pull(&conn).unwrap();
+    (conn, origin)
+}
+
+fn at(origin: Uuid, hlc: &str) -> ProgressVector {
+    ProgressVector::from([(origin, hlc.to_string())])
+}
+
+#[test]
+fn a_pending_request_does_not_limit_progress() {
+    let (conn, origin) = requested_below_progress();
+
+    advance(&conn, &at(origin, "200/1")).unwrap();
+
+    assert_eq!(read(&conn).unwrap()[&origin], "200/1");
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "49/1");
+}
+
+#[test]
+fn a_completed_pull_closes_the_request() {
+    let (conn, origin) = requested_below_progress();
+
+    finish_pull(&conn, &at(origin, "50/1")).unwrap();
+
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "100/1");
+}
+
+#[test]
+fn a_peer_that_did_not_reach_the_request_leaves_it_open() {
+    let (conn, origin) = requested_below_progress();
+
+    finish_pull(&conn, &at(origin, "49/1")).unwrap();
+    finish_pull(&conn, &ProgressVector::new()).unwrap();
+
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "49/1");
+}
+
+#[test]
+fn a_group_refused_again_stays_requested() {
+    let (conn, origin) = requested_below_progress();
+
+    set_floor(&conn, origin, "50/1").unwrap();
+    finish_pull(&conn, &at(origin, "200/1")).unwrap();
+
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "49/1");
+}
+
+#[test]
+fn a_later_refusal_takes_over_from_a_satisfied_request() {
+    let (conn, origin) = requested_below_progress();
+
+    set_floor(&conn, origin, "80/1").unwrap();
+    finish_pull(&conn, &at(origin, "200/1")).unwrap();
+
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "79/1");
 }

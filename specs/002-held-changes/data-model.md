@@ -70,7 +70,8 @@ One row per row a held group writes, for the lookups of R3 and R4.
 - `hlc` only rises (compared with `hlc_order::compare`) and only in the
   transaction that applied or held what it covers (FR-019, FR-020).
 - `floor` is set by a refusal, kept at the lowest refused HLC, and cleared
-  by `begin_pull` (R5).
+  by `begin_pull` (R5), which keeps it as the pending request of
+  `0009_origin_progress_pending` until a pull completes (spec 013).
 
 ## Configuration
 

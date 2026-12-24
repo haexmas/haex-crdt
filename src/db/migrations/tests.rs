@@ -10,6 +10,7 @@ mod held_tables;
 mod historical_digests;
 mod legacy;
 mod merged_into;
+mod pending_request;
 mod resend_table;
 mod statements;
 

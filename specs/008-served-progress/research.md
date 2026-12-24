@@ -16,7 +16,8 @@ puller lacks too, and the consumer builds its pages from its tables; the cap is 
 
 **Decision.** The cap is computed from the held groups each time; no column or table records it.
 
-**Rationale.** A group leaves the hold table when it applies, is discarded or is dropped after a fresh copy passed it.
+**Rationale.** The one exception came with spec 013: the request for a refused group, which
+no table holds, is stored with the progress until a pull completes. A group leaves the hold table when it applies, is discarded or is dropped after a fresh copy passed it.
 Every one of those paths would otherwise have to lift a stored cap. Reading the held groups' origin and HLC is cheap.
 
 ## R3. The same lowering as `begin_pull`
