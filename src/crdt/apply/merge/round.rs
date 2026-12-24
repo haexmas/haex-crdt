@@ -17,8 +17,10 @@ use crate::crdt::apply::phase::PlannedWrite;
 use crate::crdt::apply::{ApplyPolicy, LocalWriteKind};
 use crate::crdt::columns::{DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN, MERGED_INTO_COLUMN};
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
+use crate::crdt::hlc_order;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
+use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 
@@ -36,6 +38,8 @@ enum Survivor {
     Present(Key),
     Deleted,
     Missing,
+    /// `merged_into` names no whole key of the table: a malformed entry.
+    Unusable,
 }
 
 pub(crate) enum MergeOnDeleteOutcome {
@@ -124,7 +128,7 @@ impl Merges {
         for column in staged {
             values.insert(
                 column.change.column_name.clone(),
-                crate::db::core::ValueConverter::rusqlite_value_to_json(&column.value),
+                ValueConverter::rusqlite_value_to_json(&column.value),
             );
         }
         snapshots.push(values);
@@ -167,7 +171,7 @@ impl Merges {
             Survivor::Present(survivor) => survivor,
             // A later ordinary delete already removed the survivor. The
             // merged row must stay deleted too; there is no row to absorb.
-            Survivor::Deleted => return Ok(MergeOnDeleteOutcome::NotMerged),
+            Survivor::Deleted | Survivor::Unusable => return Ok(MergeOnDeleteOutcome::NotMerged),
             // The delete group can be delivered before the survivor's cells.
             // Keep the ordinary delete behavior here; the survivor's shipped
             // cells carry the merged state in the companion group.
@@ -265,6 +269,7 @@ impl Merges {
 fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Survivor> {
     let mut current = survivor.to_string();
     let mut visited = HashSet::new();
+    let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
     loop {
         if !visited.insert(current.clone()) {
             return Err(DatabaseError::ValidationError {
@@ -275,6 +280,13 @@ fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Su
         let Ok(key) = serde_json::from_str::<Key>(&current) else {
             return Ok(Survivor::Missing);
         };
+        // A partial key would match any row sharing the columns it names.
+        let values: Vec<JsonValue> = key.values().cloned().collect();
+        if fan_out::validate_key(table, &schema, &key).is_err()
+            || ValueConverter::convert_params(&values).is_err()
+        {
+            return Ok(Survivor::Unusable);
+        }
         if row_exists(tx, table, &key)? {
             return Ok(Survivor::Present(key));
         }
@@ -283,7 +295,8 @@ fn last_survivor(tx: &Transaction<'_>, table: &str, survivor: &str) -> Result<Su
                 &format!(
                     "SELECT {MERGED_INTO_COLUMN} FROM {DELETED_ROWS_TABLE} \
                      WHERE table_name = ?1 AND row_pks = ?2 AND {HLC_TIMESTAMP_COLUMN} IS NOT NULL \
-                     ORDER BY {HLC_TIMESTAMP_COLUMN} DESC LIMIT 1"
+                     ORDER BY {} LIMIT 1",
+                    hlc_order::sql_order_desc(HLC_TIMESTAMP_COLUMN)
                 ),
                 (table, &current),
                 |row| row.get(0),

@@ -19,6 +19,7 @@ mod drift;
 mod legacy_row_lww;
 mod lww;
 mod merge;
+mod merge_malformed;
 mod no_wedge;
 mod policy;
 mod reserved_columns;

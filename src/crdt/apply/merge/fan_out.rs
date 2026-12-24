@@ -245,7 +245,7 @@ pub(super) fn absorb(
 /// take the source before rejecting a partial or otherwise malformed
 /// destination key: `build_pk_where_from_map` can form a valid SQL clause
 /// from a partial map, which would otherwise update multiple rows.
-fn validate_key(table: &str, schema: &[ColumnInfo], key: &Key) -> Result<()> {
+pub(super) fn validate_key(table: &str, schema: &[ColumnInfo], key: &Key) -> Result<()> {
     let expected: BTreeSet<&str> = schema
         .iter()
         .filter(|column| column.is_pk)
