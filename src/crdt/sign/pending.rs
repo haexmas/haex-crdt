@@ -342,6 +342,18 @@ impl SigningState {
         }
     }
 
+    /// Forgets the pending column of every row of `table` after a statement
+    /// dropped it: there is no value left to sign. Drops the statement
+    /// journal; it runs after the statement succeeded.
+    pub fn drop_column(&mut self, table: &str, column: &str) {
+        self.journal = None;
+        for row in &mut self.rows {
+            if row.table.eq_ignore_ascii_case(table) {
+                row.columns.retain(|c| !c.eq_ignore_ascii_case(column));
+            }
+        }
+    }
+
     /// Drops work for tables removed in the current transaction.
     /// Drops the statement journal, because rows are removed; it runs after
     /// the statement succeeded.

@@ -222,11 +222,15 @@ impl CrdtTransaction<'_> {
             if let SchemaChange::Altered {
                 table,
                 renamed_columns,
+                dropped_columns,
                 ..
             } = change
             {
                 for (old, new) in renamed_columns {
                     self.signing.rename_pending_column(table, old, new);
+                }
+                for column in dropped_columns {
+                    self.signing.drop_pending_column(table, column);
                 }
             }
             if let SchemaChange::Altered {

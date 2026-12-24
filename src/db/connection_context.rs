@@ -249,6 +249,14 @@ impl ConnectionContext {
         }
     }
 
+    /// Forgets a dropped column; see [`SigningState::drop_column`].
+    pub(crate) fn drop_pending_column(&self, table: &str, column: &str) {
+        match self.signing.lock() {
+            Ok(mut state) => state.drop_column(table, column),
+            Err(poisoned) => poisoned.into_inner().drop_column(table, column),
+        }
+    }
+
     pub(crate) fn remove_pending_for_missing_tables(
         &self,
         conn: &Connection,

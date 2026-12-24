@@ -78,3 +78,58 @@ fn a_default_a_migration_adds_does_not_overwrite_a_peer_edit() {
         .unwrap();
     assert_eq!(title, "edited", "the unrelated edit still arrives");
 }
+
+#[test]
+fn a_value_a_migration_backfills_on_open_reaches_a_new_store() {
+    const ADD_SLUG: (&str, &str) = (
+        "0002_slug",
+        "ALTER TABLE items ADD COLUMN slug TEXT;\n--> statement-breakpoint\n\
+         UPDATE items SET slug = lower(title);",
+    );
+    let fa = Fixture::with_source(source(&[ITEMS]));
+    Database::open(fa.config.clone())
+        .unwrap()
+        .write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('r1', 'T')", &[]))
+        .unwrap();
+    let a = Database::open(DatabaseConfig {
+        migration_source: source(&[ITEMS, ADD_SLUG]),
+        ..fa.config.clone()
+    })
+    .unwrap();
+    let fb = Fixture::with_source(source(&[ITEMS, ADD_SLUG]));
+    let b = Database::open(fb.config.clone()).unwrap();
+
+    sync(&a, &b);
+
+    let slug: Option<String> = b
+        .with_locked_conn(|conn| {
+            conn.query_row("SELECT slug FROM items WHERE id = 'r1'", [], |r| r.get(0))
+                .map_err(crate::Error::from)
+        })
+        .unwrap();
+    assert_eq!(slug.as_deref(), Some("t"));
+}
+
+#[test]
+fn a_later_migration_backfilling_an_added_column_on_open_signs_the_value() {
+    const ADD_SLUG: (&str, &str) = ("0002_slug", "ALTER TABLE items ADD COLUMN slug TEXT;");
+    const FILL: (&str, &str) = ("0003_fill", "UPDATE items SET slug = lower(title);");
+    let fa = Fixture::with_source(source(&[ITEMS]));
+    Database::open(fa.config.clone())
+        .unwrap()
+        .write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('r1', 'T')", &[]))
+        .unwrap();
+    let a = Database::open(DatabaseConfig {
+        migration_source: source(&[ITEMS, ADD_SLUG, FILL]),
+        ..fa.config.clone()
+    })
+    .unwrap();
+
+    let changes = a
+        .scan_table_for_local_changes("items", None, ScanFilters::default())
+        .unwrap();
+
+    let slug = changes.iter().find(|c| c.column_name == "slug").unwrap();
+    assert_eq!(slug.value, "t");
+    assert!(changes.iter().all(super::resend_support::verifies));
+}

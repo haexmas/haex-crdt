@@ -46,7 +46,7 @@ use crate::table_names::TABLE_CRDT_CONFIGS;
 
 mod renamed_columns;
 pub(crate) use renamed_columns::{
-    complete_renames, move_renamed_columns, renames_in, ColumnRename,
+    column_changes_in, drop_column_records, move_renamed_columns, run_column_changes, ColumnChange,
 };
 
 const SAVEPOINT: &str = "haex_crdt_schema_change";
@@ -84,6 +84,7 @@ pub(crate) enum SchemaChange {
         added_columns: Vec<String>,
         /// `(old, new)` for every column the statement renames (spec 007).
         renamed_columns: Vec<(String, String)>,
+        dropped_columns: Vec<String>,
     },
 }
 
@@ -101,6 +102,7 @@ impl SchemaChange {
                 renamed_to: renamed_to(&alter.operations),
                 added_columns: added_columns(&alter.operations),
                 renamed_columns: renamed_columns::renamed_columns(&alter.operations),
+                dropped_columns: renamed_columns::dropped_columns(&alter.operations),
             }),
             _ => None,
         }
@@ -198,27 +200,30 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 }
 
 /// Recreates the triggers of the changed table (under its new name after a
-/// rename) and baselines added columns. The caller releases the savepoint
+/// rename), baselines added columns and removes the records of dropped ones. The caller releases the savepoint
 /// only after any table-identity re-signing also succeeds.
 pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
-    let (table, added, renamed) = match change {
+    let (table, added, renamed, dropped) = match change {
         SchemaChange::Created { table } | SchemaChange::Indexed { table } => {
-            (table, &[][..], &[][..])
+            (table, &[][..], &[][..], &[][..])
         }
         SchemaChange::Altered {
             table,
             renamed_to,
             added_columns,
             renamed_columns,
+            dropped_columns,
         } => (
             renamed_to.as_ref().unwrap_or(table),
             added_columns.as_slice(),
             renamed_columns.as_slice(),
+            dropped_columns.as_slice(),
         ),
     };
     if let Some(actual) = crdt_table(tx, table)? {
         // Before the baseline, which then finds the moved records (spec 007, R3).
         move_renamed_columns(tx, &actual, renamed)?;
+        drop_column_records(tx, &actual, dropped)?;
         setup_triggers_for_table(tx, &actual, true).map_err(DatabaseError::from)?;
         baseline_added_columns(tx, &actual, added)?;
     }

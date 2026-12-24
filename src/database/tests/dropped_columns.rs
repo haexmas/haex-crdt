@@ -1,0 +1,234 @@
+//! A column dropped from a synced table takes its records with it: the drop
+//! runs in a consumer migration, and a column added again under the name
+//! starts without the old HLC and signature.
+
+use super::super::*;
+use super::held_support::GrowingSource;
+use super::renamed_columns::{hlcs, schema, shipped};
+use super::resend_support::{verifies, write};
+use super::{source, Fixture};
+use crate::table_names::TABLE_RESEND;
+
+const ITEMS: (&str, &str) = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, body TEXT, extra TEXT);",
+);
+const DROP_EXTRA: (&str, &str) = ("0002_drop", "ALTER TABLE items DROP COLUMN extra;");
+const INSERT: &str = "INSERT INTO items (id, body, extra) VALUES ('a', 'b', 'x')";
+
+#[test]
+fn a_migration_applied_on_open_can_drop_a_synced_column() {
+    let mut fx = Fixture::with_source(source(&[ITEMS]));
+    write(&Database::open(fx.config.clone()).unwrap(), INSERT);
+    fx.config.migration_source = source(&[ITEMS, DROP_EXTRA]);
+    Database::open(fx.config.clone()).expect("the store opens after the column is dropped");
+}
+
+#[test]
+fn apply_migrations_can_drop_a_synced_column() {
+    let growing = GrowingSource::with(&[ITEMS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    write(&db, INSERT);
+    growing.add(DROP_EXTRA.0, DROP_EXTRA.1);
+    db.apply_migrations().expect("the column is dropped");
+}
+
+#[test]
+fn a_column_added_again_under_a_dropped_name_ships_verifiable_values() {
+    let a = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    write(&a, INSERT);
+    schema(
+        &a,
+        &[
+            "ALTER TABLE items DROP COLUMN extra",
+            "ALTER TABLE items ADD COLUMN extra TEXT DEFAULT 'n'",
+        ],
+    )
+    .unwrap();
+    let changes = shipped(&a, "items");
+    for change in &changes {
+        assert!(
+            verifies(change),
+            "`{}` = {} under {} does not verify",
+            change.column_name,
+            change.value,
+            change.hlc_timestamp
+        );
+    }
+    let b = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    let outcome = b.apply_remote_changes(changes).unwrap();
+    assert!(
+        outcome.groups.refused.is_empty(),
+        "{:?}",
+        outcome.groups.refused
+    );
+}
+
+const WIDE: (&str, &str) = (
+    "0001_items",
+    "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, body TEXT, extra TEXT, \
+     \"Old-Note\" TEXT);",
+);
+const INSERT_WIDE: &str =
+    "INSERT INTO items (id, body, extra, \"Old-Note\") VALUES ('a', 'b', 'x', 'n')";
+
+/// Opens a store on [`WIDE`] with a row, then runs `migration`, through a
+/// reopen or through `apply_migrations`.
+fn migrated(migration: &str, reopen: bool) -> (Database, Fixture) {
+    let growing = GrowingSource::with(&[WIDE]);
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(&db, INSERT_WIDE);
+    growing.add("0002_change", migration);
+    if reopen {
+        drop(db);
+        (Database::open(fx.config.clone()).unwrap(), fx)
+    } else {
+        db.apply_migrations().unwrap();
+        (db, fx)
+    }
+}
+
+/// The columns row `a` of `table` has records for; every shipped one must
+/// verify.
+fn recorded(db: &Database, table: &str) -> Vec<String> {
+    for change in shipped(db, table) {
+        assert!(
+            verifies(&change),
+            "{table}.{} = {}",
+            change.column_name,
+            change.value
+        );
+    }
+    let mut columns: Vec<String> = hlcs(db, table, "a")
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    columns.sort();
+    columns
+}
+
+#[test]
+fn a_migration_keeps_the_records_of_exactly_the_columns_left() {
+    let cases: [(&str, &str, &[&str]); 6] = [
+        (
+            "ALTER TABLE items DROP COLUMN EXTRA;\n--> statement-breakpoint\n\
+             ALTER TABLE items DROP \"old-note\";",
+            "items",
+            &["body"],
+        ),
+        (
+            "ALTER TABLE items DROP COLUMN extra;\n--> statement-breakpoint\n\
+             ALTER TABLE items ADD COLUMN extra TEXT DEFAULT 'd';\n--> statement-breakpoint\n\
+             UPDATE items SET extra = 'filled';",
+            "items",
+            &["Old-Note", "body", "extra"],
+        ),
+        (
+            "ALTER TABLE items DROP COLUMN extra;\n--> statement-breakpoint\n\
+             ALTER TABLE items RENAME COLUMN body TO extra;",
+            "items",
+            &["Old-Note", "extra"],
+        ),
+        (
+            "ALTER TABLE items RENAME COLUMN body TO text;\n--> statement-breakpoint\n\
+             ALTER TABLE items DROP COLUMN text;\n--> statement-breakpoint\n\
+             ALTER TABLE items ADD COLUMN text TEXT DEFAULT 'd';",
+            "items",
+            &["Old-Note", "extra", "text"],
+        ),
+        (
+            "ALTER TABLE items RENAME TO things;\n--> statement-breakpoint\n\
+             ALTER TABLE things DROP COLUMN extra;\n--> statement-breakpoint\n\
+             UPDATE things SET body = 'later';\n--> statement-breakpoint\n\
+             ALTER TABLE things DROP COLUMN \"Old-Note\";",
+            "things",
+            &["body"],
+        ),
+        (
+            "UPDATE items SET extra = 'gone';\n--> statement-breakpoint\n\
+             ALTER TABLE items DROP COLUMN extra;",
+            "items",
+            &["Old-Note", "body"],
+        ),
+    ];
+    // Both paths share the statements, so each case takes one; the renamed
+    // table differs at the end of a migration and takes both.
+    for (i, (migration, table, columns)) in cases.into_iter().enumerate() {
+        let paths: &[bool] = if table == "things" {
+            &[true, false]
+        } else if i % 2 == 0 {
+            &[true]
+        } else {
+            &[false]
+        };
+        for &reopen in paths {
+            let (db, _fx) = migrated(migration, reopen);
+            assert_eq!(recorded(&db, table), columns, "{reopen}: {migration}");
+            let triggers: i64 = db
+                .with_locked_conn(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM sqlite_master \
+                         WHERE type = 'trigger' AND tbl_name = ?1",
+                        [table],
+                        |r| r.get(0),
+                    )
+                    .map_err(crate::Error::from)
+                })
+                .unwrap();
+            assert_eq!(triggers, 3, "{reopen}: {migration}");
+        }
+    }
+}
+
+#[test]
+fn a_schema_write_can_drop_a_column_it_has_just_written() {
+    let a = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    write(&a, INSERT);
+    schema(
+        &a,
+        &[
+            "UPDATE items SET extra = 'gone' WHERE id = 'a'",
+            "ALTER TABLE items DROP COLUMN Extra",
+        ],
+    )
+    .unwrap();
+    assert_eq!(recorded(&a, "items"), ["body"]);
+}
+
+#[test]
+fn a_dropped_column_takes_its_queued_resends_with_it() {
+    let a = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    write(&a, INSERT);
+    let queued = |db: &Database| -> Vec<String> {
+        db.with_locked_conn(|conn| {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT column_name FROM {TABLE_RESEND} ORDER BY column_name"
+            ))?;
+            let names = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(names)
+        })
+        .unwrap()
+    };
+    a.with_locked_conn(|conn| {
+        for column in ["body", "extra"] {
+            conn.execute(
+                &format!(
+                    "INSERT INTO {TABLE_RESEND} (table_name, row_pks, column_name, delivered_at) \
+                     VALUES ('items', '{{\"id\":\"a\"}}', ?1, '1/1')"
+                ),
+                [column],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+
+    schema(&a, &["ALTER TABLE items DROP COLUMN extra"]).unwrap();
+
+    assert_eq!(queued(&a), ["body"]);
+}

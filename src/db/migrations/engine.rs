@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
-use crate::database::schema::{complete_renames, renames_in, ColumnRename};
+use crate::database::schema::{column_changes_in, run_column_changes, ColumnChange};
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
 use crate::db::error::DatabaseError;
@@ -83,24 +83,24 @@ pub fn run_migrations(
         conn,
         consumer_source,
         &MigrationHooks {
-            renamed: &|_| {},
+            changed: &|_| {},
             before_commit: &|_, _| Ok(()),
         },
     )
 }
 
 /// What runs inside each migration's transaction just before it commits,
-/// given the columns the migration renamed in synced tables (spec 007):
-/// [`crate::Database::apply_migrations`] signs the columns the migration
-/// stamped.
-pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>, &[ColumnRename]) -> Result<()> + 'a;
+/// given the columns the migration renamed or dropped in synced tables:
+/// the columns it added get their baseline, and
+/// [`crate::Database::apply_migrations`] signs what the migration stamped.
+pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>, &[ColumnChange]) -> Result<()> + 'a;
 
 /// What [`run_migrations_with`] calls while it applies migrations.
 pub(crate) struct MigrationHooks<'a> {
-    /// Right after a statement renamed a column of a synced table and its
-    /// records moved, before the next statement runs: the columns pending
-    /// signature follow the rename at the point it happened.
-    pub renamed: &'a dyn Fn(&ColumnRename),
+    /// Right after a statement renamed or dropped a column of a synced table
+    /// and its records followed, before the next statement runs: the columns
+    /// pending signature follow at the point it happened.
+    pub changed: &'a dyn Fn(&ColumnChange),
     pub before_commit: &'a BeforeCommit<'a>,
 }
 
@@ -305,32 +305,32 @@ fn apply_single_migration_tx(
     }
 
     let orphans_before = foreign_key_violations(&tx)?;
-    let renamed = execute_statements(&tx, content, transform_ddl, hooks)?;
+    let changes = execute_statements(&tx, content, transform_ddl, hooks)?;
     foreign_key_check(&tx, &orphans_before)?;
     tx.execute(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],
     )?;
-    (hooks.before_commit)(&tx, &renamed)?;
+    (hooks.before_commit)(&tx, &changes)?;
     tx.commit()?;
     Ok(true)
 }
 
 /// Runs a migration's statements; returns the columns a consumer migration
-/// renamed in synced tables. Right after each rename its records move, the
-/// table's triggers are set up again and `hooks.renamed` runs (spec 007).
+/// renamed or dropped in synced tables. Around each such statement its records
+/// and triggers follow, and `hooks.changed` runs (spec 007).
 fn execute_statements(
     tx: &Transaction<'_>,
     content: &str,
     transform_ddl: bool,
     hooks: &MigrationHooks<'_>,
-) -> Result<Vec<ColumnRename>> {
+) -> Result<Vec<ColumnChange>> {
     let transformer = if transform_ddl {
         Some(CrdtTransformer::new())
     } else {
         None
     };
-    let mut renamed = Vec::new();
+    let mut changes = Vec::new();
     for statement in content
         .split(DRIZZLE_STATEMENT_BREAKPOINT)
         .map(str::trim)
@@ -346,13 +346,13 @@ fn execute_statements(
             }
             .into());
         }
-        // A rename's records moved and its pending columns followed at once;
-        // rolling back to a savepoint would undo the rename but not those. A
-        // statement that does not tokenize could be such a rollback.
-        if !renamed.is_empty() && words.as_deref().is_none_or(rolls_back_to_savepoint) {
+        // A rename's or drop's pending columns followed at once; rolling back
+        // to a savepoint would undo the change but not those. A statement that
+        // does not tokenize could be such a rollback.
+        if !changes.is_empty() && words.as_deref().is_none_or(rolls_back_to_savepoint) {
             return Err(DatabaseError::UnsupportedStatement {
-                reason: "a migration that renamed a column of a synced table cannot roll back \
-                         to a savepoint afterwards, nor run a statement the crate cannot read; \
+                reason: "a migration that renamed or dropped a column of a synced table cannot \
+                         roll back to a savepoint afterwards, nor run a statement the crate cannot read; \
                          split it into two migrations"
                     .to_string(),
                 sql: statement.to_string(),
@@ -374,16 +374,15 @@ fn execute_statements(
             },
             None => statement.to_string(),
         };
-        let renames = match &transformer {
-            Some(_) => renames_in(tx, &sql)?,
+        let here = match &transformer {
+            Some(_) => column_changes_in(tx, &sql)?,
             None => Vec::new(),
         };
-        tx.execute(&sql, [])?;
-        complete_renames(tx, &renames)?;
-        renames.iter().for_each(hooks.renamed);
-        renamed.extend(renames);
+        run_column_changes(tx, &sql, &here)?;
+        here.iter().for_each(hooks.changed);
+        changes.extend(here);
     }
-    Ok(renamed)
+    Ok(changes)
 }
 
 /// Whether a statement is a `CREATE TABLE`, read from its [`bare_words`]

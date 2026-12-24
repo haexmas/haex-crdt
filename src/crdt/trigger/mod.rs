@@ -301,6 +301,31 @@ pub(crate) fn drop_misplaced_triggers(
     Ok(!misplaced.is_empty())
 }
 
+/// Drops the CRDT triggers on `table_name` that name its columns, made for
+/// this table or another: all but the delete triggers, which name only the
+/// key. Returns whether there were any.
+pub(crate) fn drop_column_triggers(tx: &Transaction, table_name: &str) -> rusqlite::Result<bool> {
+    let triggers = tx
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
+        .query_map([table_name], |row| row.get::<_, String>(0))?
+        .filter(|name| {
+            name.as_ref().map_or(true, |name| {
+                is_crdt_trigger(name) && !name.ends_with("_delete")
+            })
+        })
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for trigger in &triggers {
+        tx.execute_batch(&drop_trigger_sql(trigger))?;
+    }
+    Ok(!triggers.is_empty())
+}
+
+/// Drops the delete trigger made for `table_name` under its own name.
+pub(crate) fn drop_own_delete_trigger(tx: &Transaction, table_name: &str) -> rusqlite::Result<()> {
+    let trigger = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+    tx.execute_batch(&drop_trigger_sql(&trigger))
+}
+
 /// Whether `table_name` carries any CRDT trigger created for another table.
 pub(crate) fn has_misplaced_triggers(
     conn: &Connection,

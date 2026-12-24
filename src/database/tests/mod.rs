@@ -24,6 +24,7 @@
 //!   store; a new collision opens a new one (spec 011)
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
+//! - [`dropped_columns`] — a dropped column's records go with it
 //! - [`signed_value_types`] — a change of storage type only is signed
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
@@ -81,6 +82,7 @@ mod crate_objects;
 mod delegates;
 mod delete_conflict;
 mod derived_id_rows;
+mod dropped_columns;
 mod failed_statement_signing;
 mod foreign_key_baseline;
 mod guarded;
