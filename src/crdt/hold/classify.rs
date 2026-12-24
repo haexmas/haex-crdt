@@ -265,6 +265,10 @@ pub(crate) fn classify(
             budget.refuse_signature(candidate, change);
             continue;
         }
+        if budget.behind_refused(&candidate) {
+            budget.refuse(candidate);
+            continue;
+        }
         if candidate.verdicts.contains(&Verdict::UnknownSigner) {
             let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
             let received = candidate.in_batch
@@ -281,10 +285,6 @@ pub(crate) fn classify(
                 },
                 &mut held,
             )?;
-            continue;
-        }
-        if budget.behind_refused(&candidate) {
-            budget.refuse(candidate);
             continue;
         }
         let verdict = match policy_hold(conn, &candidate, options)? {
