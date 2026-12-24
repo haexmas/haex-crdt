@@ -57,6 +57,9 @@ pub(crate) struct Merges {
     /// Previous keys on both sides, indexed by the losing primary key.
     /// Even the survivor can lose its old alternate key to a newer cell.
     reference_values: HashMap<(String, String), Vec<Key>>,
+    /// Where each row whose key a rewrite moved went, by table and old
+    /// canonical key: one row can move once per referring column.
+    moves: HashMap<(String, String), Key>,
     /// The newest HLC a merged row or an incoming write carried: the
     /// round's writes are stamped after it, so its delete wins.
     newest: Option<String>,
@@ -184,6 +187,23 @@ impl Merges {
         Ok(MergeOnDeleteOutcome::Merged)
     }
 
+    /// The key the row at `key` is stored under after the moves so far.
+    fn current_key(&self, tx: &Transaction<'_>, table: &str, key: Key) -> Result<Key> {
+        let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+        let mut current = key;
+        for _ in 0..self.moves.len() {
+            if row_exists(tx, table, &current)? {
+                break;
+            }
+            let name = (table.to_string(), canonical(&schema, &current)?);
+            let Some(next) = self.moves.get(&name) else {
+                break;
+            };
+            current = next.clone();
+        }
+        Ok(current)
+    }
+
     /// The end of a round, after its writes and deletes: points the rows
     /// referring to each merged row at its survivor, writes the merged
     /// rows' deletes with their survivors queued to ship along, and signs
@@ -216,7 +236,7 @@ impl Merges {
         };
         let foreign_keys = references::foreign_keys(tx)?;
         let mut queue: VecDeque<Merge> = std::mem::take(&mut self.merges).into();
-        while let Some(merge) = queue.pop_front() {
+        while let Some(mut merge) = queue.pop_front() {
             let merged_row_key = canonical(
                 &get_table_schema(tx, &merge.table).map_err(DatabaseError::from)?,
                 &merge.merged,
@@ -225,6 +245,7 @@ impl Merges {
                 .reference_values
                 .remove(&(merge.table.clone(), merged_row_key))
                 .unwrap_or_default();
+            merge.survivor = self.current_key(tx, &merge.table, merge.survivor)?;
             let survivor_values =
                 fan_out::row_values(tx, &merge.table, &merge.survivor)?.unwrap_or_default();
             let mut moved_rows = Vec::new();
@@ -242,6 +263,8 @@ impl Merges {
             for (table, merged, survivor, merged_values) in moved_rows {
                 let schema = get_table_schema(tx, &table).map_err(DatabaseError::from)?;
                 let row_key = canonical(&schema, &merged)?;
+                self.moves
+                    .insert((table.clone(), row_key.clone()), survivor.clone());
                 self.reference_values
                     .entry((table.clone(), row_key))
                     .or_default()
@@ -253,6 +276,8 @@ impl Merges {
                     log: true,
                 });
             }
+            // The rewrite may have moved the survivor itself.
+            merge.survivor = self.current_key(tx, &merge.table, merge.survivor)?;
             if merge.log {
                 log_delete(tx, &writer, &merge)?;
                 // The survivor ships whole with the delete, so a store
