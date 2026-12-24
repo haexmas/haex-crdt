@@ -22,6 +22,7 @@ mod policy;
 mod reserved_columns;
 mod sig;
 mod sig_blob;
+mod table_name_case;
 mod unique_signer;
 
 use std::time::Duration;

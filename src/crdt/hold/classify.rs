@@ -393,7 +393,14 @@ impl SchemaCache {
             let schema: Vec<ColumnInfo> = get_table_schema(conn, table)?;
             let columns: HashSet<String> = schema.into_iter().map(|c| c.name).collect();
             let shape = Shape {
-                exists: !columns.is_empty(),
+                // `PRAGMA table_info` also answers another letter case,
+                // which every lookup by name would then miss.
+                exists: !columns.is_empty()
+                    && conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                        [table],
+                        |row| row.get(0),
+                    )?,
                 synced: columns.contains(HLC_TIMESTAMP_COLUMN)
                     && columns.contains(COLUMN_HLCS_COLUMN),
                 columns,
