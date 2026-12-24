@@ -1,26 +1,17 @@
-//! The cells of a merge (research R4): the merged row's newer cells move
-//! into the survivor ([`absorb`]), and every moved cell keeps its HLC and
-//! is signed and queued by this store ([`Moved`]).
-//!
-//! The merged row is taken out with the triggers off; its delete-log entry
-//! is written when the round ends ([`super::Merges::finish`]), or came
-//! with the delete that found it here.
+//! What a merge (research R4) asks of rows and their keys, and the cells it
+//! moved or rewrote: each moved cell keeps its HLC and is signed and queued
+//! by this store ([`Moved`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use rusqlite::types::Value as SqlValue;
 use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Map, Value as JsonValue};
 
-use crate::crdt::apply::delete_propagation::insert_suppressed_by_deletes;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::row::{
-    cell_hlcs, cell_wins, data_columns, fetch_existing_hlcs, fetch_existing_values,
+    cell_hlcs, data_columns, fetch_existing_hlcs, fetch_existing_values,
 };
-use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
-};
-use crate::crdt::hlc::hlc_max;
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::resend;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::sign::commit::sign_stored_columns;
@@ -56,6 +47,21 @@ impl Moved {
             .1
             .extend(columns);
         Ok(())
+    }
+
+    /// Takes out what is recorded for the row `row_key` names.
+    pub(super) fn remove(&mut self, table: &str, row_key: &str) -> BTreeSet<String> {
+        self.0
+            .remove(&(table.to_string(), row_key.to_string()))
+            .map(|(_, columns)| columns)
+            .unwrap_or_default()
+    }
+
+    /// Every recorded row with its key and columns.
+    pub(super) fn into_rows(self) -> impl Iterator<Item = (String, Key, BTreeSet<String>)> {
+        self.0
+            .into_iter()
+            .map(|((table, _), (key, columns))| (table, key, columns))
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -165,11 +171,7 @@ pub(super) fn row_values(tx: &Transaction<'_>, table: &str, key: &Key) -> Result
 /// The device-local columns of `schema`, the crate's own left out. No sync
 /// can restore them, so a row keeps them when its key moves.
 pub(super) fn local_columns(schema: &[ColumnInfo]) -> Vec<&str> {
-    let crate_owned = [
-        HLC_TIMESTAMP_COLUMN,
-        COLUMN_HLCS_COLUMN,
-        COLUMN_SIGS_COLUMN,
-    ];
+    let crate_owned = [HLC_TIMESTAMP_COLUMN, COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN];
     schema
         .iter()
         .filter(|c| !c.is_pk && c.name.ends_with("_no_sync"))
@@ -184,86 +186,6 @@ pub(super) fn quoted(columns: &[&str]) -> String {
         .map(|c| format!("\"{c}\""))
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-/// A row [`absorb`] took out of its table: its data columns' values and
-/// the HLC of each cell, and its device-local values.
-struct Taken {
-    values: Vec<SqlValue>,
-    local: Vec<(String, SqlValue)>,
-    row_hlc: String,
-    hlcs: Key,
-}
-
-impl Taken {
-    fn hlc(&self, column: &str) -> Option<String> {
-        self.hlcs
-            .get(column)
-            .and_then(JsonValue::as_str)
-            .filter(|hlc| !hlc.is_empty())
-            .map(str::to_string)
-    }
-}
-
-/// Moves row `from` of `table` into row `to`: each of its cells newer than
-/// `to`'s goes there with its HLC, and `from` is taken out. Without a row
-/// `to`, `from` takes its key, unless a delete of `to` shadows all of
-/// `from`'s cells: then `from` just goes. Returns the row HLC `from` had,
-/// `None` if there was no row `from`. A row `to` among `created` holds only
-/// defaults for its device-local columns and takes `from`'s values.
-pub(super) fn absorb(
-    tx: &Transaction<'_>,
-    table: &str,
-    from: &Key,
-    to: &Key,
-    created: &Created,
-    moved: &mut Moved,
-) -> Result<Option<String>> {
-    if from == to || !is_safe_identifier(table) {
-        return Ok(None);
-    }
-    let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
-    validate_key(table, &schema, from)?;
-    validate_key(table, &schema, to)?;
-    let columns = data_columns(&schema);
-    let Some(taken) = take(tx, table, &schema, &columns, from)? else {
-        return Ok(None);
-    };
-    let from_hlc = taken.row_hlc.clone();
-    let Some((to_where, to_values)) = build_pk_where_from_map(to) else {
-        return Ok(Some(from_hlc));
-    };
-    let moving = match fetch_existing_hlcs(tx, table, &to_where, &to_values)? {
-        Some((row_hlc, map)) => {
-            let kept = cell_hlcs(&columns, &row_hlc, map);
-            let kept_values = fetch_existing_values(
-                tx,
-                table,
-                &to_where,
-                &to_values,
-                columns.iter().map(|column| (*column).to_string()),
-            )?;
-            merge_into(
-                tx,
-                table,
-                &columns,
-                &taken,
-                (&to_where, &to_values),
-                &row_hlc,
-                kept,
-                kept_values,
-                created.contains(&(table.to_string(), canonical(&schema, to)?)),
-            )?
-        }
-        None => insert_as(tx, table, &columns, taken, to)?,
-    };
-    moved.add(
-        table,
-        &schema,
-        to,
-        moving.into_iter().map(|i| columns[i].to_string()),
-    )?;
-    Ok(Some(from_hlc))
 }
 
 /// A merge key must name exactly one complete row. In particular, never
@@ -284,200 +206,4 @@ pub(super) fn validate_key(table: &str, schema: &[ColumnInfo], key: &Key) -> Res
         .into());
     }
     Ok(())
-}
-
-/// Reads row `key` of `table` and deletes it, with its resend entries.
-fn take(
-    tx: &Transaction<'_>,
-    table: &str,
-    schema: &[ColumnInfo],
-    columns: &[&str],
-    key: &Key,
-) -> Result<Option<Taken>> {
-    let Some((where_clause, values)) = build_pk_where_from_map(key) else {
-        return Ok(None);
-    };
-    let params = ValueConverter::convert_params(&values)?;
-    let local = local_columns(schema);
-    let read: Vec<&str> = columns.iter().chain(&local).copied().collect();
-    let select: String = read.iter().map(|c| format!("\"{c}\", ")).collect();
-    let stored = tx
-        .query_row(
-            &format!(
-                "SELECT {select}COALESCE({HLC_TIMESTAMP_COLUMN}, ''), {COLUMN_HLCS_COLUMN} \
-                 FROM \"{table}\" WHERE {where_clause}"
-            ),
-            rusqlite::params_from_iter(params.iter()),
-            |row| {
-                let values = (0..read.len())
-                    .map(|i| row.get::<_, SqlValue>(i))
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok((
-                    values,
-                    row.get::<_, String>(read.len())?,
-                    row.get::<_, Option<String>>(read.len() + 1)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((mut values, row_hlc, map)) = stored else {
-        return Ok(None);
-    };
-    let map: Key = map
-        .as_deref()
-        .and_then(|map| serde_json::from_str(map).ok())
-        .unwrap_or_default();
-    tx.execute(
-        &format!("DELETE FROM \"{table}\" WHERE {where_clause}"),
-        rusqlite::params_from_iter(params.iter()),
-    )?;
-    resend::remove_row(tx, table, &canonical(schema, key)?)?;
-    let local = local
-        .into_iter()
-        .map(str::to_string)
-        .zip(values.split_off(columns.len()))
-        .collect();
-    Ok(Some(Taken {
-        local,
-        hlcs: cell_hlcs(columns, &row_hlc, map),
-        values,
-        row_hlc,
-    }))
-}
-
-/// Writes the cells of `taken` newer than the stored row's (`kept`) into
-/// it. Returns the indices of the columns moved.
-#[allow(clippy::too_many_arguments)]
-fn merge_into(
-    tx: &Transaction<'_>,
-    table: &str,
-    columns: &[&str],
-    taken: &Taken,
-    (to_where, to_values): (&str, &[JsonValue]),
-    to_row_hlc: &str,
-    mut kept: Key,
-    kept_values: HashMap<String, SqlValue>,
-    adopt_local: bool,
-) -> Result<Vec<usize>> {
-    let moving: Vec<(usize, String)> = columns
-        .iter()
-        .enumerate()
-        .filter_map(|(i, column)| {
-            let hlc = taken.hlc(column)?;
-            let stored = kept
-                .get(*column)
-                .and_then(JsonValue::as_str)
-                .filter(|stored| !stored.is_empty());
-            stored
-                .is_none_or(|stored| {
-                    cell_wins(
-                        &hlc,
-                        &taken.values[i],
-                        stored,
-                        kept_values.get(*column).unwrap_or(&SqlValue::Null),
-                    )
-                })
-                .then_some((i, hlc))
-        })
-        .collect();
-    let local: &[(String, SqlValue)] = if adopt_local { &taken.local } else { &[] };
-    if moving.is_empty() && local.is_empty() {
-        return Ok(Vec::new());
-    }
-    for (i, hlc) in &moving {
-        kept.insert(columns[*i].to_string(), JsonValue::from(hlc.as_str()));
-    }
-    let row_hlc = hlc_max(
-        moving
-            .iter()
-            .map(|(_, hlc)| hlc.as_str())
-            .chain(Some(to_row_hlc).filter(|hlc| !hlc.is_empty())),
-    )
-    .unwrap_or_default()
-    .to_string();
-    let set: String = moving
-        .iter()
-        .map(|(i, _)| columns[*i])
-        .chain(local.iter().map(|(column, _)| column.as_str()))
-        .enumerate()
-        .map(|(n, column)| format!("\"{column}\" = ?{}, ", n + 3))
-        .collect();
-    let mut params = vec![
-        SqlValue::Text(row_hlc),
-        SqlValue::Text(JsonValue::Object(kept).to_string()),
-    ];
-    params.extend(moving.iter().map(|(i, _)| taken.values[*i].clone()));
-    params.extend(local.iter().map(|(_, value)| value.clone()));
-    // The bare `?` of the key's `WHERE` number on after the cells.
-    params.extend(ValueConverter::convert_params(to_values)?);
-    tx.execute(
-        &format!(
-            "UPDATE \"{table}\" SET {set}{HLC_TIMESTAMP_COLUMN} = ?1, \
-             {COLUMN_HLCS_COLUMN} = ?2 WHERE {to_where}"
-        ),
-        rusqlite::params_from_iter(params.iter()),
-    )?;
-    Ok(moving.into_iter().map(|(i, _)| i).collect())
-}
-
-/// Inserts `taken` under key `to`, unless a delete of `to` shadows all of
-/// its cells. Returns the indices of the columns moved.
-fn insert_as(
-    tx: &Transaction<'_>,
-    table: &str,
-    columns: &[&str],
-    taken: Taken,
-    to: &Key,
-) -> Result<Vec<usize>> {
-    let moving: Vec<(usize, String)> = columns
-        .iter()
-        .enumerate()
-        .filter_map(|(i, column)| Some((i, taken.hlc(column)?)))
-        .collect();
-    let newest = hlc_max(moving.iter().map(|(_, hlc)| hlc.as_str())).unwrap_or_default();
-    if shadowed(tx, table, to, newest)? {
-        return Ok(Vec::new());
-    }
-    let all: Vec<&str> = to
-        .keys()
-        .map(String::as_str)
-        .chain(columns.iter().copied())
-        .chain(taken.local.iter().map(|(column, _)| column.as_str()))
-        .collect();
-    let placeholders = (1..=all.len() + 2)
-        .map(|n| format!("?{n}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut params: Vec<SqlValue> =
-        ValueConverter::convert_params(&to.values().cloned().collect::<Vec<_>>())?;
-    params.extend(taken.values);
-    params.extend(taken.local.iter().map(|(_, value)| value.clone()));
-    params.push(SqlValue::Text(taken.row_hlc));
-    params.push(SqlValue::Text(JsonValue::Object(taken.hlcs).to_string()));
-    tx.execute(
-        &format!(
-            "INSERT INTO \"{table}\" ({}, {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}) \
-             VALUES ({placeholders})",
-            quoted(&all)
-        ),
-        rusqlite::params_from_iter(params.iter()),
-    )?;
-    Ok(moving.into_iter().map(|(i, _)| i).collect())
-}
-
-/// Whether a delete of row `key` of `table` shadows a row whose newest
-/// cell is at `newest`.
-fn shadowed(tx: &Transaction<'_>, table: &str, key: &Key, newest: &str) -> Result<bool> {
-    let mut stmt = tx.prepare_cached(&format!(
-        "SELECT row_pks, {HLC_TIMESTAMP_COLUMN} FROM {DELETED_ROWS_TABLE} \
-         WHERE table_name = ?1 AND {HLC_TIMESTAMP_COLUMN} IS NOT NULL"
-    ))?;
-    let deletes: Vec<(Key, String)> = stmt
-        .query_map([table], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
-        .filter_map(|row| {
-            let (pks, hlc) = row.ok()?;
-            Some((serde_json::from_str(&pks).ok()?, hlc))
-        })
-        .collect();
-    Ok(insert_suppressed_by_deletes(key, newest, &deletes))
 }

@@ -297,7 +297,13 @@ pub(super) fn propagate_deleted_rows_to_target_tables(
         }
 
         if let Some(survivor) = merged_into.filter(|_| can_merge) {
-            match merges.merge_on_delete(tx, &target_table, &row_pks, &survivor)? {
+            let entry = serde_json::json!({ "id": id }).to_string();
+            merges.set_origin(DELETED_ROWS_TABLE, &entry, true);
+            let merged = merges.merge_on_delete(tx, &target_table, &row_pks, &survivor);
+            let Some(merged) = merges.guard(merged)? else {
+                break;
+            };
+            match merged {
                 MergeOnDeleteOutcome::Merged => {
                     report.merged += 1;
                     continue;

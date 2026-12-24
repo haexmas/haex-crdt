@@ -9,6 +9,41 @@ use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
 use crate::db::error::DatabaseError;
 use crate::Database;
 
+const PHONES_TABLE: &str = "CREATE TABLE phones (id TEXT PRIMARY KEY NOT NULL, \
+     contact_id TEXT REFERENCES contacts(id), number TEXT);";
+
+/// Two stores, each with a contact for one address and a phone of the same
+/// number: the merge makes both phones the survivor's.
+fn duplicate_phones(index: &str) {
+    let phones = format!("{PHONES_TABLE}\n--> statement-breakpoint\n{index}");
+    let schema = [CONTACTS, ("0002_phones", phones.as_str())];
+    let (first, second) = (open(&schema), open(&schema));
+    for (store, id) in [(&first, "a"), (&second, "b")] {
+        write(
+            store,
+            &format!("INSERT INTO contacts (id, email) VALUES ('{id}', 'x@example.org')"),
+        );
+        write(
+            store,
+            &format!("INSERT INTO phones (id, contact_id, number) VALUES ('p{id}', '{id}', '123')"),
+        );
+    }
+
+    let applied = first.apply_remote_changes(own_changes(&second));
+
+    assert!(applied.is_ok(), "{:?}", applied.err());
+}
+
+#[test]
+fn a_reference_rewrite_colliding_on_a_merge_index_does_not_fail_the_apply() {
+    duplicate_phones("CREATE UNIQUE INDEX phones_merge ON phones (contact_id, number);");
+}
+
+#[test]
+fn a_reference_rewrite_colliding_on_a_nullable_index_does_not_fail_the_apply() {
+    duplicate_phones("CREATE UNIQUE INDEX phones_number ON phones (contact_id, number);");
+}
+
 const GRAPH: (&str, &str) = (
     "0001_graph",
     "CREATE TABLE nodes (id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL);

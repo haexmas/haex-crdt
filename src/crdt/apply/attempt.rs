@@ -28,7 +28,7 @@ use crate::crdt::apply::delete_propagation::{
     stored_row_identity,
 };
 use crate::crdt::apply::grouping::group_by_row_key_hlc_ordered;
-use crate::crdt::apply::merge::Merges;
+use crate::crdt::apply::merge::{without_skipped, Merges, SkippedRows};
 use crate::crdt::apply::phase::run_phase;
 use crate::crdt::apply::policy::ApplyPolicy;
 use crate::crdt::apply::policy_types::LocalWriteKind;
@@ -77,33 +77,45 @@ pub(crate) fn write_ready(
     // The groups the first pass would hold, for one more run once the rest
     // has landed; see the module docs.
     let mut second: Vec<Candidate> = Vec::new();
+    // Rows the policy skips for a write a merge could not make.
+    let mut skipped = SkippedRows::default();
+    let may_clear = policy.local_signer(LocalWriteKind::UniqueClear).is_some();
     loop {
         tx.prepare_cached(BEGIN_ATTEMPT)?.execute([])?;
         let mut outcome = ApplyOutcome::default();
         let mut max_accepted_hlc = None;
         let mut holds = Vec::new();
+        let mut merges = Merges::new(may_clear);
         let mut written = run_phases(
             tx,
             hlc_service,
             policy,
             ready,
+            &skipped,
+            &mut merges,
             &mut outcome,
             &mut max_accepted_hlc,
             &mut holds,
         );
-        let second_pass = written.is_ok() && holds.is_empty() && !second.is_empty();
+        let mut refusal = merges.take_refusal();
+        let second_pass =
+            written.is_ok() && holds.is_empty() && refusal.is_none() && !second.is_empty();
         if second_pass {
+            merges = Merges::new(may_clear);
             written = run_phases(
                 tx,
                 hlc_service,
                 policy,
                 &second,
+                &skipped,
+                &mut merges,
                 &mut outcome,
                 &mut max_accepted_hlc,
                 &mut holds,
             );
+            refusal = merges.take_refusal();
         }
-        if written.is_ok() && holds.is_empty() {
+        if written.is_ok() && holds.is_empty() && refusal.is_none() {
             tx.prepare_cached(END_ATTEMPT)?.execute([])?;
             ready.append(&mut second);
             return Ok((outcome, max_accepted_hlc));
@@ -111,6 +123,12 @@ pub(crate) fn write_ready(
         tx.execute_batch(UNDO_ATTEMPT)?;
         tx.execute_batch(END_ATTEMPT)?;
         written?;
+        if let Some(refusal) = refusal {
+            let attempted = if second_pass { &second } else { &*ready };
+            if !refusal.decide(tx, policy, attempted, &mut holds, &mut skipped)? {
+                continue;
+            }
+        }
         if second_pass {
             hold_rows(tx, &holds, &mut second, held, budget)?;
         } else {
@@ -213,17 +231,20 @@ fn hold_rows(
 
 /// The three write phases of one round over the `ready` candidates' changes,
 /// in their HLC order; see the engine's module docs.
+#[allow(clippy::too_many_arguments)]
 fn run_phases(
     tx: &Transaction<'_>,
     hlc_service: &HlcService,
     policy: &mut dyn ApplyPolicy,
     ready: &[Candidate],
+    skipped: &SkippedRows,
+    merges: &mut Merges,
     outcome: &mut ApplyOutcome,
     max_accepted_hlc: &mut Option<String>,
     holds: &mut Vec<RowHold>,
 ) -> Result<()> {
     let row_groups = group_by_row_key_hlc_ordered(
-        ready.iter().flat_map(|c| c.indexed()),
+        without_skipped(ready, skipped, outcome),
         |(_, c)| (c.table_name.clone(), c.row_pks.clone()),
         |(_, c)| c.hlc_timestamp.as_str(),
     );
@@ -235,7 +256,6 @@ fn run_phases(
         .into_iter()
         .partition(|((table_name, _), _)| table_name == DELETED_ROWS_TABLE);
 
-    let mut merges = Merges::default();
     let log_shadow = load_delete_shadow_map(tx)?;
     run_phase(
         tx,
@@ -243,12 +263,12 @@ fn run_phases(
         policy,
         &log_groups,
         &log_shadow,
-        &mut merges,
+        merges,
         outcome,
         max_accepted_hlc,
         holds,
     )?;
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
@@ -326,12 +346,12 @@ fn run_phases(
         hlc_service,
         &early_delete_ids,
         &mut delivery,
-        &mut merges,
+        merges,
         can_merge,
         &mut outcome.report,
     )?;
     hold_pending_merge_deletes(pending, holds);
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
@@ -345,12 +365,12 @@ fn run_phases(
         policy,
         &target_updates,
         &shadow,
-        &mut merges,
+        merges,
         outcome,
         max_accepted_hlc,
         holds,
     )?;
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
@@ -359,12 +379,12 @@ fn run_phases(
         hlc_service,
         &late_delete_ids,
         &mut delivery,
-        &mut merges,
+        merges,
         can_merge,
         &mut outcome.report,
     )?;
     hold_pending_merge_deletes(pending, holds);
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
@@ -375,12 +395,12 @@ fn run_phases(
         policy,
         &remaining_groups,
         &shadow,
-        &mut merges,
+        merges,
         outcome,
         max_accepted_hlc,
         holds,
     )?;
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
@@ -389,19 +409,25 @@ fn run_phases(
         hlc_service,
         &last_delete_ids,
         &mut delivery,
-        &mut merges,
+        merges,
         can_merge,
         &mut outcome.report,
     )?;
     hold_pending_merge_deletes(pending, holds);
-    if !holds.is_empty() {
+    if !holds.is_empty() || merges.is_refused() {
         return Ok(());
     }
 
     // The round's merges point the rows referring to the merged rows at
     // their survivors and log the deletes last, once every row they refer
     // from has landed (spec 011, US2).
-    merges.finish(tx, hlc_service, policy, max_accepted_hlc.as_deref())
+    merges.finish(
+        tx,
+        hlc_service,
+        policy,
+        max_accepted_hlc.as_deref(),
+        outcome,
+    )
 }
 
 fn hold_pending_merge_deletes(ids: HashSet<String>, holds: &mut Vec<RowHold>) {

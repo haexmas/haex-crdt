@@ -107,6 +107,7 @@ mod key_rules_on_open;
 mod merge_collisions;
 mod merge_late;
 mod merge_references;
+mod merge_rewrite_unique;
 mod merge_rows;
 mod migration_column_rename;
 mod migration_rename;

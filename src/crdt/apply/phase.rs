@@ -101,7 +101,7 @@ pub(super) fn run_phase<'g>(
         };
         let attempted = attempt(tx, policy, plan, merges, outcome, max_accepted_hlc, holds)?;
         refused.extend(attempted.refused());
-        if !holds.is_empty() {
+        if !holds.is_empty() || merges.is_refused() {
             return Ok(());
         }
     }
@@ -133,6 +133,9 @@ pub(super) fn run_phase<'g>(
             )?,
             _ => Some(refused),
         };
+        if merges.is_refused() {
+            return Ok(());
+        }
         if let Some(Refused { plan, error, kind }) = refused {
             report_refused(tx, policy, &plan, error, kind, outcome, holds)?;
         }
@@ -164,6 +167,7 @@ fn resolve_unique<'g>(
     let mut cleared = Cleared::default();
     for _ in 0..MAX_UNIQUE_RESOLUTIONS {
         let mut crossed = None;
+        let (plan_table, plan_pks) = (refused.plan.table_name, refused.plan.row_pks_json);
         match unique::resolve(tx, &refused.plan, &mut cleared)? {
             Resolution::Unresolved => return Ok(Some(refused)),
             Resolution::Cleared => {
@@ -193,7 +197,11 @@ fn resolve_unique<'g>(
                 if policy.local_signer(LocalWriteKind::Merge).is_none() {
                     return Ok(Some(refused));
                 }
-                if !merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome)? {
+                merges.set_origin(plan_table, plan_pks, refused.plan.exists);
+                let merged =
+                    merge::merge_collision(tx, merges, &mut refused.plan, &holder, outcome);
+                // Nothing is left to write, or the round is rolled back.
+                if merges.guard(merged)? != Some(true) {
                     return Ok(None);
                 }
                 // Clears were planned for the row that collided. If the

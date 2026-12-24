@@ -9,7 +9,7 @@
 //!
 //! A store that holds both rows merges them itself (research R4): the
 //! merged row's newer cells move into the survivor with their own HLCs
-//! ([`fan_out`]), every row referring to the merged row is pointed at the
+//! ([`round`]'s `absorb`), every row referring to the merged row is pointed at the
 //! survivor as this store's own write ([`references`]), and the merged row
 //! is deleted through the delete log, its entry naming the survivor in
 //! `merged_into`. All of an apply's merges share one local stamp, so they
@@ -19,7 +19,12 @@
 //! only when the delete meets the row, and a later change follows the
 //! ordinary delete and resurrection rules. A merge never records a conflict
 //! (FR-008), and a store whose policy has no local signer merges nothing.
+//!
+//! A merge's own writes can cross other `UNIQUE` claims. Those are decided
+//! by the claims' clocks as they were before the move; where no rule
+//! applies, the policy decides about the group that set the merge off.
 
+mod cells;
 mod fan_out;
 mod references;
 mod round;
@@ -39,7 +44,7 @@ use crate::db::error::DatabaseError;
 use crate::error::Result;
 
 pub(crate) use round::MergeOnDeleteOutcome;
-pub(super) use round::Merges;
+pub(super) use round::{without_skipped, Merges, SkippedRows};
 
 /// Merges the row `plan` writes with `holder`, the stored row it collides
 /// with on a merge index, and makes `plan` write into the survivor. The
@@ -64,7 +69,11 @@ pub(super) fn merge_collision(
     merges.note(&plan.row_hlc);
     // Capture both original rows before moving any cells. The incoming
     // values may describe either side and must stay with their own key.
-    merges.absorb(tx, plan.table_name, &merged, &survivor)?;
+    // The survivor's key can itself merge on when the merged row's cells
+    // collide with a third row under it.
+    let landed = merges.absorb(tx, plan.table_name, &merged, &survivor, &[])?;
+    let retargeted = landed.as_ref().is_some_and(|key| *key != survivor);
+    let survivor = landed.unwrap_or(survivor);
     merges.remember_incoming_values(
         plan.table_name,
         &merged,
@@ -72,13 +81,17 @@ pub(super) fn merge_collision(
         &plan.schema,
         &plan.staged,
     )?;
-    if !incoming_survives {
+    if !incoming_survives || retargeted {
         let (where_clause, pk_values) =
             build_pk_where_from_map(&survivor).ok_or_else(|| unusable(holder))?;
         plan.row_pks = survivor.clone();
         plan.where_clause = where_clause;
         plan.pk_values = pk_values;
         plan.into_survivor = true;
+    }
+    if incoming_survives && retargeted {
+        let incoming = parse_key(&incoming)?;
+        merges.merged(plan.table_name, incoming, survivor.clone(), true);
     }
     merges.merged(plan.table_name, merged, survivor, true);
     replan(tx, plan, outcome)
