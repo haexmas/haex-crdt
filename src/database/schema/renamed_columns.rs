@@ -250,8 +250,8 @@ fn without_triggers(tx: &Transaction, f: impl FnOnce() -> Result<()>) -> Result<
     done.and(restored)
 }
 
-/// Moves the HLC and the signature of every row of `table` from each
-/// rename's old column name (its stored name, see [`resolve_stored_names`])
+/// Moves the HLC, the signature and the queued resends of every row of
+/// `table` from each rename's old column name (its stored name, see [`resolve_stored_names`])
 /// to its new one and signs the value again under the new name with the
 /// unchanged HLC. Rows without an entry under the old name are left as they
 /// are. A column renamed to a `_no_sync` name loses its records, since it
@@ -345,6 +345,15 @@ fn move_one(tx: &Transaction, table: &str, old: &str, new: &str) -> Result<()> {
              WHERE {key} IS NOT NULL"
         ),
         [old, new, table],
+    )
+    .map_err(DatabaseError::from)?;
+    // `OR REPLACE`: an entry left under the new name is for no column.
+    tx.execute(
+        &format!(
+            "UPDATE OR REPLACE {TABLE_RESEND} SET column_name = ?3 \
+             WHERE table_name = ?1 AND column_name = ?2 COLLATE NOCASE"
+        ),
+        [table, old, new],
     )
     .map_err(DatabaseError::from)?;
     Ok(())

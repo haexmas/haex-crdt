@@ -25,6 +25,7 @@
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
 //! - [`dropped_columns`] — a dropped column's records go with it
+//! - [`renamed_columns_resend`] — queued resends follow a column rename
 //! - [`signed_value_types`] — a change of storage type only is signed
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
@@ -122,6 +123,7 @@ mod progress;
 mod read_pragma;
 mod reinsert;
 mod renamed_columns;
+mod renamed_columns_resend;
 mod renamed_columns_two_stores;
 mod resend_concurrent;
 mod resend_conflict;
