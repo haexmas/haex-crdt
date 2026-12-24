@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use rusqlite::types::Value as SqlValue;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value as JsonValue};
 
 use crate::crdt::apply::column_sig_preimage_from_parts;
-use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_FUNCTION_NAME};
 use crate::crdt::scanner::row_key::row_key_filter;
 use crate::crdt::sign::pending::{PendingColumn, PendingRow, SigningState};
 use crate::crdt::sign::udf::empty_signature;
@@ -33,6 +33,73 @@ pub(crate) fn sign_pending(
     provider: &dyn SignatureProvider,
 ) -> Result<()> {
     sign_rows(conn, provider, context.take_pending())
+}
+
+/// Ends the journal of a failed statement: takes back what it stamped, except
+/// the columns their rows still hold under the transaction's HLC. An error
+/// does not say that SQLite undid the statement: `OR FAIL` keeps the rows
+/// before the failing one, and a row mapper can fail after a `RETURNING`
+/// write made all its changes.
+pub(crate) fn keep_persisted_stamps(conn: &Connection, context: &ConnectionContext) -> Result<()> {
+    let mut stamped = context.undo_statement_signing();
+    if stamped.is_empty() {
+        return Ok(());
+    }
+    let clock: Option<String> = conn
+        .query_row(&format!("SELECT {HLC_FUNCTION_NAME}()"), [], |row| {
+            row.get(0)
+        })
+        .map_err(DatabaseError::from)?;
+    let mut sql = SqlTexts::default();
+    for row in &mut stamped {
+        let (where_clause, pk_params) = row_filter(&row.table, &row.row_key, row.pk.as_deref())?;
+        let select = sql.select(&row.table, &where_clause, &[]);
+        let raw: Option<Option<String>> = conn
+            .prepare_cached(select)
+            .and_then(|mut stmt| {
+                stmt.query_row(rusqlite::params_from_iter(pk_params.iter()), |found| {
+                    found.get(0)
+                })
+                .optional()
+            })
+            .map_err(DatabaseError::from)?;
+        let hlcs = column_hlcs(&row.table, raw.flatten())?;
+        row.columns
+            .retain(|column| hlcs.get(column).and_then(JsonValue::as_str) == clock.as_deref());
+    }
+    stamped.retain(|row| !row.columns.is_empty());
+    context.restore_stamps(stamped);
+    Ok(())
+}
+
+/// The `WHERE` clause and parameters that select a pending row.
+fn row_filter(
+    table: &str,
+    row_key: &str,
+    pk: Option<&[(String, SqlValue)]>,
+) -> Result<(String, Vec<SqlValue>)> {
+    let Some(pk) = pk else {
+        return Ok(row_key_filter(table, row_key)?);
+    };
+    let clause = pk
+        .iter()
+        .map(|(name, _)| format!("{} = ?", quote(name)))
+        .collect::<Vec<_>>()
+        .join(" AND ");
+    Ok((clause, pk.iter().map(|(_, value)| value.clone()).collect()))
+}
+
+/// The column-HLC map of a row of `table` as stored.
+fn column_hlcs(table: &str, raw: Option<String>) -> Result<Map<String, JsonValue>> {
+    let Some(raw) = raw else {
+        return Ok(Map::new());
+    };
+    Ok(
+        serde_json::from_str(&raw).map_err(|source| DatabaseError::SerializationError {
+            context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table}'"),
+            source,
+        })?,
+    )
 }
 
 /// One row whose pending columns were read: where to write, and which
@@ -184,17 +251,7 @@ fn read_row(
         columns,
         ..
     } = pending;
-    let (where_clause, pk_params) = match pk {
-        Some(pk) => {
-            let clause = pk
-                .iter()
-                .map(|(name, _)| format!("{} = ?", quote(name)))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            (clause, pk.into_iter().map(|(_, value)| value).collect())
-        }
-        None => row_key_filter(&table, &row_key)?,
-    };
+    let (where_clause, pk_params) = row_filter(&table, &row_key, pk.as_deref())?;
     let select = sql.select(&table, &where_clause, &columns);
     let mut stmt = conn.prepare_cached(select).map_err(DatabaseError::from)?;
     let mut found = stmt
@@ -204,15 +261,7 @@ fn read_row(
         return Ok(None);
     };
     let raw: Option<String> = row.get(columns.len()).map_err(DatabaseError::from)?;
-    let hlcs: Map<String, JsonValue> = match raw {
-        Some(raw) => {
-            serde_json::from_str(&raw).map_err(|source| DatabaseError::SerializationError {
-                context: format!("{COLUMN_HLCS_COLUMN} of a row in '{table}'"),
-                source,
-            })?
-        }
-        None => Map::new(),
-    };
+    let hlcs = column_hlcs(&table, raw)?;
     for (i, column) in columns.iter().enumerate() {
         let value = convert_value_ref_to_json(row.get_ref(i).map_err(DatabaseError::from)?)?;
         // A statement can fail after its trigger recorded a pending HLC.

@@ -10,11 +10,12 @@
 //! Pending columns are kept per row, so a bulk write builds each row's
 //! canonical key once, not once per column.
 //!
-//! A statement that fails leaves the pending columns as it found them: the
-//! statement journal ([`SigningState::begin_statement`]) notes what the
+//! The statement journal ([`SigningState::begin_statement`]) notes what a
 //! statement adds, and [`SigningState::undo_statement`] takes exactly that
-//! back. Both cost what the statement stamped, not what the transaction
-//! holds, so a bulk write stays linear (spec 006).
+//! back from a failed one. SQLite keeps the changes of some failed
+//! statements, so [`super::commit::keep_persisted_stamps`] records those
+//! again. All of it costs what the statement stamped, not what the
+//! transaction holds, so a bulk write stays linear (spec 006).
 
 use std::collections::HashMap;
 
@@ -227,17 +228,24 @@ impl SigningState {
     }
 
     /// Takes back what the statement stamped since
-    /// [`Self::begin_statement`]: it failed, and SQLite rolled its changes
-    /// back. The rows and the index are then as the statement found them.
-    pub fn undo_statement(&mut self) {
+    /// [`Self::begin_statement`], because it failed, and returns it. The
+    /// rows and the index are then as the statement found them.
+    pub fn undo_statement(&mut self) -> Vec<PendingRow> {
         let Some(journal) = self.journal.take() else {
-            return;
+            return Vec::new();
         };
+        let mut taken = Vec::new();
         for undo in journal.undo.into_iter().rev() {
             match undo {
                 Undo::ColumnAdded { row } => {
                     if let Some(row) = self.rows.get_mut(row) {
-                        row.columns.pop();
+                        taken.extend(row.columns.pop().map(|column| PendingRow {
+                            table: row.table.clone(),
+                            row_key: row.row_key.clone(),
+                            pk: row.pk.clone(),
+                            hlc: None,
+                            columns: vec![column],
+                        }));
                     }
                 }
                 Undo::HlcCleared { row, previous } => {
@@ -249,7 +257,21 @@ impl SigningState {
         }
         if journal.rows_len <= self.rows.len() {
             for row in self.rows.drain(journal.rows_len..) {
-                self.index.remove(&(row.table, row.row_key));
+                self.index.remove(&(row.table.clone(), row.row_key.clone()));
+                taken.push(row);
+            }
+        }
+        taken
+    }
+
+    /// Records again what [`Self::undo_statement`] took back and the rows
+    /// still hold.
+    pub fn restore(&mut self, rows: Vec<PendingRow>) {
+        for row in rows {
+            let at = self.row_at(&row.table, row.row_key, row.pk, row.hlc);
+            for column in &row.columns {
+                let hlc = self.rows[at].hlc.clone();
+                self.add_to(at, column, hlc.as_deref());
             }
         }
     }

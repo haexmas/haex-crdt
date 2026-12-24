@@ -195,10 +195,16 @@ impl ConnectionContext {
         self.with_signing(SigningState::end_statement);
     }
 
-    /// Takes back what the failed statement stamped since
+    /// Takes back and returns what the failed statement stamped since
     /// [`Self::begin_statement_signing`].
-    pub(crate) fn undo_statement_signing(&self) {
-        self.with_signing(SigningState::undo_statement);
+    pub(crate) fn undo_statement_signing(&self) -> Vec<PendingRow> {
+        let mut taken = Vec::new();
+        self.with_signing(|state| taken = state.undo_statement());
+        taken
+    }
+
+    pub(crate) fn restore_stamps(&self, rows: Vec<PendingRow>) {
+        self.with_signing(|state| state.restore(rows));
     }
 
     fn with_signing(&self, f: impl FnOnce(&mut SigningState)) {

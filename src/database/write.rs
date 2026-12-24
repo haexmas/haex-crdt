@@ -11,7 +11,7 @@
 //! [`SqlGuard`] around each statement; see [`super::guard`] and, for schema
 //! changes, [`super::schema`]. The read path lives in [`super::read`].
 
-use crate::crdt::sign::commit::sign_pending;
+use crate::crdt::sign::commit::{keep_persisted_stamps, sign_pending};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
 use sqlparser::ast::{ObjectType, Statement};
 
@@ -205,7 +205,10 @@ impl CrdtTransaction<'_> {
             // sign; looking for one after every statement would make a bulk
             // write quadratic.
             if result.is_err() {
-                self.signing.undo_statement_signing();
+                // Without knowing what the statement left, nothing may commit.
+                if let Err(error) = keep_persisted_stamps(&self.tx, self.signing) {
+                    self.aborted.get_or_insert(error.to_string());
+                }
                 return result;
             }
             self.signing.end_statement_signing();
