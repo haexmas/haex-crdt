@@ -2,7 +2,7 @@
 
 SQLite + SQLCipher storage with column-level LWW CRDT sync (uhlc-based Hybrid Logical Clocks). Extracted from haex-vault 2.x (Legacy); consumed by `haex-vault` 3.x, which supersedes it.
 
-The latest release is **v0.8.0**. Install it from [crates.io](https://crates.io/crates/haex-crdt) or use the [release tag](#releases). See the [changelog](CHANGELOG.md) for breaking changes. Dual-licensed **MIT OR Apache-2.0**.
+The current release line is **0.9**. Install it from [crates.io](https://crates.io/crates/haex-crdt) or use the [release tag](#releases). See the [changelog](CHANGELOG.md) for breaking changes. Dual-licensed **MIT OR Apache-2.0**.
 
 **Ownership**: source lived in haex-vault 2.x (Legacy). This repository is the extraction target; `haex-vault` 3.x depends on it. The surface only haex-vault 2.x needed (the JSON `DbConnection` layer with `execute` / `execute_with_crdt` / `select` / `select_with_crdt`, `PostWriteHook`, the `test-shims` feature) has been removed; the write path is `Database::write`, the read path `Database::read`.
 
@@ -11,13 +11,13 @@ The latest release is **v0.8.0**. Install it from [crates.io](https://crates.io/
 **Depending on a release.** Every release `X.Y.Z` is published on [crates.io](https://crates.io/crates/haex-crdt) and tagged `vX.Y.Z` in this repository. Depend on it from crates.io:
 
 ```toml
-haex-crdt = "0.8"
+haex-crdt = "0.9"
 ```
 
 or by tag, not by commit:
 
 ```toml
-haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.8.0" }
+haex-crdt = { git = "https://github.com/haexmas/haex-crdt", tag = "v0.9.1" }
 ```
 
 Tags are never moved, deleted or reused; a published version is never replaced, only yanked.
@@ -26,7 +26,18 @@ Tags are never moved, deleted or reused; a published version is never replaced, 
 
 **Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the version is published on crates.io, then the tag and the GitHub release follow. Do not edit the version in `Cargo.toml`, create `v*` tags or run `cargo publish` by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request. It publishes through crates.io trusted publishing, without a registry secret. The release pull request also reports the result of [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) against the last published version; an API break that no commit declares still raises the minor version.
 
-## Upgrading from 0.8 (unreleased)
+## Upgrading from 0.9
+
+The release after 0.9 changes the following. Check these before rolling it out.
+
+- **Old BLOB signatures.** Changes signed in the untyped BLOB format of versions before 0.5.0 are refused.
+- **Generated columns.** Setup refuses a `UNIQUE` index over a generated column, with the reason it gives for an index on an expression.
+- **Table names.** Remote changes for a table name in another letter case are held for a missing table.
+- **Guarded SQL** may not use names starting with `z_dirty_` for common table expressions or aliases, create objects on or named like the crate's own tables, or create triggers that write them.
+- **Table-name helpers.** `extract_table_names_from_*` report the tables of subqueries, joins and expressions and leave out common table expressions. The primary table stays first.
+- **Constraint hook.** `ApplyPolicy::on_constraint` receives the values as the peer sent them.
+
+## Upgrading from 0.8
 
 Before rolling out the new version, check the following schema rules on every replica. Setup checks existing synced tables on open, including those whose triggers are current.
 
@@ -103,11 +114,11 @@ Provided by this crate:
 - HLC service (uhlc-based Hybrid Logical Clocks with SQLite-persisted state).
 - Column-level LWW CRDT infrastructure: schema transformer, trigger installer, scanner, apply pipeline.
 - Held changes: a remote transaction group that cannot apply yet (a row whose other cells are still on their way, a table or column a migration has not created yet, a constraint another change will release, or a hold of the consumer's [`HoldPolicy`](src/crdt/hold/mod.rs)) is kept whole in the store, not dropped, and retried by the apply calls that can complete it, after every migration and schema-mode write, on open, and by `retry_held`. A group is discarded when every row it writes was deleted, or when a requested fresh copy was not returned by the peer through that group's HLC; a replacement copy held again remains stored. Groups of one hold scope apply in HLC order; each scope has a byte limit (`DatabaseConfig::hold_limits`), and a group beyond it is refused and named in the outcome rather than held. `held_groups` lists them, `discard_held` drops a scope's groups.
-- Per-origin progress: the newest HLC received from each origin, raised in the same transaction as what it covers and never past a refused group. A consumer's transport asks a peer from `begin_pull()`, ends the pull with `finish_pull(&served)`, and serves a peer up to `served_progress()`, which stays below every held group and floor; moving the transport into the crate is not planned.
+- Per-origin progress: the newest HLC received from each origin, raised in the same transaction as what it covers and never up to a group refused since the last `begin_pull()`. A consumer's transport asks a peer from `begin_pull()`, ends the pull with `finish_pull(&served)`, and serves a peer up to `served_progress()`, which stays below every held group and every refused group no completed pull has brought back; moving the transport into the crate is not planned.
 - Signed changes: every column is signed by the store that writes it, before its transaction commits, and every remote change without a valid signature is refused per transaction group, so an invalid change blocks nothing else. A change signed by a signer the provider does not know yet is held until it does.
 - Resend: a store ships a value it holds again, under its original HLC and signature with a new delivery stamp, when a peer may have dropped it (a row kept against a delete, the one-time signature upgrade). Peers cannot request deleted data back; the store that still has it resends it.
 - Cleanup / retention utilities for deleted-row logs and resend entries.
-- Pluggable [`DeviceIdProvider`](src/device_id.rs) — consumers supply the UUID for each logical replica. The provider is authoritative on every open and must return a stable UUID when the same replica reopens the same DB file.
+- Pluggable [`DatabaseBootstrap`](src/device_id.rs) — consumers supply the UUID for each logical replica. The implementation is authoritative on every open and must return a stable UUID when the same replica reopens the same DB file.
 - Pluggable [`SignatureProvider`](src/signature.rs) — consumers supply per-column signing and verification without this crate depending on any identity system. `NoopSignatureProvider` exists only for tests, behind the `test-support` feature.
 - Pluggable [`MigrationSource`](src/migration.rs) — consumers control where schema migration SQL comes from.
 
@@ -123,7 +134,7 @@ Not provided (intentionally):
 
 **A delete against a newer update.** A row deleted on one device and updated later on another stays, on both devices. The device that still holds the row keeps it when a column it ships is newer than the delete, and then queues every column of the row it ships for resend under one new delivery HLC. The next scan ships them again with their own HLCs, values and signatures, so the deleting device gets the whole row back rather than only the changed columns, and the signatures still verify. Applying such a batch therefore leaves local changes to scan and push. An update that sets a column to the value it already holds is not newer: it ships nothing and loses to the delete.
 
-**A row that arrives in parts.** A scan ships each column under the transaction that last wrote it, and `paginate_changes` keeps transactions whole, not rows. A row whose NOT NULL columns were last written in different transactions can therefore arrive across several batches, and a batch that cannot create it yet skips it with `SkipReason::Constraint` in `ApplyOutcome::skipped`. Keep those changes and apply them again together with the next batch: once the batch holds all the row's columns, the row is written. A column that has never been written on a device does not ship from it, so a local write to a row that has not fully arrived does not overwrite the columns still on their way.
+**A row that arrives in parts.** A scan ships each column under the transaction that last wrote it, and `paginate_changes` keeps transactions whole, not rows. A row whose NOT NULL columns were last written in different transactions can therefore arrive across several batches. The store holds a group that cannot create the row yet (`HeldReason::IncompleteRow`, listed in `ApplyOutcome::groups.held`) and applies it once the missing cells arrive; the consumer keeps and replays nothing. Only a custom `ApplyPolicy` that answers such a failure with `ConstraintDecision::SkipRow` gets the change back as `SkipReason::Constraint` in `ApplyOutcome::skipped`. A column that has never been written on a device does not ship from it, so a local write to a row that has not fully arrived does not overwrite the columns still on their way.
 
 **Primary keys.** A synced table is keyed by its primary key, of one column or several, and a key column may be a foreign key, so a join table can be keyed by the two rows it joins. Setting up a table without a primary key fails with `CrdtSetupError::PrimaryKeyMissing`, and one with a key column that admits `NULL` with `CrdtSetupError::PrimaryKeyNullable`: SQLite allows `NULL` in a key column of a table with a rowid unless it is declared `NOT NULL` or is the `INTEGER PRIMARY KEY` that aliases the rowid (not `INTEGER PRIMARY KEY DESC`), but such a key names no single row. The key's values ship as plain values, as the crate ships every value; hiding them from a sync server is the transport's task, not the crate's. Where two stores, unaware of each other, may write rows that clash, the schema says which of three cases applies:
 
@@ -209,7 +220,7 @@ Extracted from [plan §5](https://github.com/haex-space/haex-vault/blob/main/doc
 - [x] **Batch C** — `database/*` core (read shell, write path with `PostWriteHook`, trigger bootstrap) ported.
 - [x] **Batch D** — migrations engine with two journals (`haex_crdt_migrations_no_sync` crate-owned, `haex_app_migrations_no_sync` consumer-owned) and SHA-256 drift detection.
 - [x] **Batch E** — apply pipeline with all-or-nothing signature preflight per plan §4.2.
-- [x] **Batch F** — public `Database` facade (`src/database/`) tying `DeviceIdProvider`, `SignatureProvider`, `MigrationSource` and the SQLCipher key together, with `install_crdt` backfill contract per plan §6.
+- [x] **Batch F** — public `Database` facade (`src/database/`) tying `DatabaseBootstrap`, `SignatureProvider`, `MigrationSource` and the SQLCipher key together, with `install_crdt` backfill contract per plan §6.
 - [x] **Batch F.5** — port haex-vault's `vault_lock.rs` to `src/db/lock.rs`; wired into `Database::open` as the first step so cross-process (and in-process concurrent) opens fail fast with `VaultAlreadyOpenElsewhere`.
 - [x] **Batch G** — plan §8 end-to-end acceptance test in `tests/end_to_end.rs`: two `Database`s on two SQLCipher files, backfill on A, plain install on B, local write → scan → apply → readback. It also verifies provider-authoritative device IDs by reopening each file with the other replica's provider. Gated behind `raw-connection` since the local write goes through `with_connection`. The true "consumable from a tagged git commit" check lands with the `v0.1.0` tag in Batch H.
 - [x] **Batch H** — dual-licensed MIT OR Apache-2.0, CI on GitHub Actions (fmt + clippy + tests on base and `raw-connection` feature configs, plus the plan §8 acceptance test), `v0.1.0` tag on the merge commit.
