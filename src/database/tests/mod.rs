@@ -83,6 +83,7 @@ mod derived_id_rows;
 mod failed_statement_signing;
 mod foreign_key_baseline;
 mod guarded;
+mod guarded_bookkeeping;
 mod guarded_schema;
 mod guarded_signing;
 mod held_constraint;

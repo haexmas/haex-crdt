@@ -14,9 +14,10 @@ use crate::db::core::prefix::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use rusqlite::Transaction;
 use sqlparser::ast::{
-    Assignment, AssignmentTarget, ObjectName, OnConflict, OnConflictAction, OnInsert, SetExpr,
-    Statement, TableFactor,
+    Assignment, AssignmentTarget, ObjectName, OnConflict, OnConflictAction, OnInsert, Query,
+    SetExpr, Statement, TableAlias, TableFactor, Visit, Visitor,
 };
+use std::ops::ControlFlow;
 use std::str::FromStr;
 use uhlc::Timestamp;
 
@@ -53,7 +54,8 @@ const WRITE_PRAGMAS: &[&str] = &[
 /// UPDATE` assignments are checked by the transformer itself.
 ///
 /// Also rejects every pragma outside [`WRITE_PRAGMAS`], creating or dropping
-/// a CRDT trigger, and an `INSERT` or `UPDATE` behind a `WITH` clause: sqlparser
+/// a CRDT trigger, binding a common table expression or table alias with the
+/// trigger prefix (SQLite reports it as the accessor, like a trigger), and an `INSERT` or `UPDATE` behind a `WITH` clause: sqlparser
 /// reads it as a query, so neither the meta column check nor the
 /// transformer would see the write and it would run unstamped.
 pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
@@ -116,6 +118,14 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
             sql: sql.to_string(),
         });
     }
+    if statement.visit(&mut ReservedBinding).is_break() {
+        return Err(DatabaseError::UnsupportedStatement {
+            reason: "common table expressions and aliases cannot use the reserved CRDT \
+                     trigger prefix"
+                .to_string(),
+            sql: sql.to_string(),
+        });
+    }
     if let Some(column) = explicitly_written_columns(&statement)
         .into_iter()
         .find(|c| is_crdt_meta_column(c))
@@ -123,6 +133,49 @@ pub(crate) fn parse_crdt_write(sql: &str) -> Result<Statement, DatabaseError> {
         return Err(DatabaseError::CrdtMetaColumnWriteForbidden { column });
     }
     Ok(statement)
+}
+
+/// Breaks at a common table expression or table alias with the CRDT trigger
+/// prefix, at any depth.
+struct ReservedBinding;
+
+impl Visitor for ReservedBinding {
+    type Break = ();
+
+    fn pre_visit_query(&mut self, query: &Query) -> ControlFlow<()> {
+        let mut ctes = query.with.iter().flat_map(|with| &with.cte_tables);
+        break_if_reserved(ctes.any(|cte| is_crdt_trigger(&cte.alias.name.value)))
+    }
+
+    fn pre_visit_table_factor(&mut self, factor: &TableFactor) -> ControlFlow<()> {
+        break_if_reserved(alias(factor).is_some_and(|a| is_crdt_trigger(&a.name.value)))
+    }
+}
+
+fn break_if_reserved(reserved: bool) -> ControlFlow<()> {
+    if reserved {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
+    }
+}
+
+fn alias(factor: &TableFactor) -> Option<&TableAlias> {
+    match factor {
+        TableFactor::Table { alias, .. }
+        | TableFactor::Derived { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::Function { alias, .. }
+        | TableFactor::UNNEST { alias, .. }
+        | TableFactor::JsonTable { alias, .. }
+        | TableFactor::OpenJsonTable { alias, .. }
+        | TableFactor::NestedJoin { alias, .. }
+        | TableFactor::Pivot { alias, .. }
+        | TableFactor::Unpivot { alias, .. }
+        | TableFactor::MatchRecognize { alias, .. }
+        | TableFactor::XmlTable { alias, .. }
+        | TableFactor::SemanticView { alias, .. } => alias.as_ref(),
+    }
 }
 
 /// Stamps `statement` with the transaction's HLC through the CRDT

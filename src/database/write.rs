@@ -16,7 +16,8 @@ use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, Transacti
 use sqlparser::ast::{ObjectType, Statement};
 
 use super::guard::{
-    run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
+    check_guarded_statement, run_guarded, statement_error, GuardScope, GuardedWriteOptions,
+    QueryRows, SqlGuard,
 };
 use super::read::query_rows;
 use super::schema::{self, SchemaChange};
@@ -272,6 +273,9 @@ impl CrdtTransaction<'_> {
             });
         }
         let mut statement = parse_crdt_write(sql)?;
+        if self.guard.is_some() {
+            check_guarded_statement(&statement, sql)?;
+        }
         if matches!(statement, Statement::Query(_)) {
             self.keep(sql, sql.to_string(), false);
             return Ok(PreparedStatement {

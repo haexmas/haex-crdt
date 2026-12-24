@@ -121,3 +121,28 @@ fn a_write_followed_by_a_schema_change_of_its_table_commits() {
         }
     }
 }
+
+#[test]
+fn a_common_table_expression_cannot_borrow_a_trigger_name_to_sign() {
+    let (_fx, db) = open();
+    let sign = "WITH z_dirty_a AS (\
+                SELECT haex_sign_column('items', 'body', '1/aa', 'forged', 'id', 's') AS sig) \
+                SELECT sig FROM z_dirty_a";
+    let signature = |row: &rusqlite::Row<'_>| row.get::<_, Option<String>>(0);
+    let mut outcomes = Vec::new();
+
+    let result = db.read_guarded(&allow_all(), |conn| {
+        Ok(conn.query_with_columns(sign, [], signature)?.rows)
+    });
+    outcomes.push(("guarded read", format!("{result:?}")));
+
+    let result = db.read(|conn| Ok(conn.query_row(sign, [], signature)?));
+    outcomes.push(("read", format!("{result:?}")));
+
+    let result = db.write_guarded(&allow_all(), |tx| tx.query_map(sign, &[], signature));
+    outcomes.push(("guarded write", format!("{result:?}")));
+
+    for (path, outcome) in &outcomes {
+        assert!(outcome.starts_with("Err("), "{path}: {outcome}");
+    }
+}
