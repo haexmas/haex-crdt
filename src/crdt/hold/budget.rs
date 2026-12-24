@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::crdt::hlc_order;
 use crate::crdt::hold::classify::{Candidate, Held};
-use crate::crdt::hold::{store, HoldLimits};
+use crate::crdt::hold::{store, HeldReason, HoldLimits};
 use crate::crdt::scanner::group_bytes;
 use crate::error::Result;
 
@@ -20,6 +20,9 @@ pub(crate) struct Budget {
     used: HashMap<Option<String>, usize>,
     /// Per origin, the lowest HLC refused in this call.
     floors: BTreeMap<Uuid, String>,
+    /// Per scope, the oldest stored group that stays held although this call
+    /// refused it: later groups of the scope wait behind it all the same.
+    refused_heads: HashMap<String, String>,
     pub refused: Vec<Candidate>,
     /// Groups refused for a change without a valid signature, each with the
     /// index of its first such change. They set no floor (spec 003, R7).
@@ -41,6 +44,7 @@ impl Budget {
             limits,
             used: HashMap::new(),
             floors: BTreeMap::new(),
+            refused_heads: HashMap::new(),
             refused: Vec::new(),
             refused_signature: Vec::new(),
         }
@@ -61,6 +65,43 @@ impl Budget {
                 .floors
                 .get(&candidate.origin)
                 .is_some_and(|floor| hlc_order::compare(floor, &candidate.hlc) == Ordering::Less)
+    }
+
+    /// `AfterHeld` when an earlier group of the candidate's scope is held,
+    /// by this call or as a stored group whose new copy it refused.
+    pub fn after_held(&self, candidate: &Candidate, held: &[Held]) -> Option<HeldReason> {
+        let scope = candidate.scope.as_deref()?;
+        (self.behind_refused_head(candidate)
+            || held.iter().any(|h| {
+                h.candidate.scope.as_deref() == Some(scope)
+                    && hlc_order::compare(&h.candidate.hlc, &candidate.hlc) == Ordering::Less
+            }))
+        .then_some(HeldReason::AfterHeld)
+    }
+
+    /// Whether `candidate` waits behind a stored group whose new copy this
+    /// call refused.
+    pub fn behind_refused_head(&self, candidate: &Candidate) -> bool {
+        candidate
+            .scope
+            .as_ref()
+            .and_then(|scope| self.refused_heads.get(scope))
+            .is_some_and(|head| hlc_order::compare(head, &candidate.hlc) == Ordering::Less)
+    }
+
+    /// Records that the stored group of `candidate` outlives its refusal.
+    fn keep_head(&mut self, candidate: &Candidate) {
+        let (Some(_), Some(scope)) = (&candidate.stored, &candidate.stored_scope) else {
+            return;
+        };
+        let lower = self
+            .refused_heads
+            .get(scope)
+            .is_none_or(|head| hlc_order::compare(&candidate.hlc, head) == Ordering::Less);
+        if lower {
+            self.refused_heads
+                .insert(scope.clone(), candidate.hlc.clone());
+        }
     }
 
     /// Holds `held` within its scope's limit, or refuses its group. A group
@@ -108,11 +149,17 @@ impl Budget {
     /// signature. Progress passes it: nothing will make it valid, so asking
     /// for it again would stall the origin for good.
     pub fn refuse_signature(&mut self, candidate: Candidate, change: Option<usize>) {
+        // Without an incoming change to blame, the stored group itself is
+        // invalid and is removed.
+        if change.is_some() {
+            self.keep_head(&candidate);
+        }
         self.refused_signature.push((candidate, change));
     }
 
     /// Refuses `candidate`, and keeps its origin's lowest refused HLC.
     pub fn refuse(&mut self, candidate: Candidate) {
+        self.keep_head(&candidate);
         let lower = self
             .floors
             .get(&candidate.origin)

@@ -36,7 +36,7 @@ use crate::crdt::apply::report::{ApplyOutcome, ConstraintKind, RowWriteKind};
 use crate::crdt::columns::DELETED_ROWS_TABLE;
 use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::budget::Budget;
-use crate::crdt::hold::classify::{after_held, Candidate, Held};
+use crate::crdt::hold::classify::{Candidate, Held};
 use crate::crdt::hold::HeldReason;
 use crate::db::error::DatabaseError;
 use crate::error::{Error, Result};
@@ -118,7 +118,11 @@ pub(crate) fn write_ready(
             hold_rows(tx, &holds, ready, held, budget)?;
             let (new, old): (Vec<Held>, Vec<Held>) = std::mem::take(held)
                 .into_iter()
-                .partition(|h| !before.contains(&group_key(h)));
+                // A second pass must not write past a stored group this call
+                // refused: that one is no longer among the retried ones.
+                .partition(|h| {
+                    !before.contains(&group_key(h)) && !budget.behind_refused_head(&h.candidate)
+                });
             *held = old;
             for hold in new {
                 budget.release(&hold);
@@ -184,7 +188,7 @@ fn hold_rows(
     }
     let mut kept = Vec::with_capacity(ready.len());
     for candidate in std::mem::take(ready) {
-        match after_held(&candidate, held) {
+        match budget.after_held(&candidate, held) {
             Some(reason) => {
                 let refetch = candidate.stored_refetch && !candidate.in_batch;
                 let received = candidate.in_batch;
