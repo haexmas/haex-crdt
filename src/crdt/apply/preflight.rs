@@ -50,7 +50,7 @@
 //! having to correlate against an interleaved apply log.
 
 use crate::crdt::apply::policy::ApplyPolicy;
-use crate::crdt::apply::preimage::{column_sig_preimage, legacy_column_sig_preimage};
+use crate::crdt::apply::preimage::column_sig_preimage;
 use crate::crdt::hlc::{remote_hlc_drift, MAX_REMOTE_HLC_DRIFT};
 use crate::crdt::scanner::ColumnChange;
 use crate::crdt::trigger::is_safe_identifier;
@@ -165,9 +165,7 @@ fn check_hlc(hlc: &str) -> Result<()> {
 
 /// The [`Verdict`] for every change, in batch order: a change without a
 /// signature (or with a JSON `null`) is [`Verdict::Invalid`] without asking
-/// the provider; one with a signature is checked over its signed data, and
-/// over the one older format the crate still accepts before it counts as
-/// invalid.
+/// the provider; one with a signature is checked over its signed data.
 pub fn verify_all_signatures(
     changes: &[ColumnChange],
     provider: &dyn SignatureProvider,
@@ -178,12 +176,7 @@ pub fn verify_all_signatures(
             let Some(sig) = change.sig.as_ref().filter(|sig| !sig.is_null()) else {
                 return Verdict::Invalid;
             };
-            match provider.verify_column(&column_sig_preimage(change), sig) {
-                Verdict::Invalid => legacy_column_sig_preimage(change)
-                    .map(|legacy| provider.verify_column(&legacy, sig))
-                    .unwrap_or(Verdict::Invalid),
-                verdict => verdict,
-            }
+            provider.verify_column(&column_sig_preimage(change), sig)
         })
         .collect()
 }

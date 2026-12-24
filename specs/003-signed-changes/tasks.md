@@ -298,7 +298,7 @@ unknown-signer groups held; the rest of the batch applies.
 - [X] T028 [US2] `verify_all_signatures` (`src/crdt/apply/preflight.rs`)
   returns `Vec<Verdict>`:
   - a missing signature is `Invalid` without asking the provider;
-  - the older format is tried before `Invalid`;
+  - no older format is accepted (spec 013, FR-003);
   - `SignatureApplyPolicy::verdicts` uses it, and its `preflight` keeps
     only `on_before_apply`.
 - [X] T029 [US2] Engine (`src/crdt/apply/engine.rs`):

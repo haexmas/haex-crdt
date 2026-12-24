@@ -99,8 +99,6 @@ Re-check after Phase 1: no change.
 - **Signed data:** `column_sig_preimage_from_parts` / `column_sig_preimage`
   (`src/crdt/apply/preimage.rs`). It is the one definition of what is
   signed, for local signing, the upgrade and verification.
-- **Older format check:** `legacy_column_sig_preimage`
-  (`src/crdt/apply/preflight.rs:166`).
 - **Retry:** `Database::retry_held` (`src/database/held.rs`). The consumer
   calls it once its provider knows new signers (FR-009).
 - **Hold machinery of 0.6:** the hold store, budget and progress floors
