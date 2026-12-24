@@ -123,6 +123,17 @@ pub(super) fn generate_update_trigger_sql(
     // the row's HLC. `json_patch` with a NULL (deferred signing) removes
     // the old signature.
     let mut update_statements: Vec<String> = Vec::new();
+    if !cols_to_track.is_empty() {
+        // A row without column HLCs ships every column under its row HLC.
+        // The first entry would hide the others, so spell theirs out first.
+        let row_hlcs = row_hlcs_json(cols_to_track, &format!("OLD.\"{HLC_TIMESTAMP_COLUMN}\""));
+        update_statements.push(format!(
+            "UPDATE \"{table_name}\"
+            SET {COLUMN_HLCS_COLUMN} = json_patch({row_hlcs}, COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'))
+            WHERE COALESCE(OLD.\"{COLUMN_HLCS_COLUMN}\", '{{}}') = '{{}}'
+                AND OLD.\"{HLC_TIMESTAMP_COLUMN}\" IS NOT NULL AND {pk_where};"
+        ));
+    }
     for col in cols_to_track {
         let changed = value_changed(col);
         let restamped = format!(
@@ -194,6 +205,18 @@ pub(super) fn generate_update_trigger_sql(
             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
             END;"
     )
+}
+
+/// SQL for the map of column HLCs that gives each of `columns` the HLC the
+/// expression `row_hlc` yields. Aggregated from rows, because a function
+/// call takes a limited number of arguments.
+pub(crate) fn row_hlcs_json(columns: &[String], row_hlc: &str) -> String {
+    let names = columns
+        .iter()
+        .map(|column| format!("('{}')", column.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("(SELECT json_group_object(column1, {row_hlc}) FROM (VALUES {names}))")
 }
 
 /// Whether the update changed what `col` ships. The storage class counts

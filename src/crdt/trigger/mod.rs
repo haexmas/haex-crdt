@@ -450,6 +450,8 @@ pub(crate) fn has_all_triggers(conn: &Connection, table_name: &str) -> rusqlite:
 mod key_rules;
 mod sql;
 
+pub(crate) use sql::row_hlcs_json;
+
 pub(crate) use key_rules::{check_primary_key, check_unique_indexes};
 use sql::{
     drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,
