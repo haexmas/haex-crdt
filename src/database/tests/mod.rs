@@ -24,6 +24,7 @@
 //!   store; a new collision opens a new one (spec 011)
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
+//! - [`signed_value_types`] — a change of storage type only is signed
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
@@ -137,6 +138,7 @@ mod sign_upgrade_resume;
 mod signed_apply;
 mod signed_batch;
 mod signed_retry;
+mod signed_value_types;
 mod signed_write_errors;
 mod signed_writes;
 mod stamp;

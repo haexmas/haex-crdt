@@ -124,7 +124,7 @@ pub(super) fn generate_update_trigger_sql(
     // the old signature.
     let mut update_statements: Vec<String> = Vec::new();
     for col in cols_to_track {
-        let changed = format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\"");
+        let changed = value_changed(col);
         let restamped = format!(
             "json_extract(NEW.\"{COLUMN_HLCS_COLUMN}\", '$.{col}') \
              IS NOT json_extract(OLD.\"{COLUMN_HLCS_COLUMN}\", '$.{col}')"
@@ -151,7 +151,7 @@ pub(super) fn generate_update_trigger_sql(
     } else {
         cols_to_track
             .iter()
-            .map(|col| format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\""))
+            .map(|col| value_changed(col))
             .chain(std::iter::once(format!(
                 "NEW.\"{COLUMN_HLCS_COLUMN}\" IS NOT OLD.\"{COLUMN_HLCS_COLUMN}\""
             )))
@@ -193,6 +193,16 @@ pub(super) fn generate_update_trigger_sql(
             WHERE ({any_tracked_changed})
             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
             END;"
+    )
+}
+
+/// Whether the update changed what `col` ships. The storage class counts
+/// too: SQLite compares `1` and `1.0` as equal, but they are signed and sent
+/// as different values.
+fn value_changed(col: &str) -> String {
+    format!(
+        "(NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\" \
+         OR typeof(NEW.\"{col}\") IS NOT typeof(OLD.\"{col}\"))"
     )
 }
 
