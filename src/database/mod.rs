@@ -400,14 +400,7 @@ impl Database {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        let guard = self
-            .inner
-            .conn
-            .lock()
-            .map_err(|_| DatabaseError::MutexPoisoned {
-                reason: "Database connection mutex poisoned".to_string(),
-            })?;
-        f(&guard)
+        self.with_locked_conn(|conn| f(conn))
     }
 
     // ---- internal helpers ------------------------------------------------
