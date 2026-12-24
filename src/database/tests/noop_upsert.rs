@@ -65,3 +65,55 @@ fn an_upsert_keeping_a_value_ships_and_both_stores_converge() {
 
     assert_eq!(title(&a), title(&b), "both stores must hold the same title");
 }
+
+#[test]
+fn an_upsert_spelling_a_column_in_another_case_stamps_the_stored_column() {
+    let db = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+    db.write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('a', 't')", &[]))
+        .unwrap();
+    let before = super::renamed_columns::hlcs(&db, "items", "a");
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO items (id, title) VALUES ('a', 't') \
+             ON CONFLICT(id) DO UPDATE SET Title = excluded.Title",
+            &[],
+        )
+    })
+    .unwrap();
+
+    let after = super::renamed_columns::hlcs(&db, "items", "a");
+    assert!(after.get("Title").is_none(), "stray key: {after}");
+    assert_ne!(after["title"], before["title"], "`title` is stamped");
+}
+
+#[test]
+fn an_upsert_mixing_local_and_quoted_columns_stamps_only_what_ships() {
+    const DRAFTS: (&str, &str) = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, \"Work-Title\" TEXT, \
+         cache_no_sync TEXT);",
+    );
+    let db = Database::open(Fixture::with_source(source(&[DRAFTS])).config).unwrap();
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO items (id, \"Work-Title\") VALUES ('a', 't')",
+            &[],
+        )
+    })
+    .unwrap();
+    let before = super::renamed_columns::hlcs(&db, "items", "a");
+
+    db.write(|tx| {
+        tx.execute(
+            "INSERT INTO items (id) VALUES ('a') ON CONFLICT(id) DO UPDATE \
+             SET (\"work-title\", CACHE_NO_SYNC) = ('t', 'x')",
+            &[],
+        )
+    })
+    .unwrap();
+
+    let after = super::renamed_columns::hlcs(&db, "items", "a");
+    assert_eq!(after.as_object().map(|map| map.len()), Some(1), "{after}");
+    assert_ne!(after["Work-Title"], before["Work-Title"]);
+}

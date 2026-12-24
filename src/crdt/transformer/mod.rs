@@ -12,8 +12,9 @@ use std::borrow::Cow;
 use uhlc::Timestamp;
 
 /// Whether every assignment targets a `_no_sync` column, the same predicate
-/// the trigger installer uses to leave a column untracked.
-fn assigns_only_no_sync(assignments: &[Assignment]) -> bool {
+/// the trigger installer uses to leave a column untracked. The write path
+/// passes the names as the schema stores them.
+pub(crate) fn assigns_only_no_sync(assignments: &[Assignment]) -> bool {
     let is_no_sync = |name: &ObjectName| {
         name.0
             .last()

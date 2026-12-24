@@ -28,7 +28,7 @@ use crate::db::core::execute::{parse_crdt_write, transform_write, tx_scoped_hlc}
 use crate::db::core::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
-use key_update::reject_primary_key_update;
+use key_update::check_assigned_columns;
 use reuse::{ReuseTable, Reused};
 use uhlc::Timestamp;
 
@@ -301,7 +301,7 @@ impl CrdtTransaction<'_> {
                 ..
             }
         );
-        reject_primary_key_update(&self.tx, &statement)?;
+        check_assigned_columns(&self.tx, &mut statement)?;
         self.charge(params)?;
         schema::check_alter(&statement)?;
         let original = sql;

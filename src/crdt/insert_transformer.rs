@@ -2,6 +2,7 @@
 
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::metadata::create_hlc_assignment;
+use crate::crdt::transformer::assigns_only_no_sync;
 use crate::db::error::DatabaseError;
 use sqlparser::ast::{
     Assignment, AssignmentTarget, DoUpdate, Expr, Function, FunctionArg, FunctionArgExpr,
@@ -156,6 +157,12 @@ impl InsertTransformer {
     /// are the `SignatureProvider`'s business and get populated by the
     /// crate's post-write hook.
     fn augment_do_update(&self, do_update: &mut DoUpdate, timestamp: &Timestamp) {
+        // Device-local columns alone: nothing syncs, so nothing is stamped
+        // (see the UPDATE path).
+        if assigns_only_no_sync(&do_update.assignments) {
+            return;
+        }
+
         // Snapshot the caller's assigned business columns before we push
         // our own metadata assignments (otherwise json_set's path list
         // would include our own metadata column names).
@@ -167,7 +174,7 @@ impl InsertTransformer {
                     .into_iter()
                     .map(str::to_string)
             })
-            .filter(|c| !self.is_owned_metadata_column(c))
+            .filter(|c| !self.is_owned_metadata_column(c) && !c.ends_with("_no_sync"))
             .collect();
 
         // haex_hlc_no_sync = '<ts>'
