@@ -393,7 +393,11 @@ fn report_refused(
         },
         kind,
     };
-    let columns = written_columns(&plan.staged);
+    let mut columns = written_columns(&plan.staged);
+    // The hook sees what was sent, not what a `UNIQUE` clear made of it.
+    for (column, staged) in columns.iter_mut().zip(&plan.staged) {
+        column.value = staged.sent.as_ref().unwrap_or(column.value);
+    }
     match policy.on_constraint(tx, row_write(plan, &columns), violation, &error)? {
         ConstraintDecision::Hold => {
             holds.push(RowHold {

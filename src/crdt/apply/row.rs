@@ -26,6 +26,8 @@ pub(super) struct StagedColumn<'a> {
     pub input_index: usize,
     pub change: &'a ColumnChange,
     pub value: SqlValue,
+    /// The accepted value, once a `UNIQUE` clear has replaced `value`.
+    pub sent: Option<SqlValue>,
     pub signature: SignatureWrite,
 }
 
@@ -135,6 +137,7 @@ pub(super) fn select_staged_columns<'a>(
             input_index: indexed_change.input_index,
             change,
             value,
+            sent: None,
             signature,
         });
     }

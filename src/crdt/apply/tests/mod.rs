@@ -11,6 +11,7 @@
 mod blob;
 mod conflict;
 mod constraint_retry;
+mod constraint_values;
 mod corrupt_meta;
 mod delete;
 mod delivery_clock;

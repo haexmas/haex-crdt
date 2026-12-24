@@ -62,7 +62,7 @@ pub(super) struct Cleared {
 
 impl Cleared {
     /// Apply the planned NULLs only after the policy has granted permission.
-    /// The constraint hook must see the original values on refusal.
+    /// The replaced values are kept for the constraint hook.
     pub(super) fn stage(&self, plan: &mut PlannedWrite<'_>) {
         for column in &self.columns {
             if let Some(staged) = plan
@@ -70,7 +70,8 @@ impl Cleared {
                 .iter_mut()
                 .find(|s| s.change.column_name == *column)
             {
-                staged.value = SqlValue::Null;
+                let value = std::mem::replace(&mut staged.value, SqlValue::Null);
+                staged.sent.get_or_insert(value);
             } else if plan.exists && !plan.unique_clear_columns.contains(column) {
                 plan.unique_clear_columns.push(column.clone());
             }
