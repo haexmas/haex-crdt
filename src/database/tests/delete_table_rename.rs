@@ -247,3 +247,47 @@ fn a_rebuild_under_the_same_name_leaves_the_deletes_alone() {
         }
     }
 }
+
+#[test]
+fn deletes_and_dropped_columns_follow_a_rebuilt_table_that_is_renamed() {
+    for route in [Route::Open, Route::Apply] {
+        let (a, b) = pair();
+        a.store.write("DELETE FROM items");
+        a.store.write("ALTER TABLE items ADD COLUMN extra TEXT");
+        a.store.write("ALTER TABLE items DROP COLUMN extra");
+        let rebuild = format!(
+            "ALTER TABLE items RENAME TO __old;\n--> statement-breakpoint\n\
+             CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, title TEXT);\n\
+             --> statement-breakpoint\n\
+             INSERT INTO items {COPY} __old;\n--> statement-breakpoint\n\
+             DROP TABLE __old;\n--> statement-breakpoint\n\
+             ALTER TABLE items RENAME TO things;"
+        );
+        let a = a.migrate(route, ("0002_things", &rebuild));
+        let b = b.migrate(route, RENAME);
+        let dropped =
+            "SELECT table_name || '.' || column_name FROM haex_crdt_dropped_columns_no_sync";
+        assert_eq!(a.store.text(dropped).as_deref(), Some("things.extra"));
+        assert!(a.log().iter().all(verifies), "{route:?}");
+        b.take(own_changes(&a.store.db, None));
+        assert_eq!(b.rows("things"), 0, "{route:?}");
+    }
+}
+
+#[test]
+fn a_rename_beside_a_passing_unique_index_is_accepted() {
+    for route in [Route::Open, Route::Apply] {
+        let (a, _) = pair();
+        let a = a.migrate(
+            route,
+            (
+                "0002_things",
+                "CREATE UNIQUE INDEX passing ON items (title, id) WHERE title IS NOT NULL;\n\
+                 --> statement-breakpoint\n\
+                 ALTER TABLE items RENAME TO things;\n--> statement-breakpoint\n\
+                 DROP INDEX passing;",
+            ),
+        );
+        assert_eq!(a.rows("things"), 1, "{route:?}");
+    }
+}

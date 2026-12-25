@@ -3,7 +3,8 @@
 //! A migration runs on every device at its own time, on whatever value that
 //! device holds. Its result replaces the value it was computed from and must
 //! lose to every later edit, so it gets that value's clock with the time
-//! raised by one. The node stays: devices that migrate the same value then
+//! raised by one. The clock service leaves that time free after each write of
+//! the node. The node stays: devices that migrate the same value then
 //! hold the same clock and have nothing to exchange, and the clock exists
 //! while a store opens, before its device id is known.
 //!

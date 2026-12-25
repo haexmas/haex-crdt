@@ -48,9 +48,9 @@ impl SchemaLog {
         let SchemaChange::Altered {
             table,
             renamed_to,
+            added_columns,
             renamed_columns,
             dropped_columns,
-            ..
         } = change
         else {
             return;
@@ -65,6 +65,11 @@ impl SchemaLog {
             }));
         self.changes
             .extend(dropped_columns.iter().map(|column| ColumnChange::Dropped {
+                table: table.clone(),
+                column: column.clone(),
+            }));
+        self.changes
+            .extend(added_columns.iter().map(|column| ColumnChange::Added {
                 table: table.clone(),
                 column: column.clone(),
             }));
@@ -90,7 +95,8 @@ impl SchemaLog {
 /// schema change from `previous` to `current` that made `changes`:
 ///
 /// - A column that left sync is listed. Its clocks, signatures, queued
-///   resends and held values go; the rest of a held group stays.
+///   resends and held values go; the rest of a held group stays. The held
+///   values also go when the change added a new column of that name.
 /// - Entries follow a table rename, and end when the column exists again or
 ///   the table is gone.
 /// - The delete log of a table rebuilt by renaming the old one away comes
@@ -115,8 +121,10 @@ pub(crate) fn settle_schema_change(
             continue;
         };
         let renamed_away = final_name(table, changes);
-        if !renamed_away.eq_ignore_ascii_case(now) {
-            move_delete_log(tx, renamed_away, now)?;
+        for name in names_after(table, changes) {
+            if !current.contains_key(name) {
+                move_delete_log(tx, name, now)?;
+            }
         }
         if now != table {
             queue_delete_log(tx, now)?;
@@ -124,14 +132,16 @@ pub(crate) fn settle_schema_change(
         let left = &current[now];
         let gone: Vec<String> = columns
             .iter()
-            .filter(|c| !c.ends_with(NO_SYNC_SUFFIX) && !left.contains(c))
+            .filter(|c| !c.ends_with(NO_SYNC_SUFFIX))
             .filter(|c| left_sync(c, [renamed_away, now], left, changes))
             .cloned()
             .collect();
         if gone.is_empty() {
             continue;
         }
-        drop_column_records(tx, now, &gone)?;
+        // A new column of the name has records of its own already.
+        let absent: Vec<String> = gone.iter().filter(|c| !left.contains(c)).cloned().collect();
+        drop_column_records(tx, now, &absent)?;
         // Peers may name the table either way; the old name can meanwhile
         // belong to another table.
         let reused = |column: &String| current.get(table).is_some_and(|c| c.contains(column));
@@ -160,21 +170,36 @@ fn final_name<'a>(table: &'a str, changes: &'a [ColumnChange]) -> &'a str {
     })
 }
 
+/// The names under which `table` can continue after `changes`: its own final
+/// name, then that of each table created under its name after a rename took
+/// the one before away.
+fn names_after<'a>(table: &'a str, changes: &'a [ColumnChange]) -> Vec<&'a str> {
+    let mut names = vec![final_name(table, changes)];
+    for (at, change) in changes.iter().enumerate() {
+        if matches!(change, ColumnChange::TableRenamed { from, .. } if from.eq_ignore_ascii_case(table))
+        {
+            names.push(final_name(table, &changes[at + 1..]));
+        }
+    }
+    names
+}
+
 /// The synced table that continues `table`: the one it was renamed to, or
-/// one rebuilt under its name.
+/// one rebuilt under its name, whatever that is called now.
 fn table_now<'a>(
     table: &str,
     current: &'a SyncedColumns,
     changes: &[ColumnChange],
 ) -> Option<&'a str> {
-    [final_name(table, changes), table]
+    names_after(table, changes)
         .into_iter()
         .find_map(|name| current.get_key_value(name))
         .map(|(name, _)| name.as_str())
 }
 
-/// Whether the values of `column`, which its table no longer has, are gone. A
-/// renamed column still has them, unless its new name keeps it out of sync.
+/// Whether the values `column` had before `changes` are gone. A renamed column
+/// still has them, unless its new name keeps it out of sync. A name that is
+/// added had lost its column to a rebuild.
 /// `tables` are the names the table ends under, before and after a rebuild.
 fn left_sync(column: &str, tables: [&str; 2], left: &[String], changes: &[ColumnChange]) -> bool {
     let mut name = column;
@@ -189,7 +214,7 @@ fn left_sync(column: &str, tables: [&str; 2], left: &[String], changes: &[Column
             {
                 name = &rename.new;
             }
-            ColumnChange::Dropped { table, column }
+            ColumnChange::Added { table, column } | ColumnChange::Dropped { table, column }
                 if column.eq_ignore_ascii_case(name) && is_table(table) =>
             {
                 return true;

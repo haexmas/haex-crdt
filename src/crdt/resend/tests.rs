@@ -260,6 +260,7 @@ fn entries_without_a_delivery_hlc_get_one_per_row_and_mark_their_table() {
         .unwrap();
     let clock = crate::crdt::hlc::HlcService::new_with_uuid(uuid::Uuid::new_v4());
 
+    assert!(due(&conn, "notes", None).unwrap().is_empty(), "not yet");
     let tx = conn.transaction().unwrap();
     assign_deliveries(&tx, &clock).unwrap();
     let assigned = due(&tx, "notes", None).unwrap();

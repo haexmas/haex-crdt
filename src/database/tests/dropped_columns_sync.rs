@@ -433,3 +433,58 @@ fn a_value_for_a_dropped_column_is_verified_before_it_is_discarded() {
         RefusalReason::Signature { .. }
     ));
 }
+
+#[test]
+fn a_column_replaced_in_one_change_does_not_get_the_held_value_of_the_old_one() {
+    const NOTE: &str = "ALTER TABLE items ADD COLUMN note TEXT";
+    let b = store(GrowingSource::with(&[ITEMS, ("0002_note", NOTE)]));
+    b.write("INSERT INTO items (id, body, extra, note) VALUES ('a', 'b', 'x', 'n')");
+    for route in ROUTES {
+        for rebuilt in [false, true] {
+            if rebuilt && matches!(route, Route::SchemaWrite | Route::PlainWrite) {
+                continue;
+            }
+            let drop = if rebuilt { &REBUILD[..] } else { &[DROP] };
+            let mut a = Changing::new(route);
+            a.get().db.apply_remote_changes(all(&b)).unwrap();
+            assert_eq!(a.get().held().len(), 1);
+            a.change(&[drop, &[ADD, NOTE]].concat());
+            assert!(a.get().held().is_empty(), "{route:?}");
+            assert_eq!(a.get().text("SELECT note FROM items"), Some("n".into()));
+            assert_eq!(a.extra(), None, "{route:?} {rebuilt}");
+        }
+    }
+}
+
+struct ScopePerTable;
+
+impl HoldPolicy for ScopePerTable {
+    fn scope(&self, table_name: &str) -> Option<String> {
+        Some(table_name.to_string())
+    }
+}
+
+#[test]
+fn a_held_group_moves_to_the_scope_of_what_a_drop_left_of_it() {
+    const LATER: (&str, &str) = ("0002_later", "ALTER TABLE later ADD COLUMN note TEXT");
+    const TABLES: (&str, &str) = (
+        "0001_tables",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, extra TEXT);\n\
+         --> statement-breakpoint\n\
+         CREATE TABLE later (id TEXT PRIMARY KEY NOT NULL);",
+    );
+    let b = store(GrowingSource::with(&[TABLES, LATER]));
+    b.db.write(|tx| {
+        tx.execute("INSERT INTO items (id, extra) VALUES ('a', 'x')", &[])?;
+        tx.execute("INSERT INTO later (id, note) VALUES ('a', 'n')", &[])
+    })
+    .unwrap();
+    let a = store_with(GrowingSource::with(&[TABLES]), |config| {
+        config.hold_policy = Arc::new(ScopePerTable);
+    });
+    a.db.apply_remote_changes(flat(&b.groups(&["items", "later"])))
+        .unwrap();
+    assert_eq!(a.held()[0].scope.as_deref(), Some("items"));
+    a.write(DROP);
+    assert_eq!(a.held()[0].scope.as_deref(), Some("later"));
+}

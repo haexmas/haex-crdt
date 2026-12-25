@@ -175,3 +175,35 @@ fn one_delivery_is_passed_on_as_one() {
     assert_eq!(passed_on[0].delivered_at, passed_on[1].delivered_at);
     assert!(passed_on[0].delivered_at.is_some());
 }
+
+#[test]
+fn a_forwarded_row_is_queued_under_the_key_the_store_ships() {
+    const MEMBERS: (&str, &str) = (
+        "0001_members",
+        "CREATE TABLE members (user_id TEXT NOT NULL, group_id TEXT NOT NULL, role TEXT, \
+         PRIMARY KEY (user_id, group_id));",
+    );
+    const ROLE: (&str, &str) = ("0002_role", "UPDATE members SET role = upper(role);");
+    let source = GrowingSource::with(&[MEMBERS]);
+    let (a, b) = (
+        store(source.clone()),
+        store(GrowingSource::with(&[MEMBERS])),
+    );
+    let members = |store: &Store| {
+        store
+            .db
+            .scan_table_for_local_changes("members", None, ScanFilters::default())
+            .unwrap()
+    };
+    a.write("INSERT INTO members (user_id, group_id, role) VALUES ('u', 'g', 'r')");
+    b.db.apply_remote_changes(members(&a)).unwrap();
+    source.add(ROLE.0, ROLE.1);
+    a.db.apply_migrations().unwrap();
+    b.db.apply_remote_changes(members(&a)).unwrap();
+
+    let key = r#"{"user_id":"u","group_id":"g"}"#;
+    let queued = "SELECT row_pks FROM haex_crdt_resend_no_sync";
+    assert_eq!(b.text(queued).as_deref(), Some(key));
+    b.write("DELETE FROM members");
+    assert_eq!(b.count("SELECT COUNT(*) FROM haex_crdt_resend_no_sync"), 0);
+}

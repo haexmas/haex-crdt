@@ -124,7 +124,8 @@ pub(crate) fn delivery_of(
 }
 
 /// The queued columns of `table` whose delivery HLC is newer than `after`
-/// (all of them for `None`), in delivery-HLC order.
+/// (all of them for `None`), in delivery-HLC order. An entry that has none yet
+/// is not due.
 pub(crate) fn due(
     conn: &Connection,
     table: &str,
@@ -133,7 +134,8 @@ pub(crate) fn due(
     // The SQL bound compares the time part only (an equal time passes);
     // the exact HLC comparison below decides.
     let mut sql = format!(
-        "SELECT row_pks, column_name, delivered_at FROM {TABLE_RESEND} WHERE table_name = ?1"
+        "SELECT row_pks, column_name, delivered_at FROM {TABLE_RESEND} \
+         WHERE table_name = ?1 AND delivered_at <> ''"
     );
     let mut bound: Vec<&str> = vec![table];
     if let Some(after) = after {

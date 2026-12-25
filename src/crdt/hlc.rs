@@ -65,6 +65,28 @@ fn build_hlc(node_id: Option<ID>) -> HLC {
     .build()
 }
 
+/// Ticks of an [`HLC`] left free after every timestamp it issues, about a
+/// quarter of a microsecond. A migration puts its result right after the value
+/// it replaces, under the same node (see [`crate::crdt::migration_clock`]);
+/// while the wall clock lags behind the HLC, the node's next write would
+/// otherwise get that very timestamp.
+const RESERVED_TICKS: u64 = 1024;
+
+/// The only way to draw a timestamp from `hlc`.
+fn draw(hlc: &HLC) -> Timestamp {
+    let timestamp = hlc.new_timestamp();
+    reserve_after(hlc, &timestamp);
+    timestamp
+}
+
+/// Moves `hlc` past the ticks reserved after `timestamp`. That fails only for
+/// a wall clock set back further than [`MAX_REMOTE_HLC_DRIFT`] while the store
+/// is open; the timestamps then still ascend, one tick apart.
+fn reserve_after(hlc: &HLC, timestamp: &Timestamp) {
+    let end = timestamp.get_time().as_u64().saturating_add(RESERVED_TICKS);
+    let _ = hlc.update_with_timestamp(&Timestamp::new(NTP64(end), *timestamp.get_id()));
+}
+
 /// How far `hlc` lies beyond local now, or `None` if it does not lie beyond
 /// it at all (including for a `hlc` that is not a well-formed timestamp).
 ///
@@ -223,6 +245,7 @@ impl HlcService {
                     reason: format!("{e:?}"),
                 }
             })?;
+            reserve_after(&hlc, &last_timestamp);
         }
 
         Ok(hlc)
@@ -237,7 +260,7 @@ impl HlcService {
         let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
         let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
 
-        let new_timestamp = hlc.new_timestamp();
+        let new_timestamp = draw(hlc);
         Self::persist_timestamp(tx, &new_timestamp)?;
 
         Ok(new_timestamp)
@@ -285,7 +308,7 @@ impl HlcService {
         let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
         let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
 
-        Ok(hlc.new_timestamp())
+        Ok(draw(hlc))
     }
 
     /// Update the HLC with an external timestamp received during sync.

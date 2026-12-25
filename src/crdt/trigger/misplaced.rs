@@ -23,20 +23,32 @@ pub(crate) fn renew_update_triggers(tx: &Transaction, migrating: bool) -> rusqli
         if !is_crdt_trigger(&trigger) || !trigger.ends_with("_update") {
             continue;
         }
-        let columns = get_table_schema(tx, &table)?;
-        let mut tracked = tracked_columns(&columns);
-        tracked.retain(|name| is_safe_identifier(name));
-        let pks: Vec<String> = columns
-            .into_iter()
-            .filter(|column| column.is_pk)
-            .map(|column| column.name)
-            .collect();
+        let (pks, tracked) = unchecked_trigger_columns(tx, &table)?;
         tx.execute_batch(&drop_trigger_sql(&trigger))?;
         tx.execute_batch(&generate_update_trigger_sql(
             &trigger, &table, &tracked, &pks, migrating,
         ))?;
     }
     Ok(())
+}
+
+/// The key and tracked columns of `table_name` in the middle of a migration,
+/// which may break a rule of synced tables until a later statement.
+fn unchecked_trigger_columns(
+    tx: &Transaction,
+    table_name: &str,
+) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
+    let columns = get_table_schema(tx, table_name)?;
+    let mut tracked = tracked_columns(&columns);
+    tracked.retain(|name| is_safe_identifier(name));
+    let keys = columns.into_iter().filter(|column| column.is_pk);
+    Ok((keys.map(|column| column.name).collect(), tracked))
+}
+
+/// The table name `delete_trigger` was made for.
+fn named_for(delete_trigger: &str) -> Option<&str> {
+    let (before, after) = DELETE_TRIGGER_TPL.split_once("{TABLE_NAME}")?;
+    delete_trigger.strip_prefix(before)?.strip_suffix(after)
 }
 
 /// Creates the insert and update triggers of a renamed table again, under
@@ -51,17 +63,10 @@ pub(crate) fn recreate_misplaced_column_triggers(
     let columns = get_table_schema(tx, table_name)?;
     let (pks, cols_to_track) = trigger_columns(tx, table_name, &columns)?;
     drop_column_triggers(tx, table_name)?;
-    let (before, after) = DELETE_TRIGGER_TPL
-        .split_once("{TABLE_NAME}")
-        .unwrap_or_default();
-    let named_for = delete_trigger
-        .strip_prefix(before)
-        .and_then(|name| name.strip_suffix(after))
-        .unwrap_or(table_name);
     Ok(create_column_triggers(
         tx,
         table_name,
-        named_for,
+        named_for(delete_trigger).unwrap_or(table_name),
         &cols_to_track,
         &pks,
     )?)
@@ -70,20 +75,18 @@ pub(crate) fn recreate_misplaced_column_triggers(
 /// Creates the triggers of a table a migration just renamed again under the
 /// names they have, so that what later statements of the migration write and
 /// delete is recorded under the new table name. The names stay: they tell the
-/// migration's end that the table was renamed.
+/// migration's end that the table was renamed. The rules of synced tables are
+/// checked at that end only.
 pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let Some(delete_trigger) = delete_trigger_of(tx, table_name)? else {
         return Ok(());
     };
     // Without column triggers the table waits for its first synced column.
+    let (pks, tracked) = unchecked_trigger_columns(tx, table_name)?;
     if drop_column_triggers(tx, table_name)? {
-        recreate_misplaced_column_triggers(tx, table_name, &delete_trigger)?;
+        let named_for = named_for(&delete_trigger).unwrap_or(table_name);
+        create_column_triggers(tx, table_name, named_for, &tracked, &pks)?;
     }
-    let pks: Vec<String> = get_table_schema(tx, table_name)?
-        .into_iter()
-        .filter(|column| column.is_pk)
-        .map(|column| column.name)
-        .collect();
     tx.execute_batch(&drop_trigger_sql(&delete_trigger))?;
     tx.execute_batch(&generate_delete_trigger_sql(
         &delete_trigger,

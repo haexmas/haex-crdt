@@ -87,13 +87,12 @@ pub(crate) fn separate_unknown(
     let mut left_out = 0;
     for (at, ((change, index), verdict)) in cells.enumerate() {
         let received = at < received_len;
+        let mut replaced = false;
         let (change, verdict) = match stored.get(&cell_identity(&change)) {
             // The held copy stays when the batch cannot vouch for its own. Of
             // two copies of unknown signers, either may be the genuine one.
             Some((held, held_verdict)) if verdict == Verdict::UnknownSigner => {
-                if *held_verdict == Verdict::UnknownSigner && *held != change {
-                    left_out += 1;
-                }
+                replaced = *held_verdict == Verdict::UnknownSigner && *held != change;
                 (held.clone(), *held_verdict)
             }
             _ if received && verdict == Verdict::UnknownSigner => {
@@ -102,8 +101,9 @@ pub(crate) fn separate_unknown(
             }
             _ => (change, verdict),
         };
-        if verdict == Verdict::UnknownSigner && !held_trusted && new_trusted {
-            left_out += 1;
+        let gives_way = verdict == Verdict::UnknownSigner && !held_trusted && new_trusted;
+        left_out += usize::from(replaced || gives_way);
+        if gives_way {
             continue;
         }
         candidate.received_len += usize::from(received);

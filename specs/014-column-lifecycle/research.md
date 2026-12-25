@@ -9,6 +9,8 @@
   kept. Every device computes the same clock for the same value, so equal results tie and nothing
   has to be exchanged. It also works while a store opens, when its device id is not known yet.
   A clock of the migrating device was rejected for both reasons.
+  The clock service leaves 1024 ticks free after every timestamp it issues, so a device's next write
+  never gets the clock of a migrated value, even while its wall clock lags behind.
 - **Trigger, not a later pass.** Only the trigger sees which cells changed. Its extra work
   made every ordinary `UPDATE` about 70 % slower, so the ordinary trigger stays as it was. A migration's first writing statement installs triggers with that work on all synced
   tables, and its end puts the ordinary ones back, in the same transaction. A row in the crate's
@@ -27,3 +29,4 @@
   stored group of unknown cells only gives way to trusted cells. A mixed delivery that arrives
   first is held as a whole, as before, because it is one transaction.
 - **Zero.** Normalise where SQLite values become JSON and in the signed bytes. The stored bits stay.
+  The upgrade signs a value again only if its signature is valid for the spelling with the sign.

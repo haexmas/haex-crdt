@@ -225,3 +225,14 @@ fn a_mixed_delivery_with_nothing_held_waits_whole() {
     assert_eq!(s.row("a").as_deref(), Some("a-title|"));
     assert_eq!(s.row("b").as_deref(), Some("b-title|"));
 }
+
+#[test]
+fn a_cell_left_out_with_its_held_copy_counts_once() {
+    let s = scene();
+    let deliver = |changes| s.store.db.apply_remote_changes(changes).unwrap();
+    deliver(vec![s.strange("a", "title")]);
+    let other = signed_by("other", cell("a", "title", &s.hlcs[0]));
+    let outcome = deliver(vec![other, s.trusted("b", "title")]);
+    assert_eq!((outcome.report.applied, outcome.report.refused), (1, 1));
+    assert_accounted(&outcome, 2, 0);
+}

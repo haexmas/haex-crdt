@@ -342,3 +342,29 @@ fn hlc_origin_is_none_for_a_node_part_that_is_not_a_uuid() {
         Some(Uuid::from_bytes(1u128.to_le_bytes()))
     );
 }
+
+#[test]
+fn a_drawn_timestamp_leaves_room_for_migrations_when_the_wall_clock_lags() {
+    let device = Uuid::new_v4();
+    let time = |ts: &Timestamp| ts.get_time().as_u64();
+    let svc = HlcService::new_with_uuid(device);
+    // A peer's clock is an hour ahead: from here the HLC counts ticks.
+    let ahead = NTP64(time(&svc.new_timestamp().unwrap()) + (3600 << 32));
+    let peer = ID::try_from(*Uuid::new_v4().as_bytes()).unwrap();
+    svc.update_with_timestamp(&Timestamp::new(ahead, peer))
+        .unwrap();
+
+    let first = svc.new_timestamp().unwrap();
+    let second = svc.new_timestamp().unwrap();
+    assert!(time(&second) - time(&first) >= RESERVED_TICKS);
+
+    let mut conn = Connection::open_in_memory().unwrap();
+    fresh_configs_table(&conn);
+    let tx = conn.transaction().unwrap();
+    let persisted = svc.new_timestamp_and_persist(&tx).unwrap();
+    assert!(time(&persisted) - time(&second) >= RESERVED_TICKS);
+    tx.commit().unwrap();
+    let reopened = HlcService::try_initialize(&conn, device).unwrap();
+    let next = reopened.new_timestamp().unwrap();
+    assert!(time(&next) - time(&persisted) >= RESERVED_TICKS);
+}

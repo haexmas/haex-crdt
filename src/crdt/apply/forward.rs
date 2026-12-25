@@ -6,17 +6,21 @@
 //! store. A value that changed nothing is not passed on, which ends the
 //! exchange: every landing raises a cell in the order all stores share.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::Transaction;
+use serde_json::{Map, Value as JsonValue};
 use uhlc::Timestamp;
 
-use crate::crdt::apply::canonical_row_key;
+use crate::crdt::apply::canonicalize_json;
 use crate::crdt::apply::report::ApplyOutcome;
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
 use crate::crdt::hold::classify::Candidate;
 use crate::crdt::hold::separate::{cell_identity, CellIdentity};
 use crate::crdt::resend;
+use crate::crdt::scanner::row_key::row_key_json;
+use crate::crdt::scanner::ColumnChange;
+use crate::crdt::trigger::get_table_schema;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 
@@ -47,15 +51,18 @@ pub(super) fn forward_resends(
         .filter(|(index, _)| !skipped.contains(index))
         .map(|(_, change)| cell_identity(change))
         .collect();
+    let mut key_columns = HashMap::new();
     for candidate in ready {
         let mut delivery: Option<String> = None;
         for change in &candidate.changes {
             if change.delivered_at.is_none() || !landed.contains(&cell_identity(change)) {
                 continue;
             }
-            let canonical = canonical_row_key(&change.table_name, &change.row_pks);
-            let row_key = canonical.as_ref().map_or(&change.row_pks, |(_, key)| key);
-            let queued = resend::delivery_of(tx, &change.table_name, row_key, &change.column_name)?;
+            let Some(row_key) = stored_row_key(tx, change, &mut key_columns)? else {
+                continue;
+            };
+            let queued =
+                resend::delivery_of(tx, &change.table_name, &row_key, &change.column_name)?;
             if queued.is_some_and(|queued| hlc_is_newer(&queued, &before)) {
                 continue;
             }
@@ -68,11 +75,38 @@ pub(super) fn forward_resends(
             resend::queue_local_write(
                 tx,
                 &change.table_name,
-                row_key,
+                &row_key,
                 &change.column_name,
                 delivery.as_deref().unwrap_or_default(),
             )?;
         }
     }
     Ok(())
+}
+
+/// The row key of `change` as this store spells it: the key columns in the
+/// order of its table. The triggers and the scan find an entry by that text.
+/// `key_columns` keeps them by table.
+fn stored_row_key<'a>(
+    tx: &Transaction<'_>,
+    change: &'a ColumnChange,
+    key_columns: &mut HashMap<&'a str, Vec<String>>,
+) -> Result<Option<String>> {
+    let table = change.table_name.as_str();
+    if !key_columns.contains_key(table) {
+        let schema = get_table_schema(tx, table).map_err(DatabaseError::from)?;
+        let keys = schema.into_iter().filter(|column| column.is_pk);
+        key_columns.insert(table, keys.map(|column| column.name).collect());
+    }
+    let Ok(sent) = serde_json::from_str::<Map<String, JsonValue>>(&change.row_pks) else {
+        return Ok(None);
+    };
+    let parts: Option<Vec<(&str, JsonValue)>> = key_columns[table]
+        .iter()
+        .map(|name| Some((name.as_str(), canonicalize_json(sent.get(name)?))))
+        .collect();
+    let Some(parts) = parts else {
+        return Ok(None);
+    };
+    Ok(Some(row_key_json(parts.iter().map(|(n, v)| (*n, v)))?))
 }
