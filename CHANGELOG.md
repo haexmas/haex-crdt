@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0](https://github.com/haexmas/haex-crdt/compare/v0.9.1...v0.10.0) - 2026-12-25
+
+### Fixed
+
+- *(migrations)* baseline a column added by a table rebuild
+- *(guard)* recognise device-local tables in any letter case
+- *(migrations)* follow table renames when a migration changes columns
+- *(progress)* keep a later refusal requested across an interrupted pull
+- *(schema)* keep a partial row partial when its last clocked column goes
+- *(guard)* keep triggers and views of caller SQL from reading the conflict log
+- *(migrations)* check a table left without data at the end of a migration
+- *(migrations)* replace the only data column of a composite key
+- *(scanner)* keep shipping the columns of a row without column clocks
+- *(guard)* keep triggers of caller SQL from writing CRDT columns
+- *(apply)* resolve unique collisions caused by a merge's writes
+- *(apply)* keep device-local values of a row a merge moves
+- *(apply)* follow every move of a key within one merge
+- *(apply)* skip an incomplete surviving key and follow HLC order
+- *(setup)* [**breaking**] refuse unique indexes over generated columns
+- *(apply)* report the sent values to the constraint hook
+- *(apply)* compare a row without column clocks by its row clock
+- *(apply)* match remote table names exactly
+- *(schema)* keep queued resends through a column rename
+- *(migrations)* keep column records in step with dropped and added columns
+- *(write)* stamp by the stored column names
+- *(triggers)* stamp and sign a value whose type changes
+- *(progress)* keep a refused group requested across interrupted pulls
+- *(hold)* keep a held group blocking its scope when its new copy is refused
+- *(hold)* keep a held original when its refetched copy is refused
+- *(hold)* refuse an unknown signer's group behind a refused one
+- *(extract)* [**breaking**] report every table a statement touches
+- *(database)* release the connection after a panic in with_connection
+- keep every bit of a REAL through JSON
+- *(sign)* sign what a failed statement leaves behind
+- *(guard)* [**breaking**] keep caller SQL from signing and from bookkeeping tables
+- *(apply)* [**breaking**] verify column signatures in the current format only
+
+### Other
+
+- state limits of signing, holding and dropped columns
+- *(specs)* mark the tasks of spec 013 as done
+- *(progress)* state that a peer adds its own origin to what it served
+- align the README and crate docs with the 0.9 releases
+- *(lock)* drop the unreachable creation of the parent directory
+- *(specs)* define the hardening of sync, signing and guarded SQL
+
 ## [0.9.1](https://github.com/haexmas/haex-crdt/compare/v0.9.0...v0.9.1) - 2026-12-23
 
 ### Fixed
