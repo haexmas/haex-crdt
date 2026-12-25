@@ -109,3 +109,5 @@ These confirmed defects need a decision on sync semantics first and are out of s
 - Whether a store that serves peers from its tables forwards resent values.
 - Whether cells of an unknown signer may join a held group of a trusted one.
 - The sign of a zero in a column without a type.
+- Which clock a reference rewritten by a merge carries. It gets a new one, so when a store merges
+  before a colliding row arrives, the older claim can win. All stores still agree on the winner.

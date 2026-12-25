@@ -279,7 +279,9 @@ fn a_completed_pull_ends_the_request_for_a_refused_group() {
     source.add(ITEMS.0, ITEMS.1);
     target.db.apply_migrations().unwrap();
     target.db.apply_remote_changes(group.clone()).unwrap();
-    let served = target.db.progress().unwrap();
+    // The sender adds its own origin to what it serves.
+    let mut served = sender.db.served_progress().unwrap();
+    served.insert(origin, group[0].hlc_timestamp.clone());
     target.db.finish_pull(&served).unwrap();
 
     assert_eq!(target.db.begin_pull().unwrap(), served);

@@ -210,7 +210,8 @@ fn lower_below(vector: &mut ProgressVector, bounds: BTreeMap<Uuid, String>) {
 }
 
 /// Drops the pending bound of every origin the pull has satisfied: the peer
-/// `served` up to it, and nothing at or below it was refused again.
+/// `served` up to it, and nothing at or below it was refused again. What
+/// arrived does not count: it may have come from elsewhere during the pull.
 fn close_requests(conn: &Connection, served: &ProgressVector) -> Result<()> {
     for (origin, pending) in bounds_in(conn, "pending")? {
         let reached = served
@@ -230,8 +231,8 @@ fn close_requests(conn: &Connection, served: &ProgressVector) -> Result<()> {
 }
 
 /// Ends a pull: raises each origin to what the peer `served`, unless it has
-/// a floor, closes the requests it satisfied and drops the held groups marked for a fresh copy that their
-/// origin has now passed without bringing one.
+/// a floor, closes the requests it satisfied and drops the held groups marked
+/// for a fresh copy that their origin has now passed without bringing one.
 pub(crate) fn finish_pull(conn: &Connection, served: &ProgressVector) -> Result<()> {
     advance(conn, served)?;
     close_requests(conn, served)?;

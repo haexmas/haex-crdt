@@ -85,7 +85,9 @@ impl Database {
     /// would count it as received without having it, and never ask its origin
     /// for it (spec 008). An origin whose bound has nothing below it (an HLC
     /// of time 0) is left out. Equal to [`Self::progress`] where nothing is
-    /// held or refused; it changes nothing.
+    /// held or refused; it changes nothing. Like the progress it covers
+    /// received changes only: add this store's own origin, with its newest
+    /// change in the tables served.
     ///
     /// Read it and scan the tables to serve under the same exclusion as the
     /// consumer's writes, so no group is held between the two.
@@ -104,9 +106,13 @@ impl Database {
 
     /// Ends a pull: raises each origin to what the peer `served`, unless a
     /// group of it was refused in this pull, ends the requests for refused
-    /// groups the peer served up to, and drops the held groups
-    /// marked for a fresh copy that their origin passed without bringing
-    /// one.
+    /// groups the peer served up to, and drops the held groups marked for a
+    /// fresh copy that their origin passed without bringing one.
+    ///
+    /// `served` names the peer's own origin too, with the newest change of
+    /// its own that it served: [`Self::served_progress`] does not know it, so
+    /// the peer adds it. Without it a request for a group of that peer stays
+    /// open.
     pub fn finish_pull(&self, served: &ProgressVector) -> Result<()> {
         self.in_transaction(|conn| progress::finish_pull(conn, served))
     }

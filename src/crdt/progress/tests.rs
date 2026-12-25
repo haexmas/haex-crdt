@@ -120,6 +120,17 @@ fn a_peer_that_did_not_reach_the_request_leaves_it_open() {
 }
 
 #[test]
+fn a_newer_change_from_elsewhere_during_the_pull_leaves_the_request_open() {
+    let (conn, origin) = requested_below_progress();
+
+    advance(&conn, &at(origin, "200/1")).unwrap();
+    finish_pull(&conn, &at(origin, "49/1")).unwrap();
+
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "49/1");
+    assert_eq!(served(&conn).unwrap()[&origin], "49/1");
+}
+
+#[test]
 fn a_group_refused_again_stays_requested() {
     let (conn, origin) = requested_below_progress();
 
