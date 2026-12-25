@@ -12,7 +12,7 @@ use super::{schema, sign_upgrade, DatabaseInner};
 use crate::crdt::resend;
 use crate::crdt::sign::commit::sign_pending;
 use crate::crdt::trigger::{
-    check_changed_table, has_misplaced_triggers, has_no_crdt_triggers, renew_triggers,
+    check_synced_table, has_misplaced_triggers, has_no_crdt_triggers, renew_triggers,
 };
 use crate::database::schema::{settle_schema_change, ColumnChange, SyncedColumns};
 use crate::db::connection_context::ConnectionContext;
@@ -23,15 +23,18 @@ use crate::migration::MigrationSource;
 
 /// The migrations of an open. The consumer's bootstrap hook has not run yet
 /// and may be what loads the signing key, so nothing is signed here: each
-/// migration records the tables it left unsigned, and the open signs those,
+/// migration marks and records what it left unsigned, and the open signs that,
 /// and new and renamed tables, after the hook.
+///
+/// The last pending migration does not commit a store the open would refuse:
+/// every synced table is checked, also one an earlier open left behind. An
+/// earlier migration may leave a table for a later one to finish.
 pub(super) fn run_on_open(
     conn: &mut Connection,
     source: &dyn MigrationSource,
     context: &ConnectionContext,
 ) -> Result<MigrationReport> {
     let _unsigned = context.leave_unsigned();
-    let changed_tables = RefCell::new(HashSet::new());
     let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
     run_migrations_with(
         conn,
@@ -42,12 +45,16 @@ pub(super) fn run_on_open(
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
-                let mut to_check = changed_tables.borrow_mut();
-                baseline_new_columns(tx, &previous, &current_schema, changes, &mut to_check)?;
+                baseline_new_columns(tx, &previous, &current_schema, changes, &mut HashSet::new())?;
                 if last {
-                    check_changed_tables(tx, &current_schema, &to_check)?;
+                    for table in current_schema.keys() {
+                        check_synced_table(tx, table).map_err(DatabaseError::from)?;
+                        sign_upgrade::check_signable(tx, table)?;
+                    }
                 }
-                sign_upgrade::record_unsigned(tx, &context.take_unsigned_tables())?;
+                if let Some(mark) = context.take_unsigned_mark() {
+                    sign_upgrade::record_unsigned(tx, &mark)?;
+                }
                 *previous_schema.borrow_mut() = current_schema;
                 Ok(())
             },
@@ -92,7 +99,9 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                 )?;
                 // Every migration, not only the last: the handle stays in use
                 // when a later one fails.
-                check_changed_tables(tx, &current_schema, &to_check)?;
+                for table in current_schema.keys().filter(|t| to_check.contains(*t)) {
+                    check_synced_table(tx, table).map_err(DatabaseError::from)?;
+                }
                 inner.context.remove_pending_for_missing_tables(tx)?;
                 sign_pending(tx, &inner.context, inner.signature_provider.as_ref()).map(|_| {
                     *previous_schema.borrow_mut() = current_schema;
@@ -175,20 +184,6 @@ fn baseline_new_columns<'a>(
         }
     }
     Ok(renamed_tables)
-}
-
-/// Checks the tables of `to_check` that still exist against the rules of
-/// synced tables. An open runs it in the last pending migration only: an
-/// earlier one may leave a table for a later one to finish.
-fn check_changed_tables(
-    tx: &Transaction<'_>,
-    current: &SyncedColumns,
-    to_check: &HashSet<String>,
-) -> Result<()> {
-    for table in current.keys().filter(|table| to_check.contains(*table)) {
-        check_changed_table(tx, table).map_err(DatabaseError::from)?;
-    }
-    Ok(())
 }
 
 /// The name each renamed table had before the migration, by its lowercase

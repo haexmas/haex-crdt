@@ -5,10 +5,16 @@ pub(crate) mod json;
 pub(crate) mod pending;
 pub(crate) mod udf;
 
-/// What a migration of an open stores in place of a signature. The open signs
-/// these values after the bootstrap hook; until then a scan refuses them like
-/// values without a signature. No provider may return an empty signature.
-pub(crate) const SIGNATURE_TO_COME: &str = "";
+/// Starts the mark a migration of an open stores in place of a signature. The
+/// open signs these values after the bootstrap hook; a scan refuses them like
+/// values without a signature.
+pub(crate) const UNSIGNED_MARK_PREFIX: &str = "haex-crdt:unsigned:";
+
+/// Whether `sig` is such a mark.
+pub(crate) fn is_unsigned_mark(sig: &serde_json::Value) -> bool {
+    sig.as_str()
+        .is_some_and(|sig| sig.starts_with(UNSIGNED_MARK_PREFIX))
+}
 
 /// Measurement only (feature `test-support`): while set, local writes sign
 /// nothing, so a cost test can time the same write with and without the

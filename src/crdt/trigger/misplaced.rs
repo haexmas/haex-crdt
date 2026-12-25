@@ -77,7 +77,7 @@ pub(crate) fn recreate_misplaced_column_triggers(
 /// names they have, so that what later statements of the migration write and
 /// delete is recorded under the new table name. The names stay: they tell the
 /// migration's end that the table was renamed. The rules of synced tables are not
-/// checked here: a later statement may still meet them. [`check_changed_table`]
+/// checked here: a later statement may still meet them. [`check_synced_table`]
 /// does so before the last pending migration commits.
 pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let Some(delete_trigger) = delete_trigger_of(tx, table_name)? else {
@@ -101,7 +101,7 @@ pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<()
 /// Creates the triggers of `table_name` again after a migration added columns
 /// to it, so later migrations stamp them. The rules of synced tables are not
 /// checked here: a later migration may still meet them, as when an old store
-/// catches up with several. [`check_changed_table`] does so in the end.
+/// catches up with several. [`check_synced_table`] does so in the end.
 pub(crate) fn renew_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let (pks, tracked) = unchecked_trigger_columns(tx, table_name)?;
     if pks.is_empty() {
@@ -120,12 +120,9 @@ pub(crate) fn renew_triggers(tx: &Transaction, table_name: &str) -> Result<(), C
     Ok(())
 }
 
-/// Checks that a table migrations renamed or added columns to meets the rules
-/// of synced tables, so the last of them does not commit what the open would then refuse for good.
-pub(crate) fn check_changed_table(
-    tx: &Transaction,
-    table_name: &str,
-) -> Result<(), CrdtSetupError> {
+/// Checks that a table meets the rules of synced tables, so a migration does
+/// not commit what the open would then refuse for good.
+pub(crate) fn check_synced_table(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let columns = get_table_schema(tx, table_name)?;
     trigger_columns(tx, table_name, &columns).map(|_| ())
 }

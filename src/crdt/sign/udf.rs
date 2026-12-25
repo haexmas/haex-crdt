@@ -3,7 +3,7 @@
 //!
 //! In a deferred transaction it records the column as pending and returns
 //! NULL; the crate signs it before `COMMIT`. In a migration of an open it
-//! notes the table and returns [`SIGNATURE_TO_COME`]; the open signs it later.
+//! returns a mark ([`super::UNSIGNED_MARK_PREFIX`]); the open signs it later.
 //! Otherwise it signs at once and returns the signature as lowercase hex.
 //! Either way the trigger replaces the column's old signature with the
 //! result, so a NULL removes it.
@@ -19,7 +19,6 @@ use crate::crdt::apply::column_sig_preimage_from_parts;
 use crate::crdt::columns::SIGN_FUNCTION_NAME;
 use crate::crdt::migration_clock;
 use crate::crdt::scanner::row_key::row_key_json;
-use crate::crdt::sign::SIGNATURE_TO_COME;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::core::value::encode_hex;
@@ -79,14 +78,14 @@ fn sign_column_call(
         pk.push((text(i)?, ctx.get_raw(i + 1)));
     }
     let (table, column) = (text(0)?, text(1)?);
-    if context.note_if_left_unsigned(table) {
+    if let Some(mark) = context.unsigned_mark() {
         // A value no signature can cover fails its migration, not the open
         // that signs it later, which would fail every time.
         for (_, value) in &pk {
             convert_value_ref_to_json(*value)?;
         }
         convert_value_ref_to_json(ctx.get_raw(3))?;
-        return Ok(Some(SIGNATURE_TO_COME.to_string()));
+        return Ok(Some(mark));
     }
     let hlc = ctx.get_raw(2).as_str().ok();
     if context.record_stamp_if_deferred(table, column, hlc, &pk)? {

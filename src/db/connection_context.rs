@@ -12,6 +12,7 @@
 
 use crate::crdt::hlc::{HlcError, HlcService};
 use crate::crdt::sign::pending::{PendingRow, SigningState};
+use crate::crdt::sign::UNSIGNED_MARK_PREFIX;
 use crate::db::error::DatabaseError;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -30,9 +31,9 @@ pub struct ConnectionContext {
     changed_tables: Arc<Mutex<BTreeSet<String>>>,
     observer: Arc<Mutex<Option<ChangeObserver>>>,
     signing: Arc<Mutex<SigningState>>,
-    /// The tables stamped without a signature while the store opens; `None`
-    /// outside of that.
-    unsigned: Arc<Mutex<Option<BTreeSet<String>>>>,
+    /// What stands in for a signature while the migrations of an open run;
+    /// `None` outside of that.
+    unsigned: Arc<Mutex<Option<UnsignedMark>>>,
 }
 
 impl ConnectionContext {
@@ -299,39 +300,45 @@ impl ConnectionContext {
     }
 }
 
+/// What stands in for the signatures an open cannot make yet.
+struct UnsignedMark {
+    mark: String,
+    /// Whether a value was stamped with it since the last
+    /// [`ConnectionContext::take_unsigned_mark`].
+    used: bool,
+}
+
 impl ConnectionContext {
-    /// Stamps columns without a signature until the returned guard drops.
-    /// The migrations of an open run before the consumer's bootstrap hook,
-    /// which may load the signing key. Every migration records the tables
-    /// from [`Self::take_unsigned_tables`] before it commits, and the open
-    /// signs them after the hook.
+    /// Stamps columns with a mark in place of a signature until the returned
+    /// guard drops. The migrations of an open run before the consumer's
+    /// bootstrap hook, which may load the signing key. Every migration
+    /// records the mark from [`Self::take_unsigned_mark`] before it commits,
+    /// and the open signs the marked values after the hook. The mark is new
+    /// for every call, so no value from elsewhere carries it.
     pub(crate) fn leave_unsigned(&self) -> LeftUnsigned {
-        *lock_or_recover(&self.unsigned) = Some(BTreeSet::new());
+        *lock_or_recover(&self.unsigned) = Some(UnsignedMark {
+            mark: format!("{UNSIGNED_MARK_PREFIX}{}", uuid::Uuid::new_v4()),
+            used: false,
+        });
         LeftUnsigned {
             context: self.clone(),
         }
     }
 
-    /// Notes `table` when columns are left unsigned, and returns whether
-    /// they are.
-    pub(crate) fn note_if_left_unsigned(&self, table: &str) -> bool {
-        match lock_or_recover(&self.unsigned).as_mut() {
-            Some(tables) => {
-                if !tables.contains(table) {
-                    tables.insert(table.to_string());
-                }
-                true
-            }
-            None => false,
-        }
+    /// The mark to store in place of a signature while columns are left
+    /// unsigned.
+    pub(crate) fn unsigned_mark(&self) -> Option<String> {
+        lock_or_recover(&self.unsigned).as_mut().map(|unsigned| {
+            unsigned.used = true;
+            unsigned.mark.clone()
+        })
     }
 
-    /// The tables noted since the last call.
-    pub(crate) fn take_unsigned_tables(&self) -> BTreeSet<String> {
-        lock_or_recover(&self.unsigned)
-            .as_mut()
-            .map(std::mem::take)
-            .unwrap_or_default()
+    /// The mark, if a value was stamped with it since the last call.
+    pub(crate) fn take_unsigned_mark(&self) -> Option<String> {
+        let mut unsigned = lock_or_recover(&self.unsigned);
+        let unsigned = unsigned.as_mut()?;
+        std::mem::take(&mut unsigned.used).then(|| unsigned.mark.clone())
     }
 }
 

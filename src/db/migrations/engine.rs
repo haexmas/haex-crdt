@@ -99,7 +99,7 @@ pub fn run_migrations(
 /// given the columns the migration renamed or dropped in synced tables:
 /// the columns it added get their baseline, and
 /// [`crate::Database::apply_migrations`] signs what the migration stamped.
-/// The flag tells whether it is the last pending migration of its journal.
+/// The flag tells whether it is the last pending migration of the consumer.
 pub(crate) type BeforeCommit<'a> =
     dyn Fn(&Transaction<'_>, &[ColumnChange], bool) -> Result<()> + 'a;
 
@@ -236,7 +236,7 @@ fn reconcile_and_apply(
             &content,
             &accepted_historical_digests(name),
             transform_ddl,
-            last_pending == Some(name),
+            journal == MigrationJournal::ConsumerOwned && last_pending == Some(name),
             hooks,
         )? {
             applied += 1;
