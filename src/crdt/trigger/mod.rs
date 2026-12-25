@@ -320,6 +320,21 @@ pub(crate) fn drop_column_triggers(tx: &Transaction, table_name: &str) -> rusqli
     Ok(!triggers.is_empty())
 }
 
+/// The delete trigger `table_name` carries. SQLite keeps it under its first
+/// name when the table is renamed.
+pub(crate) fn delete_trigger_of(
+    conn: &Connection,
+    table_name: &str,
+) -> rusqlite::Result<Option<String>> {
+    let names = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
+        .query_map([table_name], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(names
+        .into_iter()
+        .find(|name| is_crdt_trigger(name) && name.ends_with("_delete")))
+}
+
 /// Drops the delete trigger made for `table_name` under its own name.
 pub(crate) fn drop_own_delete_trigger(tx: &Transaction, table_name: &str) -> rusqlite::Result<()> {
     let trigger = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);

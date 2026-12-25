@@ -267,6 +267,97 @@ fn a_migration_can_replace_the_only_data_column_of_a_composite_key() {
     }
 }
 
+/// Opens a store with a tag, adds `migration` and opens it again.
+fn reopened_with_tag(migration: &'static str) -> (Fixture, crate::Result<Database>) {
+    let mut fx = Fixture::with_source(source(&[TAGS]));
+    write(
+        &Database::open(fx.config.clone()).unwrap(),
+        "INSERT INTO tags (item, tag, note) VALUES ('i', 't', 'n')",
+    );
+    fx.config.migration_source = source(&[TAGS, ("0002_change", migration)]);
+    let reopened = Database::open(fx.config.clone());
+    (fx, reopened)
+}
+
+#[test]
+fn the_new_data_column_may_come_after_other_changes_of_the_table() {
+    let (_fx, db) = reopened_with_tag(
+        "ALTER TABLE tags DROP COLUMN note;\n--> statement-breakpoint\n\
+         ALTER TABLE tags RENAME COLUMN item TO thing;\n--> statement-breakpoint\n\
+         ALTER TABLE tags RENAME TO labels;\n--> statement-breakpoint\n\
+         ALTER TABLE labels ADD COLUMN label TEXT;",
+    );
+    let db = db.expect("the store opens");
+    write(&db, "UPDATE labels SET label = 'l'");
+    // A renamed table is also queued for resend as a whole.
+    let changes = shipped(&db, "labels");
+    assert!(!changes.is_empty());
+    for change in &changes {
+        assert_eq!(change.value, "l");
+        assert!(verifies(change));
+    }
+}
+
+#[test]
+fn a_data_column_made_local_can_be_replaced_in_the_same_migration() {
+    let (_fx, db) = reopened_with_tag(
+        "ALTER TABLE tags RENAME COLUMN note TO note_no_sync;\n--> statement-breakpoint\n\
+         ALTER TABLE tags ADD COLUMN label TEXT;",
+    );
+    let db = db.expect("the store opens");
+    write(&db, "UPDATE tags SET label = 'l', note_no_sync = 'm'");
+    let changes = shipped(&db, "tags");
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].value, "l");
+    assert!(verifies(&changes[0]));
+}
+
+#[test]
+fn a_dropped_table_needs_no_data_column() {
+    let (_fx, db) = reopened_with_tag(
+        "ALTER TABLE tags DROP COLUMN note;\n--> statement-breakpoint\nDROP TABLE tags;",
+    );
+    db.expect("the store opens");
+}
+
+/// The second table takes over the first one's name, and with it the name of
+/// its delete trigger.
+#[test]
+fn a_name_swap_does_not_hide_a_table_left_without_data() {
+    const PAIR: (&str, &str) = (
+        "0001_pair",
+        "CREATE TABLE items (a TEXT NOT NULL, b TEXT NOT NULL, v TEXT, PRIMARY KEY (a, b));\n\
+         --> statement-breakpoint\n\
+         CREATE TABLE other (id TEXT PRIMARY KEY NOT NULL, x TEXT, y TEXT);",
+    );
+    const SWAP: (&str, &str) = (
+        "0002_swap",
+        "ALTER TABLE items RENAME TO kept;\n--> statement-breakpoint\n\
+         ALTER TABLE kept DROP COLUMN v;\n--> statement-breakpoint\n\
+         ALTER TABLE other RENAME TO items;\n--> statement-breakpoint\n\
+         ALTER TABLE items DROP COLUMN x;",
+    );
+    let mut fx = Fixture::with_source(source(&[PAIR]));
+    Database::open(fx.config.clone()).unwrap();
+    fx.config.migration_source = source(&[PAIR, SWAP]);
+    assert!(Database::open(fx.config.clone()).is_err());
+    fx.config.migration_source = source(&[PAIR]);
+    Database::open(fx.config.clone()).expect("the store opens as it was");
+}
+
+#[test]
+fn a_rename_does_not_hide_a_table_left_without_data() {
+    let (mut fx, db) = reopened_with_tag(
+        "ALTER TABLE tags DROP COLUMN note;\n--> statement-breakpoint\n\
+         ALTER TABLE tags RENAME TO labels;",
+    );
+    assert!(db.is_err());
+    // The migration was undone: the store still opens as it was.
+    fx.config.migration_source = source(&[TAGS]);
+    let db = Database::open(fx.config.clone()).expect("the store opens");
+    assert_eq!(shipped(&db, "tags").len(), 1);
+}
+
 #[test]
 fn a_migration_that_leaves_a_composite_key_without_data_is_undone() {
     let growing = GrowingSource::with(&[TAGS]);

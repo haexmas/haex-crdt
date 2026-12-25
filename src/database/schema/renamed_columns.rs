@@ -14,15 +14,15 @@
 //! A dropped column takes both entries and its queued resends with it, so a
 //! column added again under the name starts without them.
 
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 use sqlparser::ast::{AlterTableOperation, Statement};
 
 use super::{baseline_added_columns, crdt_table, main_table, trigger_gate};
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, SIGN_FUNCTION_NAME};
 use crate::crdt::trigger::{
-    drop_column_triggers, drop_own_delete_trigger, get_table_schema, has_misplaced_triggers,
-    has_no_crdt_triggers, is_safe_identifier, setup_triggers_for_table, CrdtSetupError,
+    delete_trigger_of, drop_column_triggers, drop_own_delete_trigger, get_table_schema,
+    has_misplaced_triggers, is_safe_identifier, setup_triggers_for_table, CrdtSetupError,
 };
 use crate::db::core::parse_sql_statements;
 use crate::db::core::parsing::bare_words;
@@ -172,71 +172,89 @@ fn changes_a_column(sql: &str) -> bool {
 
 /// Runs a migration statement that makes `changes` (see
 /// [`column_changes_in`]) and keeps the columns' records and the triggers in
-/// step with it. Returns the table whose triggers have to wait for a later
-/// statement (see [`restore_triggers`]).
+/// step with it. Returns the delete trigger of a table whose other
+/// triggers have to wait (see [`restore_triggers`]), if any.
 pub(crate) fn run_column_changes(
     tx: &Transaction,
     sql: &str,
     changes: &[ColumnChange],
 ) -> Result<Option<String>> {
     // SQLite refuses to drop a column a trigger names.
-    let detached = match changes.iter().find_map(|change| match change {
+    let mut stale = None;
+    if let Some(table) = changes.iter().find_map(|change| match change {
         ColumnChange::Dropped { table, .. } => Some(table),
         ColumnChange::Renamed(_) => None,
     }) {
-        Some(table) => drop_column_triggers(tx, table)
-            .map_err(DatabaseError::from)?
-            .then_some(table),
-        None => None,
-    };
+        if drop_column_triggers(tx, table).map_err(DatabaseError::from)? {
+            stale = delete_trigger_of(tx, table).map_err(DatabaseError::from)?;
+        }
+    }
     tx.execute(sql, [])?;
     for change in changes {
         match change {
-            ColumnChange::Renamed(rename) => complete_rename(tx, rename)?,
+            ColumnChange::Renamed(rename) => {
+                if let Some(trigger) = complete_rename(tx, rename)? {
+                    stale = Some(trigger);
+                }
+            }
             ColumnChange::Dropped { table, column } => {
                 drop_column_records(tx, table, std::slice::from_ref(column))?;
             }
         }
     }
-    match detached {
-        Some(table) if !restore_triggers(tx, table)? => Ok(Some(table.clone())),
-        _ => Ok(None),
+    match stale {
+        Some(delete_trigger) => restore_triggers(tx, delete_trigger),
+        None => Ok(None),
     }
 }
 
-/// Sets up again the triggers a dropped column detached from `table`.
-/// Returns false when the table has no synced data column left: a later
-/// statement of the migration may still add one, and the migration's end
-/// refuses the table otherwise.
-pub(crate) fn restore_triggers(tx: &Transaction, table: &str) -> Result<bool> {
-    let misplaced = has_misplaced_triggers(tx, table).map_err(DatabaseError::from)?;
-    match setup_triggers_for_table(tx, table, true) {
-        Err(CrdtSetupError::MissingMembershipColumn { .. }) => return Ok(false),
+/// Sets up again the triggers of the table that carries `delete_trigger`,
+/// after a statement changed its columns. A table without a synced data
+/// column waits: a later statement of the migration may add one, and the
+/// migration's end refuses the table otherwise. Returns the delete trigger
+/// of a table that waits: it stays and follows the table through a rename.
+pub(crate) fn restore_triggers(tx: &Transaction, delete_trigger: String) -> Result<Option<String>> {
+    let table = tx
+        .query_row(
+            "SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' AND name = ?1",
+            [&delete_trigger],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(DatabaseError::from)?;
+    // Without the trigger the migration dropped the table.
+    let Some(table) = table else {
+        return Ok(None);
+    };
+    let misplaced = has_misplaced_triggers(tx, &table).map_err(DatabaseError::from)?;
+    match setup_triggers_for_table(tx, &table, true) {
+        Err(CrdtSetupError::MissingMembershipColumn { .. }) => {
+            drop_column_triggers(tx, &table).map_err(DatabaseError::from)?;
+            return Ok(Some(delete_trigger));
+        }
         done => done.map_err(DatabaseError::from)?,
     };
     // A renamed table still logs its deletes through the old trigger, which
     // also tells the migration's end that it was renamed.
     if misplaced {
-        drop_own_delete_trigger(tx, table).map_err(DatabaseError::from)?;
+        drop_own_delete_trigger(tx, &table).map_err(DatabaseError::from)?;
     }
-    Ok(true)
+    Ok(None)
 }
 
-/// Moves the records of a rename that ran (see [`move_renamed_columns`]) and
-/// sets the table's triggers up again at once, when it has its own, so a
-/// later statement of the same migration stamps the column under its new
-/// name. A table that still carries the triggers of an earlier name keeps
-/// them: they tell the migration's end that it was renamed, which signs it
-/// again as a whole.
-fn complete_rename(tx: &Transaction, rename: &ColumnRename) -> Result<()> {
+/// Moves the records of a rename that ran (see [`move_renamed_columns`]).
+/// Returns the delete trigger of a table that has its own triggers: they are
+/// set up again at once, so a later statement of the same migration stamps
+/// the column under its new name. A table that still carries the triggers of
+/// an earlier name keeps them: they tell the migration's end that it was
+/// renamed, which signs it again as a whole.
+fn complete_rename(tx: &Transaction, rename: &ColumnRename) -> Result<Option<String>> {
     let pair = [(rename.old.clone(), rename.new.clone())];
     move_renamed_columns(tx, &rename.table, &pair)?;
-    let own_triggers = !has_no_crdt_triggers(tx, &rename.table).map_err(DatabaseError::from)?
-        && !has_misplaced_triggers(tx, &rename.table).map_err(DatabaseError::from)?;
-    if own_triggers {
-        setup_triggers_for_table(tx, &rename.table, true).map_err(DatabaseError::from)?;
+    if has_misplaced_triggers(tx, &rename.table).map_err(DatabaseError::from)? {
+        return Ok(None);
     }
-    Ok(())
+    Ok(delete_trigger_of(tx, &rename.table).map_err(DatabaseError::from)?)
 }
 
 /// Removes the records and queued resends of columns `table` no longer has.
