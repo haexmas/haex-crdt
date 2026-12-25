@@ -12,7 +12,7 @@
       "com.github.haexmas.atoms.git-workflow/pr-required-for-main": "1625384115901ebcae65f4434d47fe9b5db64f439be3f84e15cc79cb0a93bb6d",
       "com.github.haexmas.atoms.git-workflow/switch-github-account-on-permission-failure": "ff6403797d23cfc248ea8b1cb9bee53f72d2c1a62a9e2e070ed9d12b3d9e0aed",
       "com.github.haexmas.atoms.graphify-first-authoring/graphify-context-map": "d67c5cbe9adc0cc9c4e11e0aa574020c93c162e61bc3beb2595952384f63286b",
-      "com.github.haexmas.atoms.graphify-first-authoring/graphify-first-authoring": "92b094d18fd0daec57b8dfa9f9ddbb5dc498e801a852391f31d879732b41a39c",
+      "com.github.haexmas.atoms.graphify-first-authoring/graphify-first-authoring": "619a75e9bb5e19f5b39ebf5b17b1f595874c7ae73a0f6aefc15eaf3b82526709",
       "com.github.haexmas.atoms.harness-governance/constitution-enforcement-tooling": "da43d464f06fb52b5723c934c5403942d3be9eb67013f3a60b3cb3d0bf995687",
       "com.github.haexmas.atoms.harness-governance/constitution-supersedes-spec-preferences": "86fa12b8463d14391a22b6bc55630b609bde24425cd6126154c07693c3931544",
       "com.github.haexmas.atoms.harness-governance/cross-repo-refs-pin-immutable-revisions": "b606f655c3175223825642f003fc83f62186b53b258658f02338f0ab63cf5fde",
@@ -28,7 +28,7 @@
       "com.github.haexmas.atoms.review-discipline/review-blocking-is-advice": "1ae6ef0c6707cac14fb8182bb91acaabc8ce886af6565212f1c18b3c2f785731",
       "com.github.haexmas.atoms.review-discipline/review-confidence-and-severity": "ed622c520a6d9c8fbf319d9cf9e3ee610b7f07733c1c9cebf8df7c08550eb8d9",
       "com.github.haexmas.atoms.review-discipline/review-findings-are-threads": "4fbe0bed6e94209e48adf8c99409387568dbb0fc2a2d87974a5bda0423ab6e83",
-      "com.github.haexmas.atoms.review-discipline/review-findings-ledger": "19c45cdf0f4613816e2626dfcccdfa53156555952f3028900d66c94168567b9b",
+      "com.github.haexmas.atoms.review-discipline/review-findings-ledger": "acfb53c30687e69dfddd6db32dc96a70e0886bfbb067613c433037d7a8ed4356",
       "com.github.haexmas.atoms.review-discipline/review-input-is-untrusted-data": "2066767c45f47966b212abb07b8a61202c379671b6f51d94d8024c7c4a1f06ce",
       "com.github.haexmas.atoms.review-discipline/review-pins-the-commit": "a32e252f72f890aa35b5fe8fe9ccc0f8851e851cb02de4cc90abc20cfbe2a958",
       "com.github.haexmas.atoms.review-discipline/review-position-is-derived": "2b1316f5cd79975bae409454a5b3596e6f69eb69ee96a5c5e5890ca335fa5e12",
@@ -88,6 +88,38 @@
           "scoped_id": "com.github.haexmas.atoms.review-discipline/review-blocking-is-advice",
           "text_hash": "c88d15d46160b03d098d2d3e823ebedaae8ebb6cd598db566faccc559d8e2612",
           "text": "A posted finding **MAY** say that the reviewer thinks it should be fixed before merge (\"blocking\") or that it can wait (\"non-blocking\"), and a finding of severity 1 or 2 is blocking unless the reviewer says why not. That is the reviewer's opinion, and the posted words say so (\"in my assessment this should be fixed before merge, but it is your call\"), never as an order (\"this must be fixed\") and never as a condition for approval. The author decides how to treat it, including to disagree, and the posted words leave that decision to the author; the ledger enforces nothing. A review **MUST NOT** approve, request changes or otherwise set the verdict of the pull request or merge request, unless the operator asks for it."
+        }
+      ]
+    },
+    {
+      "kind": "duplicate",
+      "summary": "Both passages give the same posting rules for recurring findings: a still-open finding is posted only when it has no linked thread, and a reopened finding gets a new thread.",
+      "passages": [
+        {
+          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-findings-are-threads",
+          "text_hash": "662d4b98af8f06af0650d9270d30a8b4a946a5e14dac13315c5d5ee7717b108e",
+          "text": "Every review finding that is posted **MUST** be its own resolvable thread on the pull request or merge request, so the author can answer and resolve each one and the platform shows which are handled. A review of several findings is several threads, never one comment that lists them; a plain comment, which cannot be resolved, is not a review finding; and a finding is never posted on the ticket or work item, not as a copy or as a summary. On GitLab a thread is a discussion (`POST projects/:id/merge_requests/:iid/discussions`, or a draft note per finding published with `\u2026/draft_notes/bulk_publish`), never `glab mr note` or the notes endpoint. On GitHub it is an inline comment of a pull request review. After posting, check that each finding is a resolvable thread. Findings `record` returns as `new` or `reopened` get a thread, as does a `still_open` finding whose `thread` is null; a `still_open` finding with a linked thread is not posted again. A reopened finding gets a new thread because its earlier thread belongs to the prior report. Each posted finding is linked to its thread with `link`, and before the next review the state of the linked threads goes to `threads`, so a thread the author resolved settles its finding. The posted text refers to other findings by content (\"the same call as above\"), never by ledger id, because the ids mean nothing to the author."
+        },
+        {
+          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-findings-ledger",
+          "text_hash": "aa1cada7fea5cc759dc66b6aec258cb84bd41a7894a3388dfb00cb8a532d4692",
+          "text": "2. Review as usual, then hand every finding to `record --reviewed <sha>` as JSON, each with a stable `key` (a short kebab-case name for the problem, unique among the findings of the branch and never reused for another problem) and the verbatim source lines it concerns as `anchor` (no diff markers). The `key` identifies the finding; the `anchor` only says where its code is, and different findings may share one. An anchor must match exactly one place in its file: when `record` refuses one for matching multiple locations, add more surrounding lines. A source file that exists in the checkout must be tracked; untracked files are not review input. A finding about deleted code uses the old-side source lines and sets `removed_code`; when the same lines still stand elsewhere in the file, add the old lines around the deletion until the anchor is found nowhere in it; every other anchor must be found in its file. The ledger decides what is new, what is still open, what is a regression (a fixed finding that fires again) and what is suppressed (rejected); report from its answer, not from your own list. A `still_open` finding without a linked thread may be posted when the operator has asked for posting; one that has a thread is not posted again. A finding that comes back as a regression has lost its old thread link: post it in a new thread, so the earlier resolution cannot dismiss it, and let a resolved thread settle only the finding currently linked to it; when `threads` lists a finding as `ambiguous` (the code proves neither outcome: the anchor is no longer unique, the file is gone, removed code is still absent, or an older entry lost its anchor), inspect the code: use `fix` if the defect is gone, otherwise leave it open for a person to `reject`, and do not post it again. Lead with the new findings and the regressions, list the still open ones in one line each without repeating their text, and give only a count for what was fixed or suppressed."
+        }
+      ]
+    },
+    {
+      "kind": "duplicate",
+      "summary": "Both passages say that a missing or changed anchor does not by itself prove a finding is fixed and that the defect itself must be inspected.",
+      "passages": [
+        {
+          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-findings-ledger",
+          "text_hash": "6495bad3bcd610a622338b42efe26afc5ff3e1786dbb1cda81d5b42955f3f6df",
+          "text": "3. A finding is rejected only by a person: the operator or the author, with a reason through `reject`, or by resolving its thread. The reviewer **MUST NOT** reject a finding on its own, mark one fixed without checking the defect, or edit the ledger file by hand. When the author says a finding is fixed, inspect the code and use `fix` only after verifying the defect is gone; a missing or changed anchor alone is not evidence that it is fixed. When the defect remains, say so and keep it open."
+        },
+        {
+          "scoped_id": "com.github.haexmas.atoms.review-discipline/review-pins-the-commit",
+          "text_hash": "c8c89a1aab3b0ec66c90c3ab7b34dd4674663baca60410c0ba57eb0228792d9d",
+          "text": "A review **MUST** be made against one named commit: the reviewer states its SHA, checks that the working tree is clean (untracked files count), and passes the SHA to `record --reviewed`. When the branch moved during the review, the findings are not recorded; the review starts again from the new head. The ledger refuses a dirty working tree and a head that differs from the reviewed commit, and a reviewer **MUST NOT** work around either with `--allow-dirty` unless the operator asks for a review of uncommitted changes. What is reviewed is the branch's own work: after fetching, the base is the remote-tracked ref, never a local branch that may be stale, and on a branch stacked on another unmerged branch the range starts at the first commit of this branch, not at the target branch, so findings about the other branch's commits are not raised here. A missing or changed finding anchor is only a cue to inspect the defect; it does not by itself prove that the finding is fixed."
         }
       ]
     }

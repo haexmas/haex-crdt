@@ -31,3 +31,13 @@ $ARGUMENTS
 4. **Repair `tasks.md`** where a check fails, in its own format, and list what
    changed. When the failure shows that the decision itself is wrong, stop for
    the operator instead.
+
+5. **Mark a list that is not ready.** Whenever a step above stops, first write
+   this line directly below the title of `tasks.md`, so that no later session
+   implements the tasks or turns them into issues:
+
+   ```text
+   > **BLOCKED**: the Reuse check is open (<reason>). Do not implement or export these tasks.
+   ```
+
+   Remove the line once every check passes.

@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: reuse
   name: "Reuse Before Planning"
-  version: "0.2.1"
+  version: "0.2.2"
   description: "Makes every plan name the existing code it reuses, extends or adds"
   author: haexmas
   repository: https://github.com/haexmas/atoms

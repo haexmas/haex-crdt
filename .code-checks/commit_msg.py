@@ -38,6 +38,8 @@ _GENERATED_ATTRIBUTION = re.compile(
 )
 # Git prefixes the verbose-commit scissors line with core.commentChar/commentString.
 _SCISSORS = " ------------------------ >8 ------------------------"
+# The prefixes Git tries for ``core.commentChar=auto``, in its order.
+_AUTO_PREFIXES = "#;@!$%^&|:"
 
 # Conventional Commits v1.0.0 with the standard types: ``type(scope)!: description``.
 _HEADER = re.compile(
@@ -81,16 +83,21 @@ def _auto_comment(message: str) -> str:
 
     The template ends the edited message, or stands above the scissors line of a verbose
     one. A trailing block counts as the template only with three lines or more and a bare
-    prefix line among them, which Git writes and prose rarely does. Empty otherwise.
+    prefix line among them, which Git writes and prose rarely does; and only with a prefix
+    Git had a reason to pick: it takes the first one that starts no line of the message, so
+    every earlier one has to start a line. Empty otherwise.
     """
-    scissors = re.search(rf"(?m)^([#;@!$%^&|:]){re.escape(_SCISSORS)}[ \t]*$", message)
+    scissors = re.search(rf"(?m)^([{_AUTO_PREFIXES}]){re.escape(_SCISSORS)}[ \t]*$", message)
     if scissors:
         return scissors[1]
     lines = message.rstrip().splitlines()
-    last = re.match(r"([#;@!$%^&|:])(?:[ \t]|$)", lines[-1]) if lines else None
+    last = re.match(rf"([{_AUTO_PREFIXES}])(?:[ \t]|$)", lines[-1]) if lines else None
     if not last:
         return ""
     prefix = last[1]
+    starts = {line[:1] for line in lines}
+    if not starts.issuperset(_AUTO_PREFIXES[: _AUTO_PREFIXES.index(prefix)]):
+        return ""
     block = []
     for line in reversed(lines):
         if not line.startswith(prefix):

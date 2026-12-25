@@ -10,12 +10,20 @@ import io
 import re
 import tokenize
 
-# Comments and string literals: test code quoted in one is not test code.
+# A replacement field of an f-string or t-string, with one level of fields nested in it:
+# since Python 3.12 the quotes in it do not close the string.
+_FIELD = rb"\{\{|\{(?:[^{}]|\{[^{}]*\})*\}"
+# Comments and string literals: test code quoted in one is not test code. A formatted
+# string whose fields do not pair up is read like any other string.
 _PY_NOT_CODE = re.compile(
-    rb'''#[^\n]*|"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*"""'''
+    rb"#[^\n]*"
+    rb'''|(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])"""(?:%(field)s|\\[\s\S]|[^"\\{]|"(?!""))*"""'''
+    rb"""|(?<!\w)(?:[fFtT][rR]?|[rR][fFtT])'''(?:%(field)s|\\[\s\S]|[^'\\{]|'(?!''))*'''"""
+    rb'''|"""[^"\\]*(?:(?:\\[\s\S]|"(?!""))[^"\\]*)*"""'''
     rb"""|'''[^'\\]*(?:(?:\\[\s\S]|'(?!''))[^'\\]*)*'''"""
-    rb'''|"[^"\\\n]*(?:\\[\s\S][^"\\\n]*)*"'''
-    rb"""|'[^'\\\n]*(?:\\[\s\S][^'\\\n]*)*'"""
+    rb'''|"[^"\\\n]*(?:\\(?:\r\n|[\s\S])[^"\\\n]*)*"'''
+    rb"""|'[^'\\\n]*(?:\\(?:\r\n|[\s\S])[^'\\\n]*)*'"""
+    % {b"field": _FIELD}
 )
 
 
