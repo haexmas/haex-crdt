@@ -8,9 +8,11 @@ use std::sync::Arc;
 use serde_json::Value as JsonValue;
 
 use super::super::*;
+use super::held_support::GrowingSource;
 use super::resend_support::verifies;
 use super::sign_upgrade::raw;
 use super::{source, Fixture};
+use crate::crdt::columns::COLUMN_SIGS_COLUMN;
 use crate::crdt::trigger::{CrdtSetupError, UniqueIndexReason};
 use crate::db::error::DatabaseError;
 use crate::device_id::DatabaseBootstrap;
@@ -232,4 +234,106 @@ fn a_column_is_added_to_a_table_a_later_migration_repairs() {
     let slug = changes.iter().find(|c| c.column_name == "slug").unwrap();
     assert_eq!(slug.value, "s");
     assert!(verifies(slug));
+}
+
+#[test]
+fn a_value_that_was_unsigned_before_the_migration_stays_unsigned() {
+    let fx = old_store();
+    // An apply policy may keep a value without its signature.
+    raw(&fx)
+        .execute_batch(&format!(
+            "UPDATE {TABLE_CRDT_CONFIGS} SET value = '0' WHERE key = 'triggers_enabled';\
+             UPDATE items SET {COLUMN_SIGS_COLUMN} = '{{}}';\
+             UPDATE {TABLE_CRDT_CONFIGS} SET value = '1' WHERE key = 'triggers_enabled';"
+        ))
+        .unwrap();
+
+    let db = Database::open(late_key(&fx, &[ITEMS, ADD_SLUG], true)).unwrap();
+
+    let signed: String = db
+        .with_locked_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    &format!(
+                        "SELECT group_concat(key) FROM items, json_each({COLUMN_SIGS_COLUMN}) \
+                         WHERE length(value) > 0"
+                    ),
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap())
+        })
+        .unwrap();
+    assert_eq!(signed, "slug");
+}
+
+#[test]
+fn a_scan_refuses_a_value_whose_signature_is_still_to_come() {
+    let fx = old_store();
+    let migrations = [ITEMS, FILL_TITLE];
+    Database::open(late_key(&fx, &migrations, false))
+        .err()
+        .expect("the values cannot be signed without the key");
+
+    let device = fx.device.to_string();
+    let err = crate::crdt::scanner::scan_table_for_local_changes(
+        &raw(&fx),
+        "items",
+        None,
+        &device,
+        ScanFilters::default(),
+    )
+    .unwrap_err();
+
+    assert!(
+        matches!(err, DatabaseError::UnsignedColumn { .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_migration_of_an_open_that_writes_an_unsignable_value_is_rolled_back() {
+    const REAL: (&str, &str) = (
+        "0001_items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, size REAL);",
+    );
+    const INFINITE: (&str, &str) = ("0002_infinite", "UPDATE items SET size = 9e999;");
+    let mut fx = Fixture::with_source(source(&[REAL]));
+    Database::open(fx.config.clone())
+        .unwrap()
+        .write(|tx| tx.execute("INSERT INTO items (id, size) VALUES ('r1', 1.5)", &[]))
+        .unwrap();
+    fx.config.migration_source = source(&[REAL, INFINITE]);
+
+    Database::open(fx.config.clone())
+        .err()
+        .expect("no signature covers an infinite value");
+
+    fx.config.migration_source = source(&[REAL]);
+    let db = Database::open(fx.config.clone()).expect("the migration left nothing behind");
+    let changes = db
+        .scan_table_for_local_changes("items", None, ScanFilters::default())
+        .unwrap();
+    assert_eq!(
+        changes
+            .iter()
+            .find(|c| c.column_name == "size")
+            .unwrap()
+            .value,
+        1.5
+    );
+}
+
+#[test]
+fn an_open_store_commits_no_migration_that_breaks_the_rules_for_a_later_one_to_repair() {
+    let growing = GrowingSource::with(&[TAGS]);
+    let fx = Fixture::with_source(growing.clone());
+    let db = Database::open(fx.config.clone()).unwrap();
+    growing.add(INLINE_UNIQUE.0, INLINE_UNIQUE.1);
+    growing.add("0003_broken", "INSERT INTO missing VALUES (1);");
+
+    db.apply_migrations().expect_err("refused");
+
+    let sql = "SELECT count(*) FROM sqlite_master WHERE name = 'tags' AND sql LIKE '%UNIQUE%'";
+    assert_eq!(db.with_locked_conn(|conn| Ok(count(conn, sql))).unwrap(), 0);
 }

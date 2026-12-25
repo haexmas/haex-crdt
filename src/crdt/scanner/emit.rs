@@ -9,6 +9,7 @@ use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP
 use crate::crdt::hlc::{hlc_is_from_node, hlc_is_newer};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::ColumnChange;
+use crate::crdt::sign::SIGNATURE_TO_COME;
 use crate::crdt::trigger::ColumnInfo;
 use crate::db::core::convert_value_ref_to_json;
 use crate::db::error::DatabaseError;
@@ -163,7 +164,7 @@ impl<'a> StoredRow<'a> {
         delivered_at: Option<String>,
     ) -> Result<ColumnChange, DatabaseError> {
         let sig = match self.signatures.get(column) {
-            Some(sig) if !sig.is_null() => sig.clone(),
+            Some(sig) if !sig.is_null() && sig.as_str() != Some(SIGNATURE_TO_COME) => sig.clone(),
             _ => {
                 return Err(DatabaseError::UnsignedColumn {
                     table: self.table_name.to_string(),

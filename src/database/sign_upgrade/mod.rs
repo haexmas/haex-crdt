@@ -189,10 +189,10 @@ enum Values {
     /// A value without an HLC of its own, such as a former key column, is
     /// given its row's HLC first (see [`rows::read_rows`]).
     Unverified,
-    /// The values without a signature: what a migration of an open stamped
-    /// (see [`unsigned`]). The migration queued what peers have to receive
+    /// The values marked as still to be signed: what a migration of an open
+    /// stamped (see [`unsigned`]). The migration queued what peers have to receive
     /// again, so these are not queued.
-    Missing,
+    ToCome,
     /// The values whose stored signature the provider answers `Invalid`: what a
     /// consumer's changed provider no longer accepts (spec 010). An unknown
     /// signer and a value without a signature are left as they are.
@@ -254,11 +254,11 @@ fn sign_batch(
     let rows = match values {
         Values::All => rows,
         Values::Unverified => unverified(table, provider, rows),
-        Values::Missing => unsigned::without_signature(rows),
+        Values::ToCome => unsigned::left_unsigned(rows),
         Values::Rejected => resign::rejected(table, provider, rows),
         Values::NegativeZero => zero::signed_with_sign(table, provider, rows)?,
     };
-    let queue = values != Values::Missing;
+    let queue = values != Values::ToCome;
     let signed = sign_rows(tx, table, hlc, provider, rows, queue)?;
     Ok(Batch {
         signed,

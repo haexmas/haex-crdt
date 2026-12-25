@@ -60,7 +60,6 @@ pub(super) fn run_on_open(
 /// which ends with the first commit, and in their triggers after that.
 pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result<MigrationReport> {
     let _signing = inner.context.defer_signing();
-    let changed_tables = RefCell::new(HashSet::new());
     let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
     run_migrations_with(
         conn,
@@ -77,12 +76,12 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                 }
                 ColumnChange::TableRenamed { .. } => {}
             },
-            before_commit: &|tx, changes, last| {
+            before_commit: &|tx, changes, _| {
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
                 resend::assign_deliveries(tx, &inner.hlc)?;
-                let mut to_check = changed_tables.borrow_mut();
+                let mut to_check = HashSet::new();
                 sign_schema_changes(
                     inner,
                     tx,
@@ -91,9 +90,9 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                     changes,
                     &mut to_check,
                 )?;
-                if last {
-                    check_changed_tables(tx, &current_schema, &to_check)?;
-                }
+                // Every migration, not only the last: the handle stays in use
+                // when a later one fails.
+                check_changed_tables(tx, &current_schema, &to_check)?;
                 inner.context.remove_pending_for_missing_tables(tx)?;
                 sign_pending(tx, &inner.context, inner.signature_provider.as_ref()).map(|_| {
                     *previous_schema.borrow_mut() = current_schema;
@@ -179,8 +178,8 @@ fn baseline_new_columns<'a>(
 }
 
 /// Checks the tables of `to_check` that still exist against the rules of
-/// synced tables. Runs in the last pending migration: an earlier one may
-/// leave a table for a later one to finish.
+/// synced tables. An open runs it in the last pending migration only: an
+/// earlier one may leave a table for a later one to finish.
 fn check_changed_tables(
     tx: &Transaction<'_>,
     current: &SyncedColumns,

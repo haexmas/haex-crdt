@@ -5,6 +5,11 @@ pub(crate) mod json;
 pub(crate) mod pending;
 pub(crate) mod udf;
 
+/// What a migration of an open stores in place of a signature. The open signs
+/// these values after the bootstrap hook; until then a scan refuses them like
+/// values without a signature. No provider may return an empty signature.
+pub(crate) const SIGNATURE_TO_COME: &str = "";
+
 /// Measurement only (feature `test-support`): while set, local writes sign
 /// nothing, so a cost test can time the same write with and without the
 /// crate's signing (spec 003, SC-005). A store written this way cannot be
