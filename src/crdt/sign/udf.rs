@@ -2,9 +2,11 @@
 //! SQL function the CRDT triggers call for every column they stamp.
 //!
 //! In a deferred transaction it records the column as pending and returns
-//! NULL; the crate signs it before `COMMIT`. Otherwise it signs at once and
-//! returns the signature as lowercase hex. Either way the trigger replaces
-//! the column's old signature with the result, so a NULL removes it.
+//! NULL; the crate signs it before `COMMIT`. In a migration of an open it
+//! returns a mark ([`super::UNSIGNED_MARK_PREFIX`]); the open signs it later.
+//! Otherwise it signs at once and returns the signature as lowercase hex.
+//! Either way the trigger replaces the column's old signature with the
+//! result, so a NULL removes it.
 
 use std::sync::Arc;
 
@@ -76,6 +78,15 @@ fn sign_column_call(
         pk.push((text(i)?, ctx.get_raw(i + 1)));
     }
     let (table, column) = (text(0)?, text(1)?);
+    if let Some(mark) = context.unsigned_mark() {
+        // A value no signature can cover fails its migration, not the open
+        // that signs it later, which would fail every time.
+        for (_, value) in &pk {
+            convert_value_ref_to_json(*value)?;
+        }
+        convert_value_ref_to_json(ctx.get_raw(3))?;
+        return Ok(Some(mark));
+    }
     let hlc = ctx.get_raw(2).as_str().ok();
     if context.record_stamp_if_deferred(table, column, hlc, &pk)? {
         return Ok(None);

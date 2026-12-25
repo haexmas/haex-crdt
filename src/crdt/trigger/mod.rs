@@ -452,8 +452,8 @@ pub(crate) use sql::row_hlcs_json;
 
 pub(crate) use key_rules::{check_primary_key, check_unique_indexes};
 pub(crate) use misplaced::{
-    check_renamed_table, delete_trigger_of, drop_misplaced_triggers, has_misplaced_triggers,
-    recreate_misplaced_column_triggers, renew_update_triggers, retarget_triggers,
+    check_synced_table, delete_trigger_of, drop_misplaced_triggers, has_misplaced_triggers,
+    recreate_misplaced_column_triggers, renew_triggers, renew_update_triggers, retarget_triggers,
 };
 use sql::{
     drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,

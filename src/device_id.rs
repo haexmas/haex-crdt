@@ -25,6 +25,9 @@ use crate::error::Result;
 ///   installation-scoped UUID, mint one, and fsync it). The crate does not
 ///   observe that I/O; it only observes the returned UUID and any writes
 ///   committed inside the transaction.
+/// - Load the key the signature provider signs with. While a store opens, the
+///   crate asks the provider for no signature before this hook has run: what
+///   the migrations stamp is signed afterwards.
 ///
 /// # What the hook MUST NOT do
 ///

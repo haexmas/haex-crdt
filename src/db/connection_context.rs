@@ -12,6 +12,7 @@
 
 use crate::crdt::hlc::{HlcError, HlcService};
 use crate::crdt::sign::pending::{PendingRow, SigningState};
+use crate::crdt::sign::UNSIGNED_MARK_PREFIX;
 use crate::db::error::DatabaseError;
 use rusqlite::Connection;
 use std::collections::BTreeSet;
@@ -30,6 +31,9 @@ pub struct ConnectionContext {
     changed_tables: Arc<Mutex<BTreeSet<String>>>,
     observer: Arc<Mutex<Option<ChangeObserver>>>,
     signing: Arc<Mutex<SigningState>>,
+    /// What stands in for a signature while the migrations of an open run;
+    /// `None` outside of that.
+    unsigned: Arc<Mutex<Option<UnsignedMark>>>,
 }
 
 impl ConnectionContext {
@@ -40,6 +44,7 @@ impl ConnectionContext {
             changed_tables: Arc::new(Mutex::new(BTreeSet::new())),
             observer: Arc::new(Mutex::new(None)),
             signing: Arc::new(Mutex::new(SigningState::default())),
+            unsigned: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -292,6 +297,66 @@ impl ConnectionContext {
             Ok(mut state) => state.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+    }
+}
+
+/// What stands in for the signatures an open cannot make yet.
+struct UnsignedMark {
+    mark: String,
+    /// Whether a value was stamped with it since the last
+    /// [`ConnectionContext::take_unsigned_mark`].
+    used: bool,
+}
+
+impl ConnectionContext {
+    /// Stamps columns with a mark in place of a signature until the returned
+    /// guard drops. The migrations of an open run before the consumer's
+    /// bootstrap hook, which may load the signing key. Every migration
+    /// records the mark from [`Self::take_unsigned_mark`] before it commits,
+    /// and the open signs the marked values after the hook. The mark is new
+    /// for every call, so no value from elsewhere carries it.
+    pub(crate) fn leave_unsigned(&self) -> LeftUnsigned {
+        *lock_or_recover(&self.unsigned) = Some(UnsignedMark {
+            mark: format!("{UNSIGNED_MARK_PREFIX}{}", uuid::Uuid::new_v4()),
+            used: false,
+        });
+        LeftUnsigned {
+            context: self.clone(),
+        }
+    }
+
+    /// The mark to store in place of a signature while columns are left
+    /// unsigned.
+    pub(crate) fn unsigned_mark(&self) -> Option<String> {
+        lock_or_recover(&self.unsigned).as_mut().map(|unsigned| {
+            unsigned.used = true;
+            unsigned.mark.clone()
+        })
+    }
+
+    /// The mark, if a value was stamped with it since the last call.
+    pub(crate) fn take_unsigned_mark(&self) -> Option<String> {
+        let mut unsigned = lock_or_recover(&self.unsigned);
+        let unsigned = unsigned.as_mut()?;
+        std::mem::take(&mut unsigned.used).then(|| unsigned.mark.clone())
+    }
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps the connection from signing; see [`ConnectionContext::leave_unsigned`].
+#[must_use = "columns are signed again when the guard drops"]
+pub(crate) struct LeftUnsigned {
+    context: ConnectionContext,
+}
+
+impl Drop for LeftUnsigned {
+    fn drop(&mut self) {
+        *lock_or_recover(&self.context.unsigned) = None;
     }
 }
 
