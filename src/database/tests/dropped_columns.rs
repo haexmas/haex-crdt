@@ -7,6 +7,7 @@ use super::held_support::GrowingSource;
 use super::renamed_columns::{hlcs, schema, shipped};
 use super::resend_support::{verifies, write};
 use super::{source, Fixture};
+use crate::crdt::columns::DELETED_ROWS_TABLE;
 use crate::table_names::TABLE_RESEND;
 
 const ITEMS: (&str, &str) = (
@@ -370,4 +371,89 @@ fn a_migration_that_leaves_a_composite_key_without_data_is_undone() {
     let error = db.apply_migrations().unwrap_err().to_string();
     assert!(error.contains("tags"), "{error}");
     assert_eq!(shipped(&db, "tags").len(), 1);
+}
+
+/// A column added in the migration that renames its table is new all the
+/// same, also under a name the migration freed before or after the rename.
+#[test]
+fn a_column_added_in_the_migration_that_renames_its_table_ships() {
+    for migration in [
+        "ALTER TABLE items RENAME TO things;\n--> statement-breakpoint\n\
+         ALTER TABLE things DROP COLUMN extra;\n--> statement-breakpoint\n\
+         ALTER TABLE things ADD COLUMN extra TEXT DEFAULT 'draft';\n--> statement-breakpoint\n\
+         UPDATE things SET extra = 'filled';",
+        "ALTER TABLE items DROP COLUMN extra;\n--> statement-breakpoint\n\
+         ALTER TABLE items RENAME TO things;\n--> statement-breakpoint\n\
+         ALTER TABLE things ADD COLUMN extra TEXT DEFAULT 'draft';\n--> statement-breakpoint\n\
+         UPDATE things SET extra = 'filled';",
+    ] {
+        let mut fx = Fixture::with_source(source(&[ITEMS]));
+        write(&Database::open(fx.config.clone()).unwrap(), INSERT);
+        fx.config.migration_source = source(&[ITEMS, ("0002_change", migration)]);
+        let reopened = Database::open(fx.config.clone()).unwrap();
+
+        let growing = GrowingSource::with(&[ITEMS]);
+        let migrated = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+        write(&migrated, INSERT);
+        growing.add("0002_change", migration);
+        migrated.apply_migrations().unwrap();
+
+        for (path, db) in [("open", reopened), ("apply_migrations", migrated)] {
+            let extra: Vec<_> = shipped(&db, "things")
+                .into_iter()
+                .filter(|change| change.column_name == "extra")
+                .collect();
+            assert!(!extra.is_empty(), "{path}: {migration}");
+            for change in &extra {
+                assert_eq!(change.value, "filled", "{path}");
+                assert_eq!(
+                    change.hlc_timestamp, "0/1",
+                    "{path}: no write of this store"
+                );
+                assert!(verifies(change), "{path}");
+            }
+        }
+    }
+}
+
+#[test]
+fn dropping_a_column_after_a_name_swap_leaves_the_other_tables_triggers() {
+    const THINGS: (&str, &str) = (
+        "0002_things",
+        "CREATE TABLE things (id TEXT PRIMARY KEY NOT NULL, body TEXT, extra TEXT);",
+    );
+    const SWAP: (&str, &str) = (
+        "0003_swap",
+        "ALTER TABLE items RENAME TO other;\n--> statement-breakpoint\n\
+         ALTER TABLE things RENAME TO items;\n--> statement-breakpoint\n\
+         ALTER TABLE other RENAME TO things;\n--> statement-breakpoint\n\
+         ALTER TABLE things DROP COLUMN extra;\n--> statement-breakpoint\n\
+         DELETE FROM items;",
+    );
+    let mut fx = Fixture::with_source(source(&[ITEMS, THINGS]));
+    let db = Database::open(fx.config.clone()).unwrap();
+    write(&db, INSERT);
+    write(&db, "INSERT INTO things (id, body) VALUES ('t', 'b')");
+    drop(db);
+    fx.config.migration_source = source(&[ITEMS, THINGS, SWAP]);
+    let db = Database::open(fx.config.clone()).unwrap();
+
+    let deletes: i64 = db
+        .with_locked_conn(|conn| {
+            Ok(conn.query_row(
+                &format!("SELECT COUNT(*) FROM {}", DELETED_ROWS_TABLE),
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(deletes, 1);
+    // Both tables work under their new names.
+    write(&db, "UPDATE things SET body = 'new'");
+    write(&db, "INSERT INTO items (id, body) VALUES ('n', 'b')");
+    for table in ["items", "things"] {
+        let changes = shipped(&db, table);
+        assert!(!changes.is_empty(), "{table}");
+        assert!(changes.iter().all(verifies), "{table}");
+    }
 }

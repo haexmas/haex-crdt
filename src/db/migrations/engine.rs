@@ -394,7 +394,7 @@ fn execute_statements(
         here.iter().for_each(hooks.changed);
         changes.extend(here);
     }
-    // Every table, since tables that swap names can take each other's trigger.
+    // Every table, so that the check does not depend on a trigger still there.
     if any_waited {
         for table in discover_crdt_tables(tx)? {
             let columns = get_table_schema(tx, &table).map_err(DatabaseError::from)?;

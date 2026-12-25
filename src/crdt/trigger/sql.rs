@@ -1,6 +1,6 @@
 //! The SQL of the CRDT triggers [`super::setup_triggers_for_table`] installs.
 
-use super::{DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL};
+use super::DELETE_TRIGGER_TPL;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME,
     HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME, UUID_FUNCTION_NAME,
@@ -10,12 +10,11 @@ use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_RESE
 
 /// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
 pub(super) fn generate_insert_trigger_sql(
+    trigger_name: &str,
     table_name: &str,
     cols_to_track: &[String],
     primary_key_columns: &[String],
 ) -> String {
-    let trigger_name = INSERT_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
     let json_pairs: Vec<String> = cols_to_track
         .iter()
         .map(|col| format!("'{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\""))
@@ -96,12 +95,11 @@ pub(super) fn drop_trigger_sql(trigger_name: &str) -> String {
 
 /// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`.
 pub(super) fn generate_update_trigger_sql(
+    trigger_name: &str,
     table_name: &str,
     cols_to_track: &[String],
     primary_key_columns: &[String],
 ) -> String {
-    let trigger_name = UPDATE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
     let pk_where = if primary_key_columns.is_empty() {
         "rowid = NEW.rowid".to_string()
     } else {

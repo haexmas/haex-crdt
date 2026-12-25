@@ -4,7 +4,7 @@
 //! (spec 003). Part of [`super`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, Transaction};
 
@@ -62,6 +62,7 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                 ColumnChange::Dropped { table, column } => {
                     inner.context.drop_pending_column(table, column);
                 }
+                ColumnChange::TableRenamed { .. } => {}
             },
             before_commit: &|tx, changes| {
                 let current_schema = schema::synced_table_columns(tx)?;
@@ -107,12 +108,17 @@ fn baseline_new_columns<'a>(
     changes: &[ColumnChange],
 ) -> Result<HashSet<&'a str>> {
     let (moved, freed) = moved_and_freed(changes);
+    let earlier_names = earlier_names(changes);
     let mut renamed_tables = HashSet::new();
     for (table, columns) in current {
         if has_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
             renamed_tables.insert(table.as_str());
         }
-        let Some(old_columns) = previous.get(table) else {
+        let earlier_name = match earlier_names.get(&table.to_ascii_lowercase()) {
+            Some(earlier) => earlier.as_ref(),
+            None => Some(table),
+        };
+        let Some(old_columns) = earlier_name.and_then(|name| previous.get(name)) else {
             continue;
         };
         let added: Vec<String> = columns
@@ -137,6 +143,22 @@ fn baseline_new_columns<'a>(
     Ok(renamed_tables)
 }
 
+/// The name each renamed table had before the migration, by its lowercase
+/// name at the end. A name a rename freed maps to `None`: a table created
+/// under it later is new.
+fn earlier_names(changes: &[ColumnChange]) -> HashMap<String, Option<String>> {
+    let mut names = HashMap::new();
+    for change in changes {
+        if let ColumnChange::TableRenamed { from, to } = change {
+            let earlier = names
+                .insert(from.to_ascii_lowercase(), None)
+                .unwrap_or_else(|| Some(from.clone()));
+            names.insert(to.to_ascii_lowercase(), earlier);
+        }
+    }
+    names
+}
+
 type ColumnKeys = HashSet<(String, String)>;
 
 /// The columns that hold a renamed column's records at the migration's end,
@@ -154,9 +176,23 @@ fn moved_and_freed(changes: &[ColumnChange]) -> (ColumnKeys, ColumnKeys) {
                 moved.remove(&key(table, column));
                 freed.insert(key(table, column));
             }
+            ColumnChange::TableRenamed { from, to } => {
+                rename_table(&mut moved, from, to);
+                rename_table(&mut freed, from, to);
+            }
         }
     }
     (moved, freed)
+}
+
+fn rename_table(keys: &mut ColumnKeys, from: &str, to: &str) {
+    *keys = std::mem::take(keys)
+        .into_iter()
+        .map(|(table, column)| match table.eq_ignore_ascii_case(from) {
+            true => key(to, &column),
+            false => (table, column),
+        })
+        .collect();
 }
 
 fn key(table: &str, column: &str) -> (String, String) {

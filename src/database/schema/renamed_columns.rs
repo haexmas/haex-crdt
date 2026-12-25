@@ -17,12 +17,13 @@
 use rusqlite::{OptionalExtension, Transaction};
 use sqlparser::ast::{AlterTableOperation, Statement};
 
-use super::{baseline_added_columns, crdt_table, main_table, trigger_gate};
+use super::{baseline_added_columns, crdt_table, main_table, renamed_to, trigger_gate};
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, SIGN_FUNCTION_NAME};
 use crate::crdt::trigger::{
-    delete_trigger_of, drop_column_triggers, drop_own_delete_trigger, get_table_schema,
-    has_misplaced_triggers, is_safe_identifier, setup_triggers_for_table, CrdtSetupError,
+    delete_trigger_of, drop_column_triggers, get_table_schema, has_misplaced_triggers,
+    is_safe_identifier, recreate_misplaced_column_triggers, setup_triggers_for_table,
+    CrdtSetupError,
 };
 use crate::db::core::parse_sql_statements;
 use crate::db::core::parsing::bare_words;
@@ -41,11 +42,13 @@ pub(crate) struct ColumnRename {
     pub new: String,
 }
 
-/// A change a migration statement makes to a column of a synced table.
+/// A change a migration statement makes to a column or the name of a synced
+/// table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ColumnChange {
     Renamed(ColumnRename),
     Dropped { table: String, column: String },
+    TableRenamed { from: String, to: String },
 }
 
 /// The columns `operations` drop, as the statement spells them.
@@ -130,6 +133,12 @@ pub(crate) fn column_changes_in(tx: &Transaction, sql: &str) -> Result<Vec<Colum
         let Some(actual) = crdt_table(tx, &table)? else {
             continue;
         };
+        changes.extend(
+            renamed_to(&alter.operations).map(|to| ColumnChange::TableRenamed {
+                from: actual.clone(),
+                to,
+            }),
+        );
         let mut pairs = renamed_columns(&alter.operations);
         resolve_stored_names(tx, &actual, &mut pairs)?;
         changes.extend(pairs.into_iter().map(|(old, new)| {
@@ -183,7 +192,7 @@ pub(crate) fn run_column_changes(
     let mut stale = None;
     if let Some(table) = changes.iter().find_map(|change| match change {
         ColumnChange::Dropped { table, .. } => Some(table),
-        ColumnChange::Renamed(_) => None,
+        ColumnChange::Renamed(_) | ColumnChange::TableRenamed { .. } => None,
     }) {
         if drop_column_triggers(tx, table).map_err(DatabaseError::from)? {
             stale = delete_trigger_of(tx, table).map_err(DatabaseError::from)?;
@@ -200,6 +209,8 @@ pub(crate) fn run_column_changes(
             ColumnChange::Dropped { table, column } => {
                 drop_column_records(tx, table, std::slice::from_ref(column))?;
             }
+            // The migration's end signs the table again as a whole.
+            ColumnChange::TableRenamed { .. } => {}
         }
     }
     match stale {
@@ -227,19 +238,18 @@ pub(crate) fn restore_triggers(tx: &Transaction, delete_trigger: String) -> Resu
         return Ok(None);
     };
     let misplaced = has_misplaced_triggers(tx, &table).map_err(DatabaseError::from)?;
-    match setup_triggers_for_table(tx, &table, true) {
+    let restored = if misplaced {
+        recreate_misplaced_column_triggers(tx, &table, &delete_trigger)
+    } else {
+        setup_triggers_for_table(tx, &table, true).map(|_| ())
+    };
+    match restored {
         Err(CrdtSetupError::MissingMembershipColumn { .. }) => {
             drop_column_triggers(tx, &table).map_err(DatabaseError::from)?;
-            return Ok(Some(delete_trigger));
+            Ok(Some(delete_trigger))
         }
-        done => done.map_err(DatabaseError::from)?,
-    };
-    // A renamed table still logs its deletes through the old trigger, which
-    // also tells the migration's end that it was renamed.
-    if misplaced {
-        drop_own_delete_trigger(tx, &table).map_err(DatabaseError::from)?;
+        done => Ok(done.map(|()| None).map_err(DatabaseError::from)?),
     }
-    Ok(None)
 }
 
 /// Moves the records of a rename that ran (see [`move_renamed_columns`]).

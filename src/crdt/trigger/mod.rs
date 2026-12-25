@@ -201,11 +201,31 @@ pub fn setup_triggers_for_table(
     recreate: bool,
 ) -> Result<TriggerSetupResult, CrdtSetupError> {
     let columns = get_table_schema(tx, table_name)?;
-
     if columns.is_empty() {
         return Ok(TriggerSetupResult::TableNotFound);
     }
+    let (pks, cols_to_track) = trigger_columns(tx, table_name, &columns)?;
 
+    if recreate {
+        drop_triggers_for_table(tx, table_name)?;
+    }
+    create_column_triggers(tx, table_name, table_name, &cols_to_track, &pks)?;
+
+    if table_name != DELETED_ROWS_TABLE {
+        let delete_trigger_sql = generate_delete_trigger_sql(table_name, &pks);
+        tx.execute_batch(&delete_trigger_sql)?;
+    }
+
+    Ok(TriggerSetupResult::Success)
+}
+
+/// The key columns and the tracked columns of `table_name`, once it meets
+/// the rules for a synced table.
+fn trigger_columns(
+    tx: &Transaction,
+    table_name: &str,
+    columns: &[ColumnInfo],
+) -> Result<(Vec<String>, Vec<String>), CrdtSetupError> {
     if !columns.iter().any(|c| c.name == HLC_TIMESTAMP_COLUMN) {
         return Err(CrdtSetupError::HlcColumnMissing {
             table_name: table_name.to_string(),
@@ -213,7 +233,7 @@ pub fn setup_triggers_for_table(
         });
     }
 
-    let pks = check_primary_key(tx, table_name, &columns)?;
+    let pks = check_primary_key(tx, table_name, columns)?;
     check_unique_indexes(tx, table_name)?;
 
     // D-4 (revised): skip PKs and `_no_sync` columns — a column that never
@@ -237,22 +257,31 @@ pub fn setup_triggers_for_table(
         }
     }
 
-    let insert_trigger_sql = generate_insert_trigger_sql(table_name, &cols_to_track, &pks);
-    let update_trigger_sql = generate_update_trigger_sql(table_name, &cols_to_track, &pks);
+    Ok((pks, cols_to_track))
+}
 
-    if recreate {
-        drop_triggers_for_table(tx, table_name)?;
-    }
-
-    tx.execute_batch(&insert_trigger_sql)?;
-    tx.execute_batch(&update_trigger_sql)?;
-
-    if table_name != DELETED_ROWS_TABLE {
-        let delete_trigger_sql = generate_delete_trigger_sql(table_name, &pks);
-        tx.execute_batch(&delete_trigger_sql)?;
-    }
-
-    Ok(TriggerSetupResult::Success)
+/// Creates the insert and update triggers of `table_name` under the names
+/// made for `named_for`.
+fn create_column_triggers(
+    tx: &Transaction,
+    table_name: &str,
+    named_for: &str,
+    cols_to_track: &[String],
+    pks: &[String],
+) -> rusqlite::Result<()> {
+    let name = |template: &str| template.replace("{TABLE_NAME}", named_for);
+    tx.execute_batch(&generate_insert_trigger_sql(
+        &name(INSERT_TRIGGER_TPL),
+        table_name,
+        cols_to_track,
+        pks,
+    ))?;
+    tx.execute_batch(&generate_update_trigger_sql(
+        &name(UPDATE_TRIGGER_TPL),
+        table_name,
+        cols_to_track,
+        pks,
+    ))
 }
 
 /// Returns SQLite's column metadata for `table_name`.
@@ -287,20 +316,6 @@ pub fn drop_triggers_for_table(tx: &Transaction, table_name: &str) -> Result<(),
     Ok(())
 }
 
-/// Drops the CRDT triggers on `table_name` that were made for another table:
-/// a rename carried them along, and they still sign and log their writes
-/// under the old name. Returns whether there were any.
-pub(crate) fn drop_misplaced_triggers(
-    tx: &Transaction,
-    table_name: &str,
-) -> rusqlite::Result<bool> {
-    let misplaced = misplaced_triggers(tx, table_name)?;
-    for trigger in &misplaced {
-        tx.execute_batch(&drop_trigger_sql(trigger))?;
-    }
-    Ok(!misplaced.is_empty())
-}
-
 /// Drops the CRDT triggers on `table_name` that name its columns, made for
 /// this table or another: all but the delete triggers, which name only the
 /// key. Returns whether there were any.
@@ -320,35 +335,6 @@ pub(crate) fn drop_column_triggers(tx: &Transaction, table_name: &str) -> rusqli
     Ok(!triggers.is_empty())
 }
 
-/// The delete trigger `table_name` carries. SQLite keeps it under its first
-/// name when the table is renamed.
-pub(crate) fn delete_trigger_of(
-    conn: &Connection,
-    table_name: &str,
-) -> rusqlite::Result<Option<String>> {
-    let names = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
-        .query_map([table_name], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(names
-        .into_iter()
-        .find(|name| is_crdt_trigger(name) && name.ends_with("_delete")))
-}
-
-/// Drops the delete trigger made for `table_name` under its own name.
-pub(crate) fn drop_own_delete_trigger(tx: &Transaction, table_name: &str) -> rusqlite::Result<()> {
-    let trigger = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-    tx.execute_batch(&drop_trigger_sql(&trigger))
-}
-
-/// Whether `table_name` carries any CRDT trigger created for another table.
-pub(crate) fn has_misplaced_triggers(
-    conn: &Connection,
-    table_name: &str,
-) -> rusqlite::Result<bool> {
-    Ok(!misplaced_triggers(conn, table_name)?.is_empty())
-}
-
 /// Whether `table_name` carries no CRDT trigger at all: a migration created
 /// it, or dropped and rebuilt it, since the store last set up its triggers.
 pub(crate) fn has_no_crdt_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<bool> {
@@ -357,18 +343,6 @@ pub(crate) fn has_no_crdt_triggers(conn: &Connection, table_name: &str) -> rusql
         .query_map([table_name], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<String>>>()?;
     Ok(!names.iter().any(|name| is_crdt_trigger(name)))
-}
-
-fn misplaced_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<Vec<String>> {
-    let own = [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
-        .map(|template| template.replace("{TABLE_NAME}", table_name));
-    conn.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
-        .query_map([table_name], |row| row.get::<_, String>(0))?
-        .filter(|name| {
-            name.as_ref()
-                .map_or(true, |name| is_crdt_trigger(name) && !own.contains(name))
-        })
-        .collect()
 }
 
 /// Adds the three CRDT metadata columns to `table_name` if any are missing.
@@ -463,11 +437,16 @@ pub(crate) fn has_all_triggers(conn: &Connection, table_name: &str) -> rusqlite:
 }
 
 mod key_rules;
+mod misplaced;
 mod sql;
 
 pub(crate) use sql::row_hlcs_json;
 
 pub(crate) use key_rules::{check_primary_key, check_unique_indexes};
+pub(crate) use misplaced::{
+    delete_trigger_of, drop_misplaced_triggers, has_misplaced_triggers,
+    recreate_misplaced_column_triggers,
+};
 use sql::{
     drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,
     generate_update_trigger_sql,
