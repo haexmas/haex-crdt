@@ -25,6 +25,8 @@
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
 //! - [`dropped_columns`] — a dropped column's records go with it
+//! - [`dropped_columns_held`] — held values of a dropped, replaced or rebuilt
+//!   column
 //! - [`dropped_columns_sync`] — late values for a dropped column hold nothing,
 //!   and it can be added again on every route (spec 014)
 //! - [`migration_update`] — an `UPDATE` in a migration loses to every later
@@ -97,6 +99,7 @@ mod delete_conflict;
 mod delete_table_rename;
 mod derived_id_rows;
 mod dropped_columns;
+mod dropped_columns_held;
 mod dropped_columns_sync;
 mod failed_statement_signing;
 mod foreign_key_baseline;

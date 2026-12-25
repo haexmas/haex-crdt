@@ -75,8 +75,9 @@ pub(crate) fn recreate_misplaced_column_triggers(
 /// Creates the triggers of a table a migration just renamed again under the
 /// names they have, so that what later statements of the migration write and
 /// delete is recorded under the new table name. The names stay: they tell the
-/// migration's end that the table was renamed. The rules of synced tables are
-/// checked at that end only.
+/// migration's end that the table was renamed. The rules of synced tables are not
+/// checked here: a later statement may still meet them, and the open or
+/// `apply_migrations` checks them once the migrations are through.
 pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let Some(delete_trigger) = delete_trigger_of(tx, table_name)? else {
         return Ok(());

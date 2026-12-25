@@ -14,21 +14,21 @@ use crate::crdt::dropped;
 use crate::signature::TestSigner;
 use crate::{ColumnChange, HeldReason, RefusalReason, SkipReason};
 
-const ITEMS: (&str, &str) = (
+pub(super) const ITEMS: (&str, &str) = (
     "0001_items",
     "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, body TEXT, extra TEXT);",
 );
 
 /// How a store changes its schema.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Route {
+pub(super) enum Route {
     MigrationOnOpen,
     MigrationApplied,
     SchemaWrite,
     PlainWrite,
 }
 
-const ROUTES: [Route; 4] = [
+pub(super) const ROUTES: [Route; 4] = [
     Route::MigrationOnOpen,
     Route::MigrationApplied,
     Route::SchemaWrite,
@@ -36,7 +36,7 @@ const ROUTES: [Route; 4] = [
 ];
 
 /// A store whose schema changes take one route.
-struct Changing {
+pub(super) struct Changing {
     route: Route,
     source: Arc<GrowingSource>,
     store: Option<Store>,
@@ -44,7 +44,7 @@ struct Changing {
 }
 
 impl Changing {
-    fn new(route: Route) -> Self {
+    pub(super) fn new(route: Route) -> Self {
         let source = GrowingSource::with(&[ITEMS]);
         Changing {
             route,
@@ -54,11 +54,11 @@ impl Changing {
         }
     }
 
-    fn get(&self) -> &Store {
+    pub(super) fn get(&self) -> &Store {
         self.store.as_ref().unwrap()
     }
 
-    fn change(&mut self, statements: &[&str]) {
+    pub(super) fn change(&mut self, statements: &[&str]) {
         self.changes += 1;
         let name = format!("{:04}_change", self.changes);
         let migration = statements.join(";\n--> statement-breakpoint\n");
@@ -87,7 +87,7 @@ impl Changing {
         }
     }
 
-    fn extra(&self) -> Option<String> {
+    pub(super) fn extra(&self) -> Option<String> {
         self.get().text("SELECT extra FROM items WHERE id = 'a'")
     }
 }
@@ -105,12 +105,12 @@ fn pair(table: &str, column: &str) -> (String, String) {
     (table.into(), column.into())
 }
 
-fn all(store: &Store) -> Vec<ColumnChange> {
+pub(super) fn all(store: &Store) -> Vec<ColumnChange> {
     flat(&store.groups(&["items"]))
 }
 
-const DROP: &str = "ALTER TABLE items DROP COLUMN extra";
-const ADD: &str = "ALTER TABLE items ADD COLUMN extra TEXT";
+pub(super) const DROP: &str = "ALTER TABLE items DROP COLUMN extra";
+pub(super) const ADD: &str = "ALTER TABLE items ADD COLUMN extra TEXT";
 
 #[test]
 fn a_late_value_for_a_dropped_column_is_discarded_and_holds_nothing() {
@@ -176,7 +176,7 @@ fn a_column_is_dropped_and_added_again_three_times_on_every_route() {
     }
 }
 
-const REBUILD: [&str; 4] = [
+pub(super) const REBUILD: [&str; 4] = [
     "CREATE TABLE __new_items (id TEXT PRIMARY KEY NOT NULL, body TEXT)",
     "INSERT INTO __new_items (id, body, haex_hlc_no_sync, haex_column_hlcs_no_sync, \
      haex_column_sigs_no_sync) SELECT id, body, haex_hlc_no_sync, haex_column_hlcs_no_sync, \
@@ -432,59 +432,4 @@ fn a_value_for_a_dropped_column_is_verified_before_it_is_discarded() {
         outcome.groups.refused[0].reason,
         RefusalReason::Signature { .. }
     ));
-}
-
-#[test]
-fn a_column_replaced_in_one_change_does_not_get_the_held_value_of_the_old_one() {
-    const NOTE: &str = "ALTER TABLE items ADD COLUMN note TEXT";
-    let b = store(GrowingSource::with(&[ITEMS, ("0002_note", NOTE)]));
-    b.write("INSERT INTO items (id, body, extra, note) VALUES ('a', 'b', 'x', 'n')");
-    for route in ROUTES {
-        for rebuilt in [false, true] {
-            if rebuilt && matches!(route, Route::SchemaWrite | Route::PlainWrite) {
-                continue;
-            }
-            let drop = if rebuilt { &REBUILD[..] } else { &[DROP] };
-            let mut a = Changing::new(route);
-            a.get().db.apply_remote_changes(all(&b)).unwrap();
-            assert_eq!(a.get().held().len(), 1);
-            a.change(&[drop, &[ADD, NOTE]].concat());
-            assert!(a.get().held().is_empty(), "{route:?}");
-            assert_eq!(a.get().text("SELECT note FROM items"), Some("n".into()));
-            assert_eq!(a.extra(), None, "{route:?} {rebuilt}");
-        }
-    }
-}
-
-struct ScopePerTable;
-
-impl HoldPolicy for ScopePerTable {
-    fn scope(&self, table_name: &str) -> Option<String> {
-        Some(table_name.to_string())
-    }
-}
-
-#[test]
-fn a_held_group_moves_to_the_scope_of_what_a_drop_left_of_it() {
-    const LATER: (&str, &str) = ("0002_later", "ALTER TABLE later ADD COLUMN note TEXT");
-    const TABLES: (&str, &str) = (
-        "0001_tables",
-        "CREATE TABLE items (id TEXT PRIMARY KEY NOT NULL, extra TEXT);\n\
-         --> statement-breakpoint\n\
-         CREATE TABLE later (id TEXT PRIMARY KEY NOT NULL);",
-    );
-    let b = store(GrowingSource::with(&[TABLES, LATER]));
-    b.db.write(|tx| {
-        tx.execute("INSERT INTO items (id, extra) VALUES ('a', 'x')", &[])?;
-        tx.execute("INSERT INTO later (id, note) VALUES ('a', 'n')", &[])
-    })
-    .unwrap();
-    let a = store_with(GrowingSource::with(&[TABLES]), |config| {
-        config.hold_policy = Arc::new(ScopePerTable);
-    });
-    a.db.apply_remote_changes(flat(&b.groups(&["items", "later"])))
-        .unwrap();
-    assert_eq!(a.held()[0].scope.as_deref(), Some("items"));
-    a.write(DROP);
-    assert_eq!(a.held()[0].scope.as_deref(), Some("later"));
 }

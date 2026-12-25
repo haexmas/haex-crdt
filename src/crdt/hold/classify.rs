@@ -176,12 +176,14 @@ pub(crate) fn gather(
             }
             let indices = (next_index..next_index + group.changes.len()).collect();
             next_index += group.changes.len();
-            // A dropped column can have taken the changes that set the scope.
+            // A dropped column can have taken the changes that set the scope. The
+            // group is stored already, so moving it is not measured against the
+            // limit of its new scope.
             let scope = scope_of(&group.changes, options);
             candidates.push(Candidate {
                 origin: group.origin,
                 received_len: 0,
-                stored_bytes: if group.scope == scope { group.bytes } else { 0 },
+                stored_bytes: group.bytes,
                 stored_scope: group.scope,
                 scope,
                 hlc: group.hlc,

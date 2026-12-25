@@ -96,7 +96,8 @@ impl SchemaLog {
 ///
 /// - A column that left sync is listed. Its clocks, signatures, queued
 ///   resends and held values go; the rest of a held group stays. The held
-///   values also go when the change added a new column of that name.
+///   values also go when the change dropped the column and added a new one of
+///   that name.
 /// - Entries follow a table rename, and end when the column exists again or
 ///   the table is gone.
 /// - The delete log of a table rebuilt by renaming the old one away comes
@@ -133,7 +134,7 @@ pub(crate) fn settle_schema_change(
         let gone: Vec<String> = columns
             .iter()
             .filter(|c| !c.ends_with(NO_SYNC_SUFFIX))
-            .filter(|c| left_sync(c, [renamed_away, now], left, changes))
+            .filter(|c| left_sync(c, table, [renamed_away, now], left, changes))
             .cloned()
             .collect();
         if gone.is_empty() {
@@ -197,12 +198,22 @@ fn table_now<'a>(
         .map(|(name, _)| name.as_str())
 }
 
-/// Whether the values `column` had before `changes` are gone. A renamed column
-/// still has them, unless its new name keeps it out of sync. A name that is
-/// added had lost its column to a rebuild.
+/// Whether the values `column` of `table` had before `changes` are gone. A
+/// renamed column still has them, unless its new name keeps it out of sync.
 /// `tables` are the names the table ends under, before and after a rebuild.
-fn left_sync(column: &str, tables: [&str; 2], left: &[String], changes: &[ColumnChange]) -> bool {
+///
+/// A column added to the table itself took the name of one a rebuild left
+/// out. One added to another table may be part of a rebuild that copies the
+/// values over, so it says nothing.
+fn left_sync(
+    column: &str,
+    table: &str,
+    tables: [&str; 2],
+    left: &[String],
+    changes: &[ColumnChange],
+) -> bool {
     let mut name = column;
+    let mut table_name = table;
     for (at, change) in changes.iter().enumerate() {
         let is_table = |other: &str| {
             let name = final_name(other, &changes[at + 1..]);
@@ -214,10 +225,18 @@ fn left_sync(column: &str, tables: [&str; 2], left: &[String], changes: &[Column
             {
                 name = &rename.new;
             }
-            ColumnChange::Added { table, column } | ColumnChange::Dropped { table, column }
+            ColumnChange::Dropped { table, column }
                 if column.eq_ignore_ascii_case(name) && is_table(table) =>
             {
                 return true;
+            }
+            ColumnChange::Added { table, column }
+                if column.eq_ignore_ascii_case(name) && table.eq_ignore_ascii_case(table_name) =>
+            {
+                return true;
+            }
+            ColumnChange::TableRenamed { from, to } if from.eq_ignore_ascii_case(table_name) => {
+                table_name = to;
             }
             _ => {}
         }
