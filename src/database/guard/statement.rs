@@ -11,7 +11,7 @@ use sqlparser::ast::{
 };
 
 use super::is_crate_table;
-use crate::crdt::columns::SIGN_FUNCTION_NAME;
+use crate::crdt::columns::{CONFLICTS_TABLE, SIGN_FUNCTION_NAME};
 use crate::database::schema::NO_SYNC_SUFFIX;
 use crate::db::core::execute::{assigned_columns, explicitly_written_columns, is_crdt_meta_column};
 use crate::db::error::DatabaseError;
@@ -41,7 +41,7 @@ pub(crate) fn check_guarded_statement(
                     || body.visit(&mut inspect).is_break())
                 .then_some(
                     "a trigger may only read, or write tables of the caller; it cannot write \
-                     bookkeeping tables or CRDT columns, or sign",
+                     bookkeeping tables or CRDT columns, read the conflict log or sign",
                 )
             }
             _ => Some("the trigger body cannot be inspected"),
@@ -50,7 +50,7 @@ pub(crate) fn check_guarded_statement(
             .query
             .visit(&mut Inspect { trigger: false })
             .is_break()
-            .then_some("a view cannot call the signing function"),
+            .then_some("a view cannot call the signing function or read the conflict log"),
         _ => None,
     };
     match refusal {
@@ -62,8 +62,8 @@ pub(crate) fn check_guarded_statement(
     }
 }
 
-/// Breaks at a call of the signing function and, in a trigger body, at a
-/// statement that is not a read or a write of a table of the caller.
+/// Breaks at a call of the signing function, at the conflict log, which no
+/// guarded SQL may read, and, in a trigger body, at a statement that is not a read or a write of a table of the caller.
 struct Inspect {
     trigger: bool,
 }
@@ -77,6 +77,14 @@ impl Visitor for Inspect {
                 ControlFlow::Break(())
             }
             _ => ControlFlow::Continue(()),
+        }
+    }
+
+    fn pre_visit_relation(&mut self, relation: &ObjectName) -> ControlFlow<()> {
+        if names(relation, |name| name.eq_ignore_ascii_case(CONFLICTS_TABLE)) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
     }
 

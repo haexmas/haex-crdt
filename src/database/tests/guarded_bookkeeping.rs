@@ -133,6 +133,32 @@ fn guarded_triggers_cannot_write_bookkeeping_tables_or_sign() {
 }
 
 #[test]
+fn guarded_triggers_and_views_cannot_read_the_conflict_log() {
+    let (_fx, db) = open();
+    guarded(&db, "CREATE TABLE out_no_sync (v TEXT)").unwrap();
+    let mut allowed = Vec::new();
+    for sql in [
+        "CREATE TRIGGER t AFTER INSERT ON items BEGIN \
+         INSERT INTO out_no_sync (v) SELECT value FROM haex_conflicts; END",
+        "CREATE TRIGGER t AFTER INSERT ON items BEGIN \
+         UPDATE out_no_sync SET v = (SELECT value FROM main.\"HAEX_Conflicts\"); END",
+        "CREATE TRIGGER t AFTER INSERT ON items \
+         WHEN EXISTS (SELECT 1 FROM haex_conflicts) BEGIN SELECT 1; END",
+        "CREATE TRIGGER t AFTER INSERT ON items \
+         BEGIN DELETE FROM out_no_sync WHERE v IN haex_conflicts; END",
+        "CREATE VIEW v AS SELECT i.id FROM items i JOIN haex_conflicts c ON 1",
+        "CREATE TEMP VIEW v AS WITH a AS (SELECT * FROM haex_conflicts) SELECT * FROM a",
+    ] {
+        // SQLite's own `IN table` does not parse, which refuses it as well.
+        let outcome = format!("{:?}", guarded(&db, sql));
+        if !outcome.contains("conflict log") && !outcome.contains("ParserError") {
+            allowed.push(format!("{sql}: {outcome}"));
+        }
+    }
+    assert!(allowed.is_empty(), "{allowed:#?}");
+}
+
+#[test]
 fn guarded_triggers_writing_the_callers_tables_and_trusted_migrations_still_work() {
     let (_fx, db) = open();
     guarded(&db, "CREATE TABLE log_no_sync (id TEXT)").unwrap();
