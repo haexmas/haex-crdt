@@ -46,6 +46,7 @@ def _valid_entry(entry: Any) -> bool:
         or not isinstance(entry["anchor"], list)
         or not all(isinstance(line, str) and line for line in entry["anchor"])
         or entry["tag"] not in TAGS
+        or not isinstance(entry.get("anchored", False), bool)
         or not 1 <= entry["severity"] <= 5
         or not 0 <= entry["confidence"] <= 10
         or entry["start_line"] < 1
@@ -83,9 +84,13 @@ def _adopt_legacy_keys(ledger: Any) -> None:
                 entry["problem_key"] = f"legacy-{fingerprint}"
 
 
+def empty(scope: str) -> dict[str, Any]:
+    return {"version": SCHEMA_VERSION, "scope": scope, "round": 0, "findings": []}
+
+
 def load(path: Path, scope: str) -> dict[str, Any]:
     if not path.exists():
-        return {"version": SCHEMA_VERSION, "scope": scope, "round": 0, "findings": []}
+        return empty(scope)
     try:
         ledger: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(ledger, dict) and ledger.get("version") == 1:
@@ -100,6 +105,7 @@ def load(path: Path, scope: str) -> dict[str, Any]:
             and not isinstance(ledger["round"], bool)
             and ledger["round"] >= 0
             and isinstance(ledger.get("findings"), list)
+            and isinstance(ledger.get("offset", 0), int)
             and all(_valid_entry(entry) for entry in ledger["findings"])
             and isinstance(ledger.get("rounds", []), list)
             and all(

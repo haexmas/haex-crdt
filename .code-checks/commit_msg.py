@@ -6,6 +6,7 @@ Delivered by the ``com.github.haexmas.atoms.code-checks`` molecule next to
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -48,26 +49,54 @@ _AUTOSQUASH = re.compile(r"(?:fixup|squash|amend)! ")
 
 
 def _git_setting(root: Path | None, *keys: str) -> str | None:
-    """The first of the Git settings ``keys`` that is set, or None (``auto`` counts as unset)."""
+    """The first of the Git settings ``keys`` that is set, or None."""
     for key in keys:
         result = subprocess.run(
             ["git", "config", "--get", key], cwd=root, capture_output=True, text=True, check=False
         )
-        value = result.stdout.strip() if result.returncode == 0 else ""
-        if value and value != "auto":
+        # Only the newline goes: a comment string may end in a space, as in "# ".
+        value = result.stdout.removesuffix("\n") if result.returncode == 0 else ""
+        if value:
             return value
     return None
 
 
-def git_cleanup(root: Path | None) -> dict[str, str]:
+def git_cleanup(root: Path | None) -> dict:
     """Return Git cleanup settings; an empty comment means the prefix is unknown."""
     comment = _git_setting(root, "core.commentString", "core.commentChar")
-    if not comment:
+    if comment == "auto":
+        comment = ""  # Git picks a prefix no line starts with: skip no line
+    elif not comment:
         comment = "#" if root else ""
     return {
         "comment": comment,
         "cleanup": _git_setting(root, "commit.cleanup") or "default",
+        # Git sets this for its hooks when no editor is used (``-m``, ``-F``).
+        "edited": os.environ.get("GIT_EDITOR") != ":",
     }
+
+
+def _auto_comment(message: str) -> str:
+    """The prefix Git picked for ``core.commentChar=auto``, read off its own template.
+
+    The template ends the edited message, or stands above the scissors line of a verbose
+    one. A trailing block counts as the template only with three lines or more and a bare
+    prefix line among them, which Git writes and prose rarely does. Empty otherwise.
+    """
+    scissors = re.search(rf"(?m)^([#;@!$%^&|:]){re.escape(_SCISSORS)}[ \t]*$", message)
+    if scissors:
+        return scissors[1]
+    lines = message.rstrip().splitlines()
+    last = re.match(r"([#;@!$%^&|:])(?:[ \t]|$)", lines[-1]) if lines else None
+    if not last:
+        return ""
+    prefix = last[1]
+    block = []
+    for line in reversed(lines):
+        if not line.startswith(prefix):
+            break
+        block.append(line.rstrip())
+    return prefix if len(block) >= 3 and prefix in block else ""
 
 
 def _attribution_findings(message: str) -> list[str]:
@@ -127,6 +156,7 @@ def message_findings(
     stored: bool = False,
     comment: str = "#",
     cleanup: str = "default",
+    edited: bool = True,
 ) -> list[str]:
     """Findings for one commit message.
 
@@ -141,21 +171,39 @@ def message_findings(
     A message not yet stored is checked as Git will clean it up: ``comment`` is the
     effective ``core.commentChar``/``core.commentString`` and ``cleanup`` the
     ``commit.cleanup`` mode. ``strip`` drops comment lines, ``scissors`` cuts below the
-    scissors line, ``whitespace`` and ``verbatim`` keep both. The default mode depends on
-    whether the message is edited, which the hook cannot see: it assumes an edited message
-    and applies both. For the hook, attribution checks always exclude the verbose diff below
-    the scissors marker; ``--commits`` checks the entire stored message, including any diff
-    Git retained.
+    scissors line, ``whitespace`` and ``verbatim`` keep both. A message that is not ``edited``
+    is kept like ``whitespace`` in the default and ``scissors`` modes. Attribution is checked in everything Git may keep: text
+    below the scissors line is left out only in ``scissors`` mode or when it is the diff of a
+    verbose commit, and comment lines only in ``strip`` mode. ``--commits`` checks the entire
+    stored message, including any diff Git retained.
     """
-    strip_comments = not stored and cleanup in ("default", "strip")
     scissors_message = message
+    below: list[str] = []
     if not stored:
+        comment = comment or (_auto_comment(message) if edited else "")
         # Match the configured prefix exactly; only an unknown prefix uses a wildcard.
         prefix = re.escape(comment) if comment else "."
         scissors = re.compile(rf"(?m)^{prefix}{re.escape(_SCISSORS)}[ \t]*$")
-        scissors_message = scissors.split(message, maxsplit=1)[0]
-    if not stored and cleanup in ("default", "scissors"):
-        message = scissors_message
+        above, *below = scissors.split(message, maxsplit=1)
+    if not edited and cleanup in ("default", "scissors"):
+        cleanup = "whitespace"
+    strip_comments = not stored and cleanup in ("default", "strip")
+    if not stored:
+        # ``git commit -v``: a patch, or a submodule log with ``diff.submodule=log``.
+        verbose_diff = (
+            edited
+            and bool(below)
+            and re.search(r"(?m)^(?:diff --git |Submodule \S+ )", below[0]) is not None
+        )
+        if cleanup == "scissors" or verbose_diff:
+            scissors_message = above
+    attributed = scissors_message
+    if not stored and cleanup == "strip" and comment:
+        attributed = "\n".join(
+            line for line in attributed.splitlines() if not line.startswith(comment)
+        )
+    if not stored and below and cleanup in ("default", "scissors"):
+        message = above
     findings = (
         _format_findings(
             message, autosquash=autosquash, strip_comments=strip_comments, comment=comment
@@ -163,4 +211,4 @@ def message_findings(
         if conventional
         else []
     )
-    return findings + _attribution_findings(scissors_message)
+    return findings + _attribution_findings(attributed)

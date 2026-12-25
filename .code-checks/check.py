@@ -51,6 +51,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from commit_msg import git_cleanup, message_findings
+from python_scan import blank_literals
 from rust_scan import rust_inline_tests
 
 CONFIG_NAME = ".code-checks.json"
@@ -194,6 +195,11 @@ def _js_tests(data: bytes) -> re.Match[bytes] | None:
     return definition if definition and _JS_EXPORT.search(code) else None
 
 
+def _python_tests(pattern: str) -> Callable[[bytes], "re.Match[bytes] | None"]:
+    search = _pattern(pattern).search
+    return lambda data: search(blank_literals(data))
+
+
 _C_TESTS = _pattern(
     r"^[ \t]*(?:TEST|TEST_F|TEST_P|TYPED_TEST|TEST_CASE|SCENARIO|"
     r"BOOST_AUTO_TEST_CASE|BOOST_FIXTURE_TEST_CASE)[ \t]*\("
@@ -209,11 +215,11 @@ _INLINE_TESTS: dict[str, Callable[[bytes], "re.Match[bytes] | None"]] = {
     # Module-level only: a method named ``test_connection`` is production code.
     # A production `Test…` class may start with that name but have no `test_…`
     # methods; the two line kinds in between cannot both match, keeping misses linear.
-    ".py": _pattern(
+    ".py": _python_tests(
         r"^(?:async[ \t]+)?def test_\w*[ \t]*\(|^class \w+\(.*\bTestCase\b.*\):"
         r"|^class Test\w*\b[^\n]*:[ \t]*\n(?:[ \t]+\S[^\n]*\n|[ \t]*\n)*?"
         r"[ \t]+(?:async[ \t]+)?def test_\w*[ \t]*\("
-    ).search,
+    ),
     ".go": _pattern(r"^func Test\w*\([ \t]*\w+[ \t]+\*testing\.T[ \t]*\)").search,
     ".cs": _pattern(r"^[ \t]*\[(?:Test|TestMethod|TestCase|Fact|Theory)\b[^\]]*\]").search,
     ".swift": _pattern(r":[ \t]*XCTestCase\b|^[ \t]*@Test\b").search,
@@ -298,7 +304,7 @@ def _load_config(root: Path, *, staged: bool = False) -> dict:
 def _candidates(root: Path, *, staged: bool, exclude: list[str]) -> list[str]:
     """Repo-relative source files to check, in a stable order."""
     listing = (
-        ("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z")
+        ("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z")
         if staged
         else ("ls-files", "-z")
     )
@@ -347,7 +353,7 @@ def _scan(
         if find_tests is not None and not _is_test_file(path, test_files):
             match = find_tests(data)
             if match:
-                inline_tests[path] = data.count(b"\n", 0, match.start()) + 1
+                inline_tests[path] = match.string.count(b"\n", 0, match.start()) + 1
     return oversized, inline_tests
 
 
@@ -477,7 +483,7 @@ def main(argv: list[str] | None = None) -> int:
                 "worktree: this commit is being made in the primary checkout. Author "
                 "changes in a linked worktree: git worktree add <path> -b <branch>.",
             )
-    except CheckError as exc:
+    except (CheckError, OSError) as exc:
         print(f"code-checks: {exc}", file=sys.stderr)
         return 2
 

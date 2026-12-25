@@ -123,6 +123,14 @@ hooks:
     prompt: Commit task changes?
     description: Auto-commit after task generation
     condition: null
+  - extension: reuse
+    command: speckit.reuse.tasks
+    enabled: true
+    optional: false
+    priority: 10
+    prompt: Execute speckit.reuse.tasks?
+    description: Check that the tasks carry out the Reuse section
+    condition: null
   after_implement:
   - extension: git
     command: speckit.git.commit

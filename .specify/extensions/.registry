@@ -33,21 +33,23 @@
       "installed_at": "2026-09-24T09:52:31.128751+00:00"
     },
     "reuse": {
-      "version": "0.1.0",
+      "version": "0.2.1",
       "source": "local",
-      "manifest_hash": "sha256:ff57bca2874825ed7267d700956087491649729a28a16c3af9da22eb2cba2a45",
+      "manifest_hash": "sha256:bef715430a99c69272fd4b1351bda62292bcd947d2c0826aee6f1f3c98990496",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
         "claude": [
-          "speckit.reuse.plan"
+          "speckit.reuse.plan",
+          "speckit.reuse.tasks"
         ],
         "codex": [
-          "speckit.reuse.plan"
+          "speckit.reuse.plan",
+          "speckit.reuse.tasks"
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-12-06T21:01:30.523375+00:00"
+      "installed_at": "2026-12-25T11:49:59.981212+00:00"
     }
   }
 }
