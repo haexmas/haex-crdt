@@ -30,6 +30,9 @@ pub struct ConnectionContext {
     changed_tables: Arc<Mutex<BTreeSet<String>>>,
     observer: Arc<Mutex<Option<ChangeObserver>>>,
     signing: Arc<Mutex<SigningState>>,
+    /// The tables stamped without a signature while the store opens; `None`
+    /// outside of that.
+    unsigned: Arc<Mutex<Option<BTreeSet<String>>>>,
 }
 
 impl ConnectionContext {
@@ -40,6 +43,7 @@ impl ConnectionContext {
             changed_tables: Arc::new(Mutex::new(BTreeSet::new())),
             observer: Arc::new(Mutex::new(None)),
             signing: Arc::new(Mutex::new(SigningState::default())),
+            unsigned: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -292,6 +296,60 @@ impl ConnectionContext {
             Ok(mut state) => state.clear(),
             Err(poisoned) => poisoned.into_inner().clear(),
         }
+    }
+}
+
+impl ConnectionContext {
+    /// Stamps columns without a signature until the returned guard drops.
+    /// The migrations of an open run before the consumer's bootstrap hook,
+    /// which may load the signing key. Every migration records the tables
+    /// from [`Self::take_unsigned_tables`] before it commits, and the open
+    /// signs them after the hook.
+    pub(crate) fn leave_unsigned(&self) -> LeftUnsigned {
+        *lock_or_recover(&self.unsigned) = Some(BTreeSet::new());
+        LeftUnsigned {
+            context: self.clone(),
+        }
+    }
+
+    /// Notes `table` when columns are left unsigned, and returns whether
+    /// they are.
+    pub(crate) fn note_if_left_unsigned(&self, table: &str) -> bool {
+        match lock_or_recover(&self.unsigned).as_mut() {
+            Some(tables) => {
+                if !tables.contains(table) {
+                    tables.insert(table.to_string());
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The tables noted since the last call.
+    pub(crate) fn take_unsigned_tables(&self) -> BTreeSet<String> {
+        lock_or_recover(&self.unsigned)
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Keeps the connection from signing; see [`ConnectionContext::leave_unsigned`].
+#[must_use = "columns are signed again when the guard drops"]
+pub(crate) struct LeftUnsigned {
+    context: ConnectionContext,
+}
+
+impl Drop for LeftUnsigned {
+    fn drop(&mut self) {
+        *lock_or_recover(&self.context.unsigned) = None;
     }
 }
 

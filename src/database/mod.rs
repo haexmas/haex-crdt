@@ -167,7 +167,7 @@ impl Database {
         .map_err(DatabaseError::from)?;
 
         let migrations =
-            migration_commit::run_on_open(&mut conn, config.migration_source.as_ref())?;
+            migration_commit::run_on_open(&mut conn, config.migration_source.as_ref(), &ctx)?;
         let migrations_applied = migrations.crate_applied + migrations.consumer_applied > 0;
 
         // Run the consumer bootstrap hook inside a fresh transaction the
@@ -205,6 +205,7 @@ impl Database {
         // Before the stamp pass: rows it stamps are writes of this open,
         // which ship anyway and need no resend.
         sign_upgrade::sign_existing_values(&mut conn, &hlc, config.signature_provider.as_ref())?;
+        sign_upgrade::sign_left_unsigned(&mut conn, &hlc, config.signature_provider.as_ref())?;
         sign_upgrade::renew_negative_zero(&mut conn, &hlc, config.signature_provider.as_ref())?;
         // Migrations queued their resends before the clock existed.
         assign_resend_deliveries(&mut conn, &hlc)?;

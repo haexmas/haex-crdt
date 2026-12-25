@@ -137,6 +137,7 @@ mod nocase_edit;
 mod noop_upsert;
 mod open;
 mod open_errors;
+mod open_old_store;
 mod parallel_signing;
 mod partial_row;
 mod pk_only;

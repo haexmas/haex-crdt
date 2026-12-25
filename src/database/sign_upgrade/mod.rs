@@ -20,9 +20,11 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 mod resign;
 mod rows;
+mod unsigned;
 mod zero;
 
 pub(super) use resign::resign_rejected;
+pub(super) use unsigned::{record_unsigned, sign_left_unsigned};
 pub(super) use zero::renew_negative_zero;
 
 use rows::{key_order, parse_cursor, read_rows, RowToSign};
@@ -187,6 +189,10 @@ enum Values {
     /// A value without an HLC of its own, such as a former key column, is
     /// given its row's HLC first (see [`rows::read_rows`]).
     Unverified,
+    /// The values without a signature: what a migration of an open stamped
+    /// (see [`unsigned`]). The migration queued what peers have to receive
+    /// again, so these are not queued.
+    Missing,
     /// The values whose stored signature the provider answers `Invalid`: what a
     /// consumer's changed provider no longer accepts (spec 010). An unknown
     /// signer and a value without a signature are left as they are.
@@ -248,10 +254,12 @@ fn sign_batch(
     let rows = match values {
         Values::All => rows,
         Values::Unverified => unverified(table, provider, rows),
+        Values::Missing => unsigned::without_signature(rows),
         Values::Rejected => resign::rejected(table, provider, rows),
         Values::NegativeZero => zero::signed_with_sign(table, provider, rows)?,
     };
-    let signed = sign_rows(tx, table, hlc, provider, rows)?;
+    let queue = values != Values::Missing;
+    let signed = sign_rows(tx, table, hlc, provider, rows, queue)?;
     Ok(Batch {
         signed,
         last: if full { last } else { None },
@@ -279,14 +287,16 @@ fn unverified(
         .collect()
 }
 
-/// Signs `rows`, writes the signatures and queues each row's columns for
-/// resend under a delivery HLC of its own; returns the values signed.
+/// Signs `rows`, writes the signatures and, if `queue`, queues each row's
+/// columns for resend under a delivery HLC of its own; returns the values
+/// signed.
 fn sign_rows(
     tx: &Transaction<'_>,
     table: &str,
     hlc: &HlcService,
     provider: &dyn SignatureProvider,
     rows: Vec<RowToSign>,
+    queue: bool,
 ) -> Result<usize> {
     let update = format!(
         "UPDATE \"{table}\" SET {COLUMN_SIGS_COLUMN} = \
@@ -319,12 +329,15 @@ fn sign_rows(
         )
         .map_err(DatabaseError::from)?;
 
+        signed += row.columns.len();
+        if !queue {
+            continue;
+        }
         let delivery = hlc.new_timestamp().map_err(DatabaseError::from)?;
         let delivered_at = delivery.to_string();
         for (column, _, _) in &row.columns {
             resend::queue_local_write(tx, table, &row.row_key, column, &delivered_at)?;
         }
-        signed += row.columns.len();
         last_delivery = Some(delivery);
     }
     if let Some(delivery) = last_delivery {

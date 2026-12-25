@@ -4,11 +4,12 @@
 use rusqlite::{Connection, Transaction};
 
 use super::{
-    create_column_triggers, drop_column_triggers, drop_trigger_sql, generate_delete_trigger_sql,
-    generate_update_trigger_sql, get_table_schema, is_crdt_trigger, is_safe_identifier,
-    tracked_columns, trigger_columns, CrdtSetupError, DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL,
-    UPDATE_TRIGGER_TPL,
+    create_column_triggers, drop_column_triggers, drop_trigger_sql, drop_triggers_for_table,
+    generate_delete_trigger_sql, generate_update_trigger_sql, get_table_schema, is_crdt_trigger,
+    is_safe_identifier, tracked_columns, trigger_columns, CrdtSetupError, DELETE_TRIGGER_TPL,
+    INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL,
 };
+use crate::crdt::columns::DELETED_ROWS_TABLE;
 
 /// Creates every update trigger again under its name: the one for a consumer
 /// migration that writes, if `migrating`, or the ordinary one. A table that
@@ -76,8 +77,8 @@ pub(crate) fn recreate_misplaced_column_triggers(
 /// names they have, so that what later statements of the migration write and
 /// delete is recorded under the new table name. The names stay: they tell the
 /// migration's end that the table was renamed. The rules of synced tables are not
-/// checked here: a later statement may still meet them. [`check_renamed_table`]
-/// does so before the migration commits.
+/// checked here: a later statement may still meet them. [`check_changed_table`]
+/// does so before the last pending migration commits.
 pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
     let Some(delete_trigger) = delete_trigger_of(tx, table_name)? else {
         return Ok(());
@@ -97,9 +98,31 @@ pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<()
     Ok(())
 }
 
-/// Checks that a table a migration renamed meets the rules of synced tables,
-/// so the migration does not commit what the open would then refuse for good.
-pub(crate) fn check_renamed_table(
+/// Creates the triggers of `table_name` again after a migration added columns
+/// to it, so later migrations stamp them. The rules of synced tables are not
+/// checked here: a later migration may still meet them, as when an old store
+/// catches up with several. [`check_changed_table`] does so in the end.
+pub(crate) fn renew_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
+    let (pks, tracked) = unchecked_trigger_columns(tx, table_name)?;
+    if pks.is_empty() {
+        return Ok(());
+    }
+    drop_triggers_for_table(tx, table_name)?;
+    create_column_triggers(tx, table_name, table_name, &tracked, &pks)?;
+    if table_name != DELETED_ROWS_TABLE {
+        let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+        tx.execute_batch(&generate_delete_trigger_sql(
+            &trigger_name,
+            table_name,
+            &pks,
+        ))?;
+    }
+    Ok(())
+}
+
+/// Checks that a table migrations renamed or added columns to meets the rules
+/// of synced tables, so the last of them does not commit what the open would then refuse for good.
+pub(crate) fn check_changed_table(
     tx: &Transaction,
     table_name: &str,
 ) -> Result<(), CrdtSetupError> {

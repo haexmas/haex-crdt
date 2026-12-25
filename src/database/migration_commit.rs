@@ -12,31 +12,42 @@ use super::{schema, sign_upgrade, DatabaseInner};
 use crate::crdt::resend;
 use crate::crdt::sign::commit::sign_pending;
 use crate::crdt::trigger::{
-    check_renamed_table, has_misplaced_triggers, has_no_crdt_triggers, setup_triggers_for_table,
+    check_changed_table, has_misplaced_triggers, has_no_crdt_triggers, renew_triggers,
 };
 use crate::database::schema::{settle_schema_change, ColumnChange, SyncedColumns};
+use crate::db::connection_context::ConnectionContext;
 use crate::db::error::DatabaseError;
 use crate::db::migrations::{run_migrations_with, MigrationHooks, MigrationReport};
 use crate::error::Result;
 use crate::migration::MigrationSource;
 
-/// The migrations of an open. Its triggers sign as they fire, and the open
-/// signs new and renamed tables afterwards.
+/// The migrations of an open. The consumer's bootstrap hook has not run yet
+/// and may be what loads the signing key, so nothing is signed here: each
+/// migration records the tables it left unsigned, and the open signs those,
+/// and new and renamed tables, after the hook.
 pub(super) fn run_on_open(
     conn: &mut Connection,
     source: &dyn MigrationSource,
+    context: &ConnectionContext,
 ) -> Result<MigrationReport> {
+    let _unsigned = context.leave_unsigned();
+    let changed_tables = RefCell::new(HashSet::new());
     let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
     run_migrations_with(
         conn,
         source,
         &MigrationHooks {
             changed: &|_| {},
-            before_commit: &|tx, changes| {
+            before_commit: &|tx, changes, last| {
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
-                baseline_new_columns(tx, &previous, &current_schema, changes)?;
+                let mut to_check = changed_tables.borrow_mut();
+                baseline_new_columns(tx, &previous, &current_schema, changes, &mut to_check)?;
+                if last {
+                    check_changed_tables(tx, &current_schema, &to_check)?;
+                }
+                sign_upgrade::record_unsigned(tx, &context.take_unsigned_tables())?;
                 *previous_schema.borrow_mut() = current_schema;
                 Ok(())
             },
@@ -49,6 +60,7 @@ pub(super) fn run_on_open(
 /// which ends with the first commit, and in their triggers after that.
 pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result<MigrationReport> {
     let _signing = inner.context.defer_signing();
+    let changed_tables = RefCell::new(HashSet::new());
     let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
     run_migrations_with(
         conn,
@@ -65,12 +77,23 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                 }
                 ColumnChange::TableRenamed { .. } => {}
             },
-            before_commit: &|tx, changes| {
+            before_commit: &|tx, changes, last| {
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
                 resend::assign_deliveries(tx, &inner.hlc)?;
-                sign_schema_changes(inner, tx, &previous, &current_schema, changes)?;
+                let mut to_check = changed_tables.borrow_mut();
+                sign_schema_changes(
+                    inner,
+                    tx,
+                    &previous,
+                    &current_schema,
+                    changes,
+                    &mut to_check,
+                )?;
+                if last {
+                    check_changed_tables(tx, &current_schema, &to_check)?;
+                }
                 inner.context.remove_pending_for_missing_tables(tx)?;
                 sign_pending(tx, &inner.context, inner.signature_provider.as_ref()).map(|_| {
                     *previous_schema.borrow_mut() = current_schema;
@@ -88,9 +111,10 @@ fn sign_schema_changes(
     previous: &SyncedColumns,
     current: &SyncedColumns,
     changes: &[ColumnChange],
+    to_check: &mut HashSet<String>,
 ) -> Result<()> {
     let provider = inner.signature_provider.as_ref();
-    let renamed_tables = baseline_new_columns(tx, previous, current, changes)?;
+    let renamed_tables = baseline_new_columns(tx, previous, current, changes, to_check)?;
     for table in current.keys() {
         if !previous.contains_key(table) || renamed_tables.contains(table.as_str()) {
             sign_upgrade::resign_table_identity(tx, table, &inner.hlc, provider)?;
@@ -103,13 +127,14 @@ fn sign_schema_changes(
 /// sets that table's triggers up again, so later migrations stamp them. A
 /// column it renamed is not added: its records moved with it (spec 007); a
 /// column added under a name a rename or a drop freed is. Returns the tables
-/// that carry the triggers of another name, which are left as they are. A
-/// table the migration renamed is checked against the rules of synced tables.
+/// that carry the triggers of another name, which are left as they are. Adds
+/// every table the migration renamed or added columns to to `to_check`.
 fn baseline_new_columns<'a>(
     tx: &Transaction<'_>,
     previous: &SyncedColumns,
     current: &'a SyncedColumns,
     changes: &[ColumnChange],
+    to_check: &mut HashSet<String>,
 ) -> Result<HashSet<&'a str>> {
     let (moved, freed) = moved_and_freed(changes);
     let earlier_names = earlier_names(changes);
@@ -119,7 +144,7 @@ fn baseline_new_columns<'a>(
             renamed_tables.insert(table.as_str());
         }
         if earlier_names.contains_key(&table.to_ascii_lowercase()) {
-            check_renamed_table(tx, table).map_err(DatabaseError::from)?;
+            to_check.insert(table.clone());
         }
         // A table the migration created has no earlier columns of its own. One
         // rebuilt under the name of a synced table takes over that one's.
@@ -142,14 +167,29 @@ fn baseline_new_columns<'a>(
         if added.is_empty() {
             continue;
         }
+        to_check.insert(table.clone());
         schema::baseline_added_columns(tx, table, &added)?;
         if !renamed_tables.contains(table.as_str())
             && !has_no_crdt_triggers(tx, table).map_err(DatabaseError::from)?
         {
-            setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
+            renew_triggers(tx, table).map_err(DatabaseError::from)?;
         }
     }
     Ok(renamed_tables)
+}
+
+/// Checks the tables of `to_check` that still exist against the rules of
+/// synced tables. Runs in the last pending migration: an earlier one may
+/// leave a table for a later one to finish.
+fn check_changed_tables(
+    tx: &Transaction<'_>,
+    current: &SyncedColumns,
+    to_check: &HashSet<String>,
+) -> Result<()> {
+    for table in current.keys().filter(|table| to_check.contains(*table)) {
+        check_changed_table(tx, table).map_err(DatabaseError::from)?;
+    }
+    Ok(())
 }
 
 /// The name each renamed table had before the migration, by its lowercase

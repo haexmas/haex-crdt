@@ -2,7 +2,8 @@
 //! SQL function the CRDT triggers call for every column they stamp.
 //!
 //! In a deferred transaction it records the column as pending and returns
-//! NULL; the crate signs it before `COMMIT`. Otherwise it signs at once and
+//! NULL; the crate signs it before `COMMIT`. In a migration of an open it
+//! notes the table and returns NULL; the open signs it later. Otherwise it signs at once and
 //! returns the signature as lowercase hex. Either way the trigger replaces
 //! the column's old signature with the result, so a NULL removes it.
 
@@ -76,6 +77,9 @@ fn sign_column_call(
         pk.push((text(i)?, ctx.get_raw(i + 1)));
     }
     let (table, column) = (text(0)?, text(1)?);
+    if context.note_if_left_unsigned(table) {
+        return Ok(None);
+    }
     let hlc = ctx.get_raw(2).as_str().ok();
     if context.record_stamp_if_deferred(table, column, hlc, &pk)? {
         return Ok(None);

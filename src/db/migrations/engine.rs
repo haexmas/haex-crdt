@@ -90,7 +90,7 @@ pub fn run_migrations(
         consumer_source,
         &MigrationHooks {
             changed: &|_| {},
-            before_commit: &|_, _| Ok(()),
+            before_commit: &|_, _, _| Ok(()),
         },
     )
 }
@@ -99,7 +99,9 @@ pub fn run_migrations(
 /// given the columns the migration renamed or dropped in synced tables:
 /// the columns it added get their baseline, and
 /// [`crate::Database::apply_migrations`] signs what the migration stamped.
-pub(crate) type BeforeCommit<'a> = dyn Fn(&Transaction<'_>, &[ColumnChange]) -> Result<()> + 'a;
+/// The flag tells whether it is the last pending migration of its journal.
+pub(crate) type BeforeCommit<'a> =
+    dyn Fn(&Transaction<'_>, &[ColumnChange], bool) -> Result<()> + 'a;
 
 /// What [`run_migrations_with`] calls while it applies migrations.
 pub(crate) struct MigrationHooks<'a> {
@@ -221,6 +223,9 @@ fn reconcile_and_apply(
         }
     }
 
+    let last_pending = source_list
+        .iter()
+        .rfind(|name| !journaled.iter().any(|(done, _)| done == name.as_str()));
     let mut applied = 0usize;
     for name in source_list {
         let content = load(name)?;
@@ -231,6 +236,7 @@ fn reconcile_and_apply(
             &content,
             &accepted_historical_digests(name),
             transform_ddl,
+            last_pending == Some(name),
             hooks,
         )? {
             applied += 1;
@@ -252,6 +258,7 @@ fn read_journal(conn: &Connection, journal_table: &str) -> Result<Vec<(String, S
     Ok(rows)
 }
 
+#[allow(clippy::too_many_arguments)] // Passed on to the transaction as they are.
 fn apply_single_migration(
     conn: &mut Connection,
     journal_table: &str,
@@ -259,6 +266,7 @@ fn apply_single_migration(
     content: &str,
     accepted_historical_digests: &[String],
     transform_ddl: bool,
+    last: bool,
     hooks: &MigrationHooks<'_>,
 ) -> Result<bool> {
     with_fk_disabled(conn, |conn| {
@@ -269,11 +277,13 @@ fn apply_single_migration(
             content,
             accepted_historical_digests,
             transform_ddl,
+            last,
             hooks,
         )
     })
 }
 
+#[allow(clippy::too_many_arguments)] // The journal entry and the hooks need each of them.
 fn apply_single_migration_tx(
     conn: &mut Connection,
     journal_table: &str,
@@ -281,6 +291,7 @@ fn apply_single_migration_tx(
     content: &str,
     accepted_historical_digests: &[String],
     transform_ddl: bool,
+    last: bool,
     hooks: &MigrationHooks<'_>,
 ) -> Result<bool> {
     let digest = sha256_hex(content.as_bytes());
@@ -320,7 +331,7 @@ fn apply_single_migration_tx(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
         params![name.as_str(), digest],
     )?;
-    (hooks.before_commit)(&tx, &changes)?;
+    (hooks.before_commit)(&tx, &changes, last)?;
     tx.commit()?;
     Ok(true)
 }
