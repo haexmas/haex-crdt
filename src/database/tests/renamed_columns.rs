@@ -211,6 +211,7 @@ fn a_column_and_its_table_renamed_together_keep_their_values() {
     let changes = shipped(&a, "things");
     // The table rename queued every column, and the entry follows the column
     // rename: `label` ships like a column that kept its name.
+    assert!(!of_column(&changes, "label").is_empty());
     assert_eq!(
         of_column(&changes, "label").len(),
         of_column(&changes, "body").len()

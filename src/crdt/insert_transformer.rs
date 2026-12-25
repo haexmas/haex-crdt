@@ -237,6 +237,10 @@ impl InsertTransformer {
     /// eine Konflikt-Auflösung frische HLC-Metadaten trägt.
     ///
     /// MySQL's `ON DUPLICATE KEY UPDATE` bleibt abgelehnt (kein SQLite-Feature).
+    ///
+    /// The `DO UPDATE SET` targets must be the stored column names, letter
+    /// case included, as [`crate::Database::write`] passes them: whether a
+    /// column syncs is read from its name.
     pub fn transform_insert(
         &self,
         insert_stmt: &mut Insert,

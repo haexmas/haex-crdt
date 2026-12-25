@@ -1,10 +1,11 @@
 //! `haex-crdt` — SQLite + SQLCipher storage with column-level LWW CRDT sync.
 //!
 //! [`Database`] opens an encrypted database file and runs the consumer's
-//! migrations. [`Database::write`] stamps and signs what it writes,
-//! [`Database::scan_table_for_local_changes`] lists it for a peer, and
-//! [`Database::apply_remote_changes`] merges what a peer sends, holding what
-//! cannot apply yet. Sync transport and identity stay with the consumer,
+//! migrations. [`Database::write`] stamps and signs the synced values it
+//! writes, [`Database::scan_table_for_local_changes`] lists them for a peer,
+//! and [`Database::apply_remote_changes`] merges what a peer sends, holding
+//! what cannot apply yet. What exceeds a hold limit is refused instead, and
+//! the next pull asks for it again. Sync transport and identity stay with the consumer,
 //! which plugs in through [`DatabaseBootstrap`], [`MigrationSource`] and
 //! [`SignatureProvider`].
 //!

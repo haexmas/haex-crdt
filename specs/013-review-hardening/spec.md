@@ -68,8 +68,8 @@ row in one merge.
 - **FR-003** Verify signatures in the current format only. This ends the exception of spec 003 for
   the untyped BLOB format, which no release since 0.5.0 writes.
 - **FR-004** Resolve UNIQUE collisions caused by a merge's own writes with the rules of specs 004
-  and 011, equally on every store. A collision no rule covers holds the group and never fails the
-  batch.
+  and 011, equally on every store. In a store, a collision no rule covers holds the group and never
+  fails the batch; a consumer's own apply policy may still skip the row or abort.
 - **FR-005** Refuse at setup a UNIQUE index over a generated column, which can never be resolved.
 - **FR-006** Follow every move of a key within one merge, keep device-local values of a moved row,
   and choose the surviving entry in clock order. Treat an incomplete surviving key as absent.
@@ -111,3 +111,5 @@ These confirmed defects need a decision on sync semantics first and are out of s
 - The sign of a zero in a column without a type.
 - Which clock a reference rewritten by a merge carries. It gets a new one, so when a store merges
   before a colliding row arrives, the older claim can win. All stores still agree on the winner.
+- What becomes of held changes for a column a migration drops. They stay held and block their scope,
+  and can apply to a column added again under the same name.
