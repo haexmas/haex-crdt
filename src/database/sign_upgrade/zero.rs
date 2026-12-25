@@ -138,8 +138,12 @@ fn is_zero(value: &JsonValue) -> bool {
     value.is_f64() && value.as_f64() == Some(0.0)
 }
 
-fn is_negative_zero(value: &JsonValue) -> bool {
-    is_zero(value) && value.as_f64().is_some_and(f64::is_sign_negative)
+fn has_negative_zero(value: &JsonValue) -> bool {
+    match value {
+        JsonValue::Array(values) => values.iter().any(has_negative_zero),
+        JsonValue::Object(object) => object.values().any(has_negative_zero),
+        _ => is_zero(value) && value.as_f64().is_some_and(f64::is_sign_negative),
+    }
 }
 
 /// Gives the held changes signed with a negative zero its one form and signs
@@ -180,7 +184,7 @@ fn without_sign(
     let Ok(mut key) = key_parts(&change.row_pks) else {
         return Ok(None);
     };
-    let signed = is_negative_zero(&change.value) || key.iter().any(|(_, v)| is_negative_zero(v));
+    let signed = has_negative_zero(&change.value) || key.iter().any(|(_, v)| has_negative_zero(v));
     let Some(sig) = change.sig.as_ref().filter(|_| signed) else {
         return Ok(None);
     };

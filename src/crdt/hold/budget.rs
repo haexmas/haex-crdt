@@ -40,6 +40,21 @@ impl Held {
         }
         group_bytes(&self.candidate.changes).saturating_sub(self.candidate.stored_bytes)
     }
+
+    /// The bytes a stored group adds to its scope because it came from
+    /// another one. They are not measured against the limit, but later
+    /// groups are.
+    fn moved_bytes(&self) -> usize {
+        let candidate = &self.candidate;
+        let moved = candidate.stored.is_some()
+            && !self.received
+            && candidate.stored_scope != candidate.scope;
+        if moved {
+            group_bytes(&candidate.changes)
+        } else {
+            0
+        }
+    }
 }
 
 impl Budget {
@@ -108,6 +123,12 @@ impl Budget {
     pub fn hold(&mut self, conn: &Connection, held: Held, into: &mut Vec<Held>) -> Result<()> {
         let bytes = held.additional_bytes();
         if bytes == 0 {
+            let moved = held.moved_bytes();
+            if moved > 0 {
+                let used = self.used_in(conn, &held.candidate.scope)?;
+                self.used
+                    .insert(held.candidate.scope.clone(), used.saturating_add(moved));
+            }
             into.push(held);
             return Ok(());
         }
@@ -129,7 +150,7 @@ impl Budget {
 
     /// Gives back the bytes `held` took, when the call no longer holds it.
     pub fn release(&mut self, held: &Held) {
-        let bytes = held.additional_bytes();
+        let bytes = held.additional_bytes() + held.moved_bytes();
         if let Some(used) = self.used.get_mut(&held.candidate.scope) {
             *used = used.saturating_sub(bytes);
         }

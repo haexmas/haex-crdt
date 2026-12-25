@@ -4,7 +4,7 @@
 //! renames between them. A table rebuild that leaves a column out has no
 //! `DROP COLUMN` statement, so statements alone would not tell.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Transaction;
 
@@ -131,17 +131,28 @@ pub(crate) fn settle_schema_change(
             queue_delete_log(tx, now)?;
         }
         let left = &current[now];
-        let gone: Vec<String> = columns
+        let tables = [renamed_away, now];
+        let mut gone: Vec<String> = columns
             .iter()
             .filter(|c| !c.ends_with(NO_SYNC_SUFFIX))
-            .filter(|c| left_sync(c, table, [renamed_away, now], left, changes))
+            .filter(|c| left_sync(c, table, tables, left, changes))
             .cloned()
             .collect();
+        for column in passing_columns(tables, changes) {
+            if !contains_name(columns, column) && !contains_name(left, column) {
+                gone.push(column.to_string());
+            }
+        }
         if gone.is_empty() {
             continue;
         }
-        // A new column of the name has records of its own already.
-        let absent: Vec<String> = gone.iter().filter(|c| !left.contains(c)).cloned().collect();
+        // A new column of the name has records of its own already, whatever
+        // its letter case: SQLite takes both for one column.
+        let absent: Vec<String> = gone
+            .iter()
+            .filter(|c| !contains_name(left, c))
+            .cloned()
+            .collect();
         drop_column_records(tx, now, &absent)?;
         // Peers may name the table either way; the old name can meanwhile
         // belong to another table.
@@ -163,6 +174,39 @@ pub(crate) fn settle_schema_change(
     Ok(())
 }
 
+fn contains_name(columns: &[String], name: &str) -> bool {
+    columns.iter().any(|c| c.eq_ignore_ascii_case(name))
+}
+
+/// The shipped columns `changes` dropped from the table that ends under one
+/// of `tables`, including one they added first: a peer that ran the same
+/// changes apart can have sent values for it.
+fn passing_columns<'a>(
+    tables: [&'a str; 2],
+    changes: &'a [ColumnChange],
+) -> impl Iterator<Item = &'a str> {
+    let mut seen = BTreeSet::new();
+    changes
+        .iter()
+        .enumerate()
+        .filter_map(move |(at, change)| match change {
+            ColumnChange::Dropped { table, column }
+                if !column.ends_with(NO_SYNC_SUFFIX)
+                    && ends_as(table, &tables, &changes[at + 1..]) =>
+            {
+                Some(column.as_str())
+            }
+            _ => None,
+        })
+        .filter(move |column| seen.insert(*column))
+}
+
+/// Whether `table` has one of the names `tables` after `changes`.
+fn ends_as(table: &str, tables: &[&str], changes: &[ColumnChange]) -> bool {
+    let name = final_name(table, changes);
+    tables.iter().any(|table| name.eq_ignore_ascii_case(table))
+}
+
 /// The name `table` has after the renames of `changes`.
 fn final_name<'a>(table: &'a str, changes: &'a [ColumnChange]) -> &'a str {
     changes.iter().fold(table, |name, change| match change {
@@ -172,14 +216,18 @@ fn final_name<'a>(table: &'a str, changes: &'a [ColumnChange]) -> &'a str {
 }
 
 /// The names under which `table` can continue after `changes`: its own final
-/// name, then that of each table created under its name after a rename took
-/// the one before away.
+/// name, then that of each table created under a name it had until a rename
+/// took it away.
 fn names_after<'a>(table: &'a str, changes: &'a [ColumnChange]) -> Vec<&'a str> {
     let mut names = vec![final_name(table, changes)];
+    let mut had = vec![table];
     for (at, change) in changes.iter().enumerate() {
-        if matches!(change, ColumnChange::TableRenamed { from, .. } if from.eq_ignore_ascii_case(table))
-        {
-            names.push(final_name(table, &changes[at + 1..]));
+        let ColumnChange::TableRenamed { from, to } = change else {
+            continue;
+        };
+        if had.iter().any(|name| name.eq_ignore_ascii_case(from)) {
+            names.push(final_name(from, &changes[at + 1..]));
+            had.push(to);
         }
     }
     names
@@ -215,10 +263,7 @@ fn left_sync(
     let mut name = column;
     let mut table_name = table;
     for (at, change) in changes.iter().enumerate() {
-        let is_table = |other: &str| {
-            let name = final_name(other, &changes[at + 1..]);
-            tables.iter().any(|table| name.eq_ignore_ascii_case(table))
-        };
+        let is_table = |other: &str| ends_as(other, &tables, &changes[at + 1..]);
         match change {
             ColumnChange::Renamed(rename)
                 if rename.old.eq_ignore_ascii_case(name) && is_table(&rename.table) =>
@@ -241,5 +286,5 @@ fn left_sync(
             _ => {}
         }
     }
-    name.ends_with(NO_SYNC_SUFFIX) || !left.iter().any(|c| c.eq_ignore_ascii_case(name))
+    name.ends_with(NO_SYNC_SUFFIX) || !contains_name(left, name)
 }

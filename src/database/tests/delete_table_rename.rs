@@ -291,3 +291,54 @@ fn a_rename_beside_a_passing_unique_index_is_accepted() {
         assert_eq!(a.rows("things"), 1, "{route:?}");
     }
 }
+
+#[test]
+fn deletes_and_dropped_columns_follow_a_rebuild_under_the_new_name() {
+    for route in [Route::Open, Route::Apply] {
+        let (a, b) = pair();
+        a.store.write("DELETE FROM items");
+        a.store.write("ALTER TABLE items ADD COLUMN extra TEXT");
+        a.store.write("ALTER TABLE items DROP COLUMN extra");
+        let rebuild = format!(
+            "ALTER TABLE items RENAME TO things;\n--> statement-breakpoint\n\
+             ALTER TABLE things RENAME TO __old;\n--> statement-breakpoint\n\
+             CREATE TABLE things (id TEXT PRIMARY KEY NOT NULL, title TEXT);\n\
+             --> statement-breakpoint\n\
+             INSERT INTO things {COPY} __old;\n--> statement-breakpoint\n\
+             DROP TABLE __old;"
+        );
+        let a = a.migrate(route, ("0002_things", &rebuild));
+        let b = b.migrate(route, RENAME);
+        let dropped =
+            "SELECT table_name || '.' || column_name FROM haex_crdt_dropped_columns_no_sync";
+        assert_eq!(a.store.text(dropped).as_deref(), Some("things.extra"));
+        assert!(a.log().iter().all(verifies), "{route:?}");
+        b.take(own_changes(&a.store.db, None));
+        assert_eq!(b.rows("things"), 0, "{route:?}");
+    }
+}
+
+#[test]
+fn a_rename_that_leaves_an_unsupported_unique_index_is_undone_and_can_be_fixed() {
+    const INDEX: &str = "CREATE UNIQUE INDEX bad ON items (title) WHERE title IS NOT NULL;\n\
+                         --> statement-breakpoint\n\
+                         ALTER TABLE items RENAME TO things;";
+    for route in [Route::Open, Route::Apply] {
+        let (a, _) = pair();
+        a.source.add("0002_things", INDEX);
+        let a = if route == Route::Open {
+            let Store { db, fx } = a.store;
+            drop(db);
+            assert!(Database::open(fx.config.clone()).is_err());
+            a.source.add("0002_things", RENAME.1);
+            let db = Database::open(fx.config.clone()).unwrap();
+            let store = Store { db, fx };
+            Peer { store, ..a }
+        } else {
+            assert!(a.store.db.apply_migrations().is_err());
+            assert_eq!(a.rows("items"), 1);
+            a.migrate(route, ("0002_things", RENAME.1))
+        };
+        assert_eq!(a.rows("things"), 1, "{route:?}");
+    }
+}

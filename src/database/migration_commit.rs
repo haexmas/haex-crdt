@@ -12,7 +12,7 @@ use super::{schema, sign_upgrade, DatabaseInner};
 use crate::crdt::resend;
 use crate::crdt::sign::commit::sign_pending;
 use crate::crdt::trigger::{
-    has_misplaced_triggers, has_no_crdt_triggers, setup_triggers_for_table,
+    check_renamed_table, has_misplaced_triggers, has_no_crdt_triggers, setup_triggers_for_table,
 };
 use crate::database::schema::{settle_schema_change, ColumnChange, SyncedColumns};
 use crate::db::error::DatabaseError;
@@ -103,7 +103,8 @@ fn sign_schema_changes(
 /// sets that table's triggers up again, so later migrations stamp them. A
 /// column it renamed is not added: its records moved with it (spec 007); a
 /// column added under a name a rename or a drop freed is. Returns the tables
-/// that carry the triggers of another name, which are left as they are.
+/// that carry the triggers of another name, which are left as they are. A
+/// table the migration renamed is checked against the rules of synced tables.
 fn baseline_new_columns<'a>(
     tx: &Transaction<'_>,
     previous: &SyncedColumns,
@@ -116,6 +117,9 @@ fn baseline_new_columns<'a>(
     for (table, columns) in current {
         if has_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
             renamed_tables.insert(table.as_str());
+        }
+        if earlier_names.contains_key(&table.to_ascii_lowercase()) {
+            check_renamed_table(tx, table).map_err(DatabaseError::from)?;
         }
         // A table the migration created has no earlier columns of its own. One
         // rebuilt under the name of a synced table takes over that one's.

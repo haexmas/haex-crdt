@@ -69,7 +69,8 @@ fn build_hlc(node_id: Option<ID>) -> HLC {
 /// quarter of a microsecond. A migration puts its result right after the value
 /// it replaces, under the same node (see [`crate::crdt::migration_clock`]);
 /// while the wall clock lags behind the HLC, the node's next write would
-/// otherwise get that very timestamp.
+/// otherwise get that very timestamp. A cell would have to change in more
+/// than this many statements of migrations between two writes to pass them.
 const RESERVED_TICKS: u64 = 1024;
 
 /// The only way to draw a timestamp from `hlc`.

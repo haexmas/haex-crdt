@@ -253,6 +253,39 @@ fn the_upgrade_signs_only_what_was_signed_with_the_sign() {
     assert_eq!(of("note").sig, Some(json!(forged)));
 }
 
+/// An object is no column value, but a group can be held with one until the
+/// schema lets it be read.
+#[test]
+fn the_upgrade_renews_a_held_change_with_a_negative_zero_inside_its_value() {
+    let b = store(GrowingSource::with(&[
+        ITEMS,
+        ("0002_note", "ALTER TABLE items ADD COLUMN note TEXT;"),
+    ]));
+    b.write("INSERT INTO items (id, note) VALUES ('a', 'x')");
+    let mut changes = all(&b.db, "items");
+    for change in &mut changes {
+        change.value = json!({ "n": [-0.0] });
+        change.sig = Some(json!(sign(&crate::crdt::apply::column_sig_preimage(
+            change
+        ))));
+    }
+    let a = store(GrowingSource::with(&[ITEMS]));
+    a.db.apply_remote_changes(changes.clone()).unwrap();
+    for change in &mut changes {
+        change.sig = Some(json!(sign(&earlier_preimage(change, r#"{"n":[-0.0]}"#))));
+    }
+    a.db.with_locked_conn(|conn| {
+        conn.execute(
+            &format!("UPDATE {TABLE_HELD_GROUPS} SET changes = ?1"),
+            [serde_json::to_vec(&changes).unwrap()],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let a = reopened(a);
+    assert_eq!(a.held().len(), 1);
+}
+
 #[test]
 fn the_upgrade_does_not_vouch_for_held_changes_of_others() {
     let b = super::held_support::store_with(GrowingSource::with(&[MEMBERS]), |config| {

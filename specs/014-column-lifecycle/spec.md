@@ -230,6 +230,13 @@ write, one of them signed by an unknown key.
   added again elsewhere. The value then lands in the new column until it is overwritten. Every
   device migrates at its own time, so remembering the time of the drop would not help. A new name is
   recommended when the meaning of a column changes; the crate does not enforce it.
+- **Known limit**: ticks are left free only after timestamps this version issues. An edit an earlier
+  version made one tick after the value a peer migrates, because its wall clock lagged, ties with the
+  migration's result. The larger value then wins on every store. The clock of a migrated value cannot
+  avoid that and still be the same on every device.
+- **Known limit**: a held change whose signature is renewed because of a negative zero carries this
+  store's signature from then on, like every value renewed by that one-time pass. Withdrawing trust in
+  its first signer afterwards does not stop it.
 - Drops made before this version are not known to the store. Values already held for them stay held.
 - Changes held under a table's old name are requested again by the consumer's policy, as today.
 - Out of scope: the clock of a reference rewritten by a merge. All stores already agree on the
