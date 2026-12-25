@@ -342,3 +342,36 @@ fn a_rename_that_leaves_an_unsupported_unique_index_is_undone_and_can_be_fixed()
         assert_eq!(a.rows("things"), 1, "{route:?}");
     }
 }
+
+#[test]
+fn a_table_that_takes_the_name_of_a_dropped_one_does_not_take_its_deletes() {
+    const AWAY: &str = "ALTER TABLE items RENAME TO __old;\n--> statement-breakpoint\n\
+                        ALTER TABLE notes RENAME TO items;\n--> statement-breakpoint\n\
+                        DROP TABLE __old;";
+    const DROPPED: &str = "DROP TABLE items;\n--> statement-breakpoint\n\
+                           ALTER TABLE notes RENAME TO items;";
+    for takeover in [AWAY, DROPPED] {
+        for route in ROUTES {
+            let (a, b) = pair();
+            a.store.write("ALTER TABLE items ADD COLUMN extra TEXT");
+            a.store.write("ALTER TABLE items DROP COLUMN extra");
+            a.store.write("DELETE FROM items");
+            // A peer past the delete: a full pull still carries the deletes of
+            // a table dropped under its own name.
+            let cursor = a.cursor();
+            let a = a.migrate(route, ("0002_takeover", takeover));
+            let b = b.migrate(route, ("0002_takeover", takeover));
+            assert_eq!(
+                a.store
+                    .count("SELECT COUNT(*) FROM haex_crdt_dropped_columns_no_sync"),
+                0,
+                "{route:?} {takeover}"
+            );
+            b.take(own_changes(&a.store.db, Some(&cursor)));
+            if takeover == AWAY {
+                b.take(own_changes(&a.store.db, None));
+            }
+            assert_eq!(b.rows("items"), 1, "{route:?} {takeover}");
+        }
+    }
+}

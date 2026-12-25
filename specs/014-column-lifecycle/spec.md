@@ -231,12 +231,16 @@ write, one of them signed by an unknown key.
   device migrates at its own time, so remembering the time of the drop would not help. A new name is
   recommended when the meaning of a column changes; the crate does not enforce it.
 - **Known limit**: ticks are left free only after timestamps this version issues. An edit an earlier
-  version made one tick after the value a peer migrates, because its wall clock lagged, ties with the
-  migration's result. The larger value then wins on every store. The clock of a migrated value cannot
-  avoid that and still be the same on every device.
+  version made on the same node one tick after the value a peer migrates, because its wall clock
+  lagged, ties with the migration's result. The value whose JSON text sorts last then wins on every
+  store: `9` over `10`. Clocks of different nodes never tie. The clock of a migrated value cannot
+  avoid the tie and still be the same on every device.
 - **Known limit**: a held change whose signature is renewed because of a negative zero carries this
   store's signature from then on, like every value renewed by that one-time pass. Withdrawing trust in
   its first signer afterwards does not stop it.
+- **Known limit**: a table that takes the name of one dropped under that name shares its recorded
+  deletes, as before this change. They are not sent again, but a store that pulls from the start can
+  still lose a row with the same key. Renaming the old table away first avoids it.
 - Drops made before this version are not known to the store. Values already held for them stay held.
 - Changes held under a table's old name are requested again by the consumer's policy, as today.
 - Out of scope: the clock of a reference rewritten by a merge. All stores already agree on the

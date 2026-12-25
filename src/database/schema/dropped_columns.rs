@@ -111,14 +111,16 @@ pub(crate) fn settle_schema_change(
     let Some(listed) = dropped::read(tx)? else {
         return Ok(());
     };
+    let takers = takers(previous, changes);
     let mut list = DroppedColumns::new();
     for (table, column) in &listed {
         list.extend(
-            table_now(table, current, changes).map(|now| (now.to_string(), column.clone())),
+            table_now(table, &takers, current, changes)
+                .map(|now| (now.to_string(), column.clone())),
         );
     }
     for (table, columns) in previous {
-        let Some(now) = table_now(table, current, changes) else {
+        let Some(now) = table_now(table, &takers, current, changes) else {
             continue;
         };
         let renamed_away = final_name(table, changes);
@@ -127,7 +129,7 @@ pub(crate) fn settle_schema_change(
                 move_delete_log(tx, name, now)?;
             }
         }
-        if now != table {
+        if now != table && !joins_other_deletes(table, previous, changes) {
             queue_delete_log(tx, now)?;
         }
         let left = &current[now];
@@ -233,15 +235,65 @@ fn names_after<'a>(table: &'a str, changes: &'a [ColumnChange]) -> Vec<&'a str> 
     names
 }
 
+/// The table of `previous` a rename in `changes` gave each name, by the
+/// lowercase name; the last one, if there were several. A name is missing if
+/// no table was renamed to it or the change created that table.
+fn takers<'a>(previous: &'a SyncedColumns, changes: &[ColumnChange]) -> BTreeMap<String, &'a str> {
+    let mut at: BTreeMap<String, &str> = previous
+        .keys()
+        .map(|table| (table.to_ascii_lowercase(), table.as_str()))
+        .collect();
+    for change in changes {
+        if let ColumnChange::TableRenamed { from, to } = change {
+            let taker = at.remove(&from.to_ascii_lowercase());
+            at.remove(&to.to_ascii_lowercase());
+            at.extend(taker.map(|table| (to.to_ascii_lowercase(), table)));
+        }
+    }
+    at
+}
+
+/// Whether a rename in `changes` gave `table` the name of another synced table
+/// that was dropped under it. The recorded deletes of both then share the
+/// name, and sending the other table's again would delete rows of this one.
+fn joins_other_deletes(table: &str, previous: &SyncedColumns, changes: &[ColumnChange]) -> bool {
+    let mut name = table;
+    for (at, change) in changes.iter().enumerate() {
+        let ColumnChange::TableRenamed { from, to } = change else {
+            continue;
+        };
+        if !from.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        name = to;
+        let moved_away = changes[..at].iter().any(|earlier| {
+            matches!(earlier, ColumnChange::TableRenamed { from, .. } if from.eq_ignore_ascii_case(to))
+        });
+        let taken = previous
+            .keys()
+            .any(|other| other.eq_ignore_ascii_case(to) && !other.eq_ignore_ascii_case(table));
+        if taken && !moved_away {
+            return true;
+        }
+    }
+    false
+}
+
 /// The synced table that continues `table`: the one it was renamed to, or
-/// one rebuilt under its name, whatever that is called now.
+/// one rebuilt under its name, whatever that is called now. Another table
+/// that took the name over (`takers`) does not.
 fn table_now<'a>(
     table: &str,
+    takers: &BTreeMap<String, &str>,
     current: &'a SyncedColumns,
     changes: &[ColumnChange],
 ) -> Option<&'a str> {
     names_after(table, changes)
         .into_iter()
+        .filter(|name| {
+            let taker = takers.get(&name.to_ascii_lowercase());
+            taker.is_none_or(|taker| taker.eq_ignore_ascii_case(table))
+        })
         .find_map(|name| current.get_key_value(name))
         .map(|(name, _)| name.as_str())
 }
