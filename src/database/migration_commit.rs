@@ -114,11 +114,13 @@ fn baseline_new_columns<'a>(
         if has_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
             renamed_tables.insert(table.as_str());
         }
-        let earlier_name = match earlier_names.get(&table.to_ascii_lowercase()) {
-            Some(earlier) => earlier.as_ref(),
-            None => Some(table),
-        };
-        let Some(old_columns) = earlier_name.and_then(|name| previous.get(name)) else {
+        // A table the migration created has no earlier columns of its own. One
+        // rebuilt under the name of a synced table takes over that one's.
+        let old_columns = earlier_names
+            .get(&table.to_ascii_lowercase())
+            .and_then(|earlier| previous.get(earlier))
+            .or_else(|| previous.get(table));
+        let Some(old_columns) = old_columns else {
             continue;
         };
         let added: Vec<String> = columns
@@ -144,15 +146,14 @@ fn baseline_new_columns<'a>(
 }
 
 /// The name each renamed table had before the migration, by its lowercase
-/// name at the end. A name a rename freed maps to `None`: a table created
-/// under it later is new.
-fn earlier_names(changes: &[ColumnChange]) -> HashMap<String, Option<String>> {
+/// name at the end.
+fn earlier_names(changes: &[ColumnChange]) -> HashMap<String, String> {
     let mut names = HashMap::new();
     for change in changes {
         if let ColumnChange::TableRenamed { from, to } = change {
             let earlier = names
-                .insert(from.to_ascii_lowercase(), None)
-                .unwrap_or_else(|| Some(from.clone()));
+                .remove(&from.to_ascii_lowercase())
+                .unwrap_or_else(|| from.clone());
             names.insert(to.to_ascii_lowercase(), earlier);
         }
     }

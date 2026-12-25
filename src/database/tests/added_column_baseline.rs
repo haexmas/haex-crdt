@@ -133,3 +133,47 @@ fn a_later_migration_backfilling_an_added_column_on_open_signs_the_value() {
     assert_eq!(slug.value, "t");
     assert!(changes.iter().all(super::resend_support::verifies));
 }
+
+/// A migration that rebuilds a table and copies the CRDT columns adds a
+/// column like an `ALTER TABLE` does, whichever table keeps the name.
+#[test]
+fn a_column_added_by_a_table_rebuild_gets_the_baseline() {
+    const COPIED: &str =
+        "id, title, haex_hlc_no_sync, haex_column_hlcs_no_sync, haex_column_sigs_no_sync";
+    const BREAK: &str = ";\n--> statement-breakpoint\n";
+    let columns = "(id TEXT PRIMARY KEY NOT NULL, title TEXT, status TEXT DEFAULT 'draft')";
+    for steps in [
+        [
+            format!("CREATE TABLE new_items {columns}"),
+            format!("INSERT INTO new_items ({COPIED}) SELECT {COPIED} FROM items"),
+            "DROP TABLE items".to_string(),
+            "ALTER TABLE new_items RENAME TO items".to_string(),
+        ],
+        [
+            "ALTER TABLE items RENAME TO old_items".to_string(),
+            format!("CREATE TABLE items {columns}"),
+            format!("INSERT INTO items ({COPIED}) SELECT {COPIED} FROM old_items"),
+            "DROP TABLE old_items".to_string(),
+        ],
+    ] {
+        let rebuild: &'static str = steps.join(BREAK).leak();
+        let mut fx = Fixture::with_source(source(&[ITEMS]));
+        let db = Database::open(fx.config.clone()).unwrap();
+        db.write(|tx| tx.execute("INSERT INTO items (id, title) VALUES ('r1', 't')", &[]))
+            .unwrap();
+        drop(db);
+        fx.config.migration_source = source(&[ITEMS, ("0002_rebuild", rebuild)]);
+        let db = Database::open(fx.config.clone()).unwrap();
+
+        let changes = db
+            .scan_table_for_local_changes("items", None, ScanFilters::default())
+            .unwrap();
+        let status = changes
+            .iter()
+            .find(|change| change.column_name == "status")
+            .unwrap_or_else(|| panic!("the added column ships: {rebuild}"));
+        assert_eq!(status.value, "draft");
+        assert_eq!(status.hlc_timestamp, "0/1");
+        assert!(super::resend_support::verifies(status));
+    }
+}
