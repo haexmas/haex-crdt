@@ -26,9 +26,17 @@ Tags are never moved, deleted or reused; a published version is never replaced, 
 
 **Cutting a release.** The [release workflow](.github/workflows/release.yml) runs [release-plz](https://release-plz.dev) on every push to `main` and keeps one pull request `chore: release vX.Y.Z` current with the next version and its changelog entry. Only `feat`, `fix`, `perf` and `refactor` commits open it; other commits are listed once it is open. To release, review that pull request, wait for CI and merge it with rebase-merge or a merge commit, never squash; the version is published on crates.io, then the tag and the GitHub release follow. Do not edit the version in `Cargo.toml`, create `v*` tags or run `cargo publish` by hand. The workflow acts as a GitHub App whose credentials are the repository secrets `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_PRIVATE_KEY`, so that CI runs on the release pull request. It publishes through crates.io trusted publishing, without a registry secret. The release pull request also reports the result of [cargo-semver-checks](https://github.com/obi1kenobi/cargo-semver-checks) against the last published version; an API break that no commit declares still raises the minor version.
 
+## Upgrading from 0.10
+
+0.11 changes the following. Check these before rolling it out.
+
+- **Apply outcome.** `ApplyReport` has the field `skipped_dropped_column`, and `refused` also counts cells of an unknown signer left out beside a held group (`RefusalReason::UnknownSigner`).
+- **Dropped columns, updates in migrations and renamed tables** behave as described under [Writing and reading](#writing-and-reading).
+- **Negative zero** is signed and shipped as zero. The first open renews signatures over the other form once.
+
 ## Upgrading from 0.9
 
-The release after 0.9 changes the following. Check these before rolling it out.
+0.10 changes the following. Check these before rolling it out.
 
 - **Old BLOB signatures.** Changes signed in the untyped BLOB format of versions before 0.5.0 are refused.
 - **Generated columns.** Setup refuses a `UNIQUE` index over a generated column, with the reason it gives for an index on an expression.
@@ -36,9 +44,6 @@ The release after 0.9 changes the following. Check these before rolling it out.
 - **Guarded SQL** may not use names starting with `z_dirty_` for common table expressions or aliases, create objects on or named like the crate's own tables, or create triggers that write them.
 - **Table-name helpers.** `extract_table_names_from_*` report the tables of subqueries, joins and expressions and leave out common table expressions. The primary table stays first.
 - **Constraint hook.** `ApplyPolicy::on_constraint` receives the values as the peer sent them.
-- **Apply outcome.** `ApplyReport` has the field `skipped_dropped_column`, and `refused` also counts cells of an unknown signer left out beside a held group (`RefusalReason::UnknownSigner`).
-- **Dropped columns, updates in migrations and renamed tables** behave as described under [Writing and reading](#writing-and-reading).
-- **Negative zero** is signed and shipped as zero. The first open renews signatures over the other form once.
 
 ## Upgrading from 0.8
 
