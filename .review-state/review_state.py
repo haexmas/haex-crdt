@@ -17,7 +17,7 @@ Commands (all print JSON, except ``status``):
     fix ID               a person marks a finding fixed
     reopen ID            take a fixed or rejected finding back
     status               the ledger as one line per finding
-    forget               delete the ledger of this scope
+    forget               drop the findings of this scope (ids keep counting)
 
 ``reconcile``, ``record`` and ``threads`` compare findings with the files, so
 they refuse a working tree with uncommitted changes (``--allow-dirty``); and
@@ -55,11 +55,20 @@ from ledger_store import (  # noqa: E402
     TAGS,
     LedgerError,
     count_anchor,
+    empty,
     load,
     locked,
     normalize,
     save,
     status_lines,
+)
+from ledger_threads import (  # noqa: E402
+    apply_threads,
+    link,
+    parse_thread_states,
+    require,
+    resolve,
+    summary,
 )
 
 DEFAULT_MIN_CONFIDENCE = 7
@@ -137,25 +146,18 @@ def anchor_matches(file: str, anchor: list[str]) -> int:
     return count_anchor(path.read_text(encoding="utf-8", errors="replace"), anchor)
 
 
-def _require(raw: dict[str, Any], key: str, kind: type, where: str) -> Any:
-    value = raw.get(key)
-    if not isinstance(value, kind) or isinstance(value, bool) or value in ("", None):
-        raise LedgerError(f"{where}: `{key}` must be a non-empty {kind.__name__}")
-    return value
-
-
 def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     where = f"finding {index}"
     if not isinstance(raw, dict):
         raise LedgerError(f"{where}: must be an object")
-    file = _require(raw, "file", str, where)
-    problem_key = _require(raw, "key", str, where)
-    anchor = normalize(_require(raw, "anchor", str, where))
+    file = require(raw, "file", str, where)
+    problem_key = require(raw, "key", str, where)
+    anchor = normalize(require(raw, "anchor", str, where))
     if not anchor or len(anchor) > MAX_ANCHOR_LINES:
         raise LedgerError(
             f"{where}: `anchor` must be 1 to {MAX_ANCHOR_LINES} non-blank source lines"
         )
-    severity, confidence = _require(raw, "severity", int, where), raw.get("confidence")
+    severity, confidence = require(raw, "severity", int, where), raw.get("confidence")
     if not 1 <= severity <= 5:
         raise LedgerError(f"{where}: `severity` must be 1 to 5")
     if not isinstance(confidence, int) or isinstance(confidence, bool) or not 0 <= confidence <= 10:
@@ -163,27 +165,39 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     tag = raw.get("tag")
     if not isinstance(tag, str) or tag not in TAGS:
         raise LedgerError(f"{where}: `tag` must be one of {sorted(TAGS)}")
-    start = _require(raw, "start_line", int, where)
+    start = require(raw, "start_line", int, where)
     end = raw.get("end_line", start)
     if not isinstance(end, int) or isinstance(end, bool) or end < start or start < 1:
         raise LedgerError(
             f"{where}: `start_line` and `end_line` must be lines, end not before start"
         )
     path = _repo_file(file)  # refuses a path that leaves the repository
+    removed = raw.get("removed_code", False)
+    if not isinstance(removed, bool):
+        raise LedgerError(f"{where}: `removed_code` must be true or false")
     if path is not None:
         try:
             _git("ls-files", "--error-unmatch", "--", file)
         except LedgerError as error:
             raise LedgerError(f"{file}: finding anchors must refer to a tracked file") from error
-        if anchor_matches(file, anchor) > 1:
+        matches = anchor_matches(file, anchor)
+        if matches > 1:
             raise LedgerError(f"{file}: anchor matches multiple locations; add more context")
+    if anchor_matches(file, anchor) != (0 if removed else 1):
+        raise LedgerError(
+            f"{file}: the anchor is still in the file, so it is not `removed_code`"
+            if removed
+            else f"{file}: anchor not found; quote the current lines, or set `removed_code` "
+            "for a finding about deleted code"
+        )
     return {
         "file": file,
         "anchor": anchor,
+        "anchored": not removed,
         "problem_key": problem_key,
         "fingerprint": fingerprint(problem_key),
-        "title": _require(raw, "title", str, where),
-        "details": _require(raw, "details", str, where),
+        "title": require(raw, "title", str, where),
+        "details": require(raw, "details", str, where),
         "tag": tag,
         "severity": severity,
         "confidence": confidence,
@@ -194,26 +208,6 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     }
 
 
-def _summary(entry: dict[str, Any]) -> dict[str, Any]:
-    keys = (
-        "id",
-        "problem_key",
-        "file",
-        "title",
-        "tag",
-        "severity",
-        "confidence",
-        "start_line",
-        "end_line",
-        "status",
-        "seen",
-    )
-    extra = {"resolution": entry.get("resolution"), "thread": entry.get("thread")}
-    result = {key: entry[key] for key in keys} | extra
-    result["key"] = result.pop("problem_key")
-    return result
-
-
 def _find(ledger: dict[str, Any], finding_id: str) -> dict[str, Any]:
     for entry in ledger["findings"]:
         if entry["id"] == finding_id:
@@ -222,18 +216,11 @@ def _find(ledger: dict[str, Any], finding_id: str) -> dict[str, Any]:
     raise LedgerError(f"no finding {finding_id} in this ledger")
 
 
-def _resolve(
-    ledger: dict[str, Any], entry: dict[str, Any], status: str, by: str, reason: str
-) -> None:
-    entry["status"] = status
-    entry["resolution"] = {"by": by, "reason": reason, "round": ledger["round"], "at": _now()}
-
-
 def reconcile(ledger: dict[str, Any]) -> dict[str, Any]:
     needs_review = []
     for entry in ledger["findings"]:
         if entry["status"] == OPEN and anchor_matches(entry["file"], entry["anchor"]) != 1:
-            needs_review.append(_summary(entry))
+            needs_review.append(summary(entry))
     return {"needs_review": needs_review}
 
 
@@ -241,7 +228,7 @@ def prior(ledger: dict[str, Any]) -> dict[str, Any]:
     groups: dict[str, list[dict[str, Any]]] = {OPEN: [], FIXED: [], REJECTED: []}
     for entry in ledger["findings"]:
         groups[entry["status"]].append(
-            _summary(entry)
+            summary(entry)
             | {
                 "confidence": entry["confidence"],
                 "details": entry["details"],
@@ -251,6 +238,23 @@ def prior(ledger: dict[str, Any]) -> dict[str, Any]:
         )
     rounds = ledger.get("rounds", [])
     return {"round": ledger["round"], "head": rounds[-1]["head"] if rounds else None, **groups}
+
+
+def _located(entry: dict[str, Any]) -> tuple[int, bool]:
+    matches = anchor_matches(entry["file"], entry["anchor"])
+    return matches, _repo_file(entry["file"]) is not None
+
+
+def forget(path: Path, scope: str) -> None:
+    """Drop the findings but keep counting ids, so a delayed `reject RV-3` hits nothing new."""
+    text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    # Read as text, not loaded: a corrupt ledger is what `forget` is recommended for.
+    counts = re.findall(r'"(?:id": *"RV-|offset": *)(\d+)', text)
+    used = max((int(count) for count in counts), default=0)
+    if used:
+        save(path, empty(scope) | {"offset": used})
+    else:
+        path.unlink(missing_ok=True)
 
 
 def record(
@@ -282,7 +286,7 @@ def record(
             }
             entry |= {"proposal": finding["proposal"], "confidence": finding["confidence"]}
             entry |= {
-                "id": f"RV-{len(entries) + 1}",
+                "id": f"RV-{ledger.get('offset', 0) + len(entries) + 1}",
                 "status": OPEN,
                 "first_round": rnd,
                 "reopened": 0,
@@ -306,6 +310,7 @@ def record(
                 for k in (
                     "file",
                     "anchor",
+                    "anchored",
                     "problem_key",
                     "fingerprint",
                     "start_line",
@@ -317,67 +322,11 @@ def record(
         entry["last_round"] = rnd
         touched.add(entry["id"])
         out[bucket].append(
-            _summary(entry) | {"details": entry["details"], "proposal": entry["proposal"]}
+            summary(entry) | {"details": entry["details"], "proposal": entry["proposal"]}
         )
     out["not_raised_again"] = [
-        _summary(e) for e in entries if e["status"] == OPEN and e["id"] not in touched
+        summary(e) for e in entries if e["status"] == OPEN and e["id"] not in touched
     ]
-    return out
-
-
-def link(ledger: dict[str, Any], entry: dict[str, Any], thread: str) -> dict[str, Any]:
-    for other in ledger["findings"]:
-        if other is not entry and other.get("thread") == thread:
-            raise LedgerError(f"thread {thread} already belongs to {other['id']}")
-    entry["thread"] = thread
-    return _summary(entry)
-
-
-def parse_thread_states(raw: Any) -> list[dict[str, Any]]:
-    if not isinstance(raw, list):
-        raise LedgerError("stdin must be a JSON array of thread states")
-    states = []
-    for index, item in enumerate(raw):
-        where = f"thread state {index}"
-        if not isinstance(item, dict) or not isinstance(item.get("resolved"), bool):
-            raise LedgerError(f"{where}: needs `thread` and a boolean `resolved`")
-        by = item.get("resolved_by")
-        states.append(
-            {
-                "thread": _require(item, "thread", str, where),
-                "resolved": item["resolved"],
-                "resolved_by": by if isinstance(by, str) and by else "the author",
-            }
-        )
-    return states
-
-
-def apply_threads(ledger: dict[str, Any], states: list[dict[str, Any]]) -> dict[str, Any]:
-    """An author resolving a thread settles it: fixed if the code is gone, else dismissed."""
-    out: dict[str, list[Any]] = {"fixed": [], "rejected": [], "unknown": []}
-    by_thread = {e["thread"]: e for e in ledger["findings"] if e.get("thread")}
-    for state in states:
-        entry = by_thread.get(state["thread"])
-        if entry is None:
-            out["unknown"].append(state["thread"])
-        elif state["resolved"] and entry["status"] == OPEN:
-            matches = anchor_matches(entry["file"], entry["anchor"])
-            if matches > 1:
-                out.setdefault("ambiguous", []).append(_summary(entry))
-            elif matches == 1:
-                _resolve(
-                    ledger,
-                    entry,
-                    REJECTED,
-                    state["resolved_by"],
-                    "thread resolved, the code is unchanged",
-                )
-                out["rejected"].append(_summary(entry))
-            else:
-                _resolve(
-                    ledger, entry, FIXED, state["resolved_by"], "thread resolved, the code is gone"
-                )
-                out["fixed"].append(_summary(entry))
     return out
 
 
@@ -444,7 +393,7 @@ def run(args: argparse.Namespace) -> Any:
         if _ledger_path(args.scope) != path:
             raise LedgerError("the review scope changed while waiting for the ledger lock")
         if args.command == "forget":
-            path.unlink(missing_ok=True)
+            forget(path, _scope_name(args.scope))
             return {"forgotten": path.name}
         if args.command in ("reconcile", "record", "threads"):
             _require_clean(args.allow_dirty)
@@ -468,7 +417,7 @@ def run(args: argparse.Namespace) -> Any:
             if _ledger_path(args.scope) != path or _reviewed_head(args.reviewed) != head:
                 raise LedgerError("the branch moved while recording; review the new head again")
         elif args.command == "threads":
-            result = apply_threads(ledger, thread_states)
+            result = apply_threads(ledger, thread_states, _located)
         else:
             entry = _find(ledger, args.id)
             if args.command == "link":
@@ -477,11 +426,11 @@ def run(args: argparse.Namespace) -> Any:
                 entry["status"] = OPEN
                 entry.pop("resolution", None)
                 entry["thread"] = None
-                result = _summary(entry)
+                result = summary(entry)
             else:
                 status = REJECTED if args.command == "reject" else FIXED
-                _resolve(ledger, entry, status, _person(args), args.reason or "marked fixed")
-                result = _summary(entry)
+                resolve(ledger, entry, status, _person(args), args.reason or "marked fixed")
+                result = summary(entry)
         save(path, ledger)
         return result
 

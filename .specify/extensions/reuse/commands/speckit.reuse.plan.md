@@ -55,7 +55,9 @@ $ARGUMENTS
 5. **Stop for the operator** when a candidate is neither clearly the same
    thing nor clearly something else, or when extending it would change
    behaviour its other callers rely on. State the candidate, the difference
-   and the options; do not pick one.
+   and the options; do not pick one. The plan is not written until the operator
+   has answered: end the turn here, even though the calling command expects to
+   continue once this hook has finished.
 
 6. **Hand over to the plan.** Output the three lists under the heading
    `## Reuse`. The plan written next MUST contain this section unchanged, and
