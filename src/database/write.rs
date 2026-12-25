@@ -11,12 +11,13 @@
 //! [`SqlGuard`] around each statement; see [`super::guard`] and, for schema
 //! changes, [`super::schema`]. The read path lives in [`super::read`].
 
-use crate::crdt::sign::commit::sign_pending;
+use crate::crdt::sign::commit::{keep_persisted_stamps, sign_pending};
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, Transaction, TransactionBehavior};
 use sqlparser::ast::{ObjectType, Statement};
 
 use super::guard::{
-    run_guarded, statement_error, GuardScope, GuardedWriteOptions, QueryRows, SqlGuard,
+    check_guarded_statement, run_guarded, statement_error, GuardScope, GuardedWriteOptions,
+    QueryRows, SqlGuard,
 };
 use super::read::query_rows;
 use super::schema::{self, SchemaChange};
@@ -27,7 +28,7 @@ use crate::db::core::execute::{parse_crdt_write, transform_write, tx_scoped_hlc}
 use crate::db::core::strip_main_schema_prefix;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
-use key_update::reject_primary_key_update;
+use key_update::check_assigned_columns;
 use reuse::{ReuseTable, Reused};
 use uhlc::Timestamp;
 
@@ -204,7 +205,10 @@ impl CrdtTransaction<'_> {
             // sign; looking for one after every statement would make a bulk
             // write quadratic.
             if result.is_err() {
-                self.signing.undo_statement_signing();
+                // Without knowing what the statement left, nothing may commit.
+                if let Err(error) = keep_persisted_stamps(&self.tx, self.signing) {
+                    self.aborted.get_or_insert(error.to_string());
+                }
                 return result;
             }
             self.signing.end_statement_signing();
@@ -218,11 +222,15 @@ impl CrdtTransaction<'_> {
             if let SchemaChange::Altered {
                 table,
                 renamed_columns,
+                dropped_columns,
                 ..
             } = change
             {
                 for (old, new) in renamed_columns {
                     self.signing.rename_pending_column(table, old, new);
+                }
+                for column in dropped_columns {
+                    self.signing.drop_pending_column(table, column);
                 }
             }
             if let SchemaChange::Altered {
@@ -272,6 +280,9 @@ impl CrdtTransaction<'_> {
             });
         }
         let mut statement = parse_crdt_write(sql)?;
+        if self.guard.is_some() {
+            check_guarded_statement(&statement, sql)?;
+        }
         if matches!(statement, Statement::Query(_)) {
             self.keep(sql, sql.to_string(), false);
             return Ok(PreparedStatement {
@@ -294,7 +305,7 @@ impl CrdtTransaction<'_> {
                 ..
             }
         );
-        reject_primary_key_update(&self.tx, &statement)?;
+        check_assigned_columns(&self.tx, &mut statement)?;
         self.charge(params)?;
         schema::check_alter(&statement)?;
         let original = sql;

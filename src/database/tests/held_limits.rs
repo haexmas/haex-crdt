@@ -187,3 +187,103 @@ fn a_partial_replay_cannot_grow_a_stored_group_past_the_limit() {
         group[0].value.as_str().map(String::from)
     );
 }
+
+#[test]
+fn a_refused_group_stays_requested_until_a_pull_brings_it() {
+    let sender = store(GrowingSource::with(&[ITEMS]));
+    sender.write("INSERT INTO items (id,title) VALUES ('x','one'),('y','two')");
+    let group = flat(&sender.groups(&["items"]));
+    let origin = hlc_origin(&group[0].hlc_timestamp).unwrap();
+    let target = store_with(GrowingSource::with(&[]), |config| {
+        config.hold_limits.unscoped_bytes = group_bytes(&group[..1])
+    });
+    target.db.apply_remote_changes(group[..1].to_vec()).unwrap();
+    let outcome = target.db.apply_remote_changes(group[1..].to_vec()).unwrap();
+    assert_eq!(outcome.groups.refused.len(), 1);
+
+    let first = target.db.begin_pull().unwrap();
+    assert_eq!(
+        compare_hlc_strings(&first[&origin], &group[0].hlc_timestamp),
+        std::cmp::Ordering::Less
+    );
+    // The connection drops before any page arrives.
+    let second = target.db.begin_pull().unwrap();
+    assert_eq!(second[&origin], first[&origin]);
+}
+
+#[test]
+fn a_group_of_an_unknown_signer_behind_a_refused_one_is_refused_too() {
+    let b = store(GrowingSource::with(&[ITEMS, NOTES]));
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n1', hex(zeroblob(2000)))");
+    b.write("INSERT INTO items (id, title) VALUES ('a', 'after')");
+    let groups = b.groups(&["ext_notes", "items"]);
+    let stranger: Vec<_> = groups[1]
+        .iter()
+        .cloned()
+        .map(|change| super::signed_apply::signed_by("stranger", change))
+        .collect();
+    let limit = group_bytes(&groups[0]) - 1;
+    let a = store_with(GrowingSource::with(&[ITEMS]), |config| {
+        config.hold_limits.unscoped_bytes = limit
+    });
+
+    let mut batch = groups[0].clone();
+    batch.extend(stranger);
+    let outcome = a.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 2);
+    assert!(a.held().is_empty());
+}
+
+#[test]
+fn a_group_of_an_unknown_signer_before_a_refused_one_is_still_held() {
+    let b = store(GrowingSource::with(&[ITEMS, NOTES]));
+    b.write("INSERT INTO items (id, title) VALUES ('a', 'first')");
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n1', hex(zeroblob(2000)))");
+    let groups = b.groups(&["ext_notes", "items"]);
+    let mut batch: Vec<_> = groups[0]
+        .iter()
+        .cloned()
+        .map(|change| super::signed_apply::signed_by("stranger", change))
+        .collect();
+    batch.extend(groups[1].clone());
+    let limit = group_bytes(&groups[1]) - 1;
+    let a = store_with(GrowingSource::with(&[ITEMS]), |config| {
+        config.hold_limits.unscoped_bytes = limit
+    });
+
+    let outcome = a.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert_eq!(a.held().len(), 1);
+}
+
+#[test]
+fn a_completed_pull_ends_the_request_for_a_refused_group() {
+    let sender = store(GrowingSource::with(&[ITEMS]));
+    sender.write("INSERT INTO items (id,title) VALUES ('x','one'),('y','two')");
+    let group = flat(&sender.groups(&["items"]));
+    let origin = hlc_origin(&group[0].hlc_timestamp).unwrap();
+    let source = GrowingSource::with(&[]);
+    let target = store_with(source.clone(), |config| {
+        config.hold_limits.unscoped_bytes = group_bytes(&group[..1])
+    });
+    target.db.apply_remote_changes(group[..1].to_vec()).unwrap();
+    target.db.apply_remote_changes(group[1..].to_vec()).unwrap();
+
+    target.db.begin_pull().unwrap();
+    assert_ne!(
+        target.db.served_progress().unwrap().get(&origin),
+        Some(&group[0].hlc_timestamp)
+    );
+    source.add(ITEMS.0, ITEMS.1);
+    target.db.apply_migrations().unwrap();
+    target.db.apply_remote_changes(group.clone()).unwrap();
+    // The sender adds its own origin to what it serves.
+    let mut served = sender.db.served_progress().unwrap();
+    served.insert(origin, group[0].hlc_timestamp.clone());
+    target.db.finish_pull(&served).unwrap();
+
+    assert_eq!(target.db.begin_pull().unwrap(), served);
+    assert_eq!(target.db.served_progress().unwrap(), served);
+}

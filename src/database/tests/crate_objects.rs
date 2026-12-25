@@ -120,12 +120,18 @@ fn guarded_sql_cannot_read_the_conflicts() {
         })
         .unwrap_err();
 
-    for err in [read, write] {
-        assert!(
-            matches!(err, Error::Database(DatabaseError::SqlGuardDenied { .. })),
-            "got {err:?}"
-        );
-    }
+    assert!(
+        matches!(read, Error::Database(DatabaseError::SqlGuardDenied { .. })),
+        "got {read:?}"
+    );
+    // A write refuses the borrowed trigger name before SQLite sees it.
+    assert!(
+        matches!(
+            write,
+            Error::Database(DatabaseError::UnsupportedStatement { .. })
+        ),
+        "got {write:?}"
+    );
     let count = db
         .read(|connection| Ok(connection.query_row(&sql, [], |row| row.get::<_, i64>(0))?))
         .expect("an unguarded read still sees the table");

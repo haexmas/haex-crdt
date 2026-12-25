@@ -17,7 +17,8 @@ pub(crate) struct UniqueIndex {
     pub nullable: Vec<String>,
     /// Whether the index has a `WHERE` clause.
     pub partial: bool,
-    /// Whether one of the index's columns is an expression.
+    /// Whether one of the index's columns is an expression or a generated
+    /// column: neither has a cell of its own to claim a value with.
     pub has_expression: bool,
     /// Whether this index adds no uniqueness beyond the table's key.
     pub redundant_with_primary_key: bool,
@@ -92,6 +93,12 @@ pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<
         let rows = stmt.query_map([table_name], |row| row.get(0))?;
         rows.collect::<Result<_>>()?
     };
+    let generated: Vec<String> = {
+        let mut stmt =
+            conn.prepare("SELECT name FROM pragma_table_xinfo(?1) WHERE hidden IN (2, 3)")?;
+        let rows = stmt.query_map([table_name], |row| row.get(0))?;
+        rows.collect::<Result<_>>()?
+    };
     let mut indexes = Vec::with_capacity(listed.len());
     for (name, partial) in listed {
         let key_columns: Vec<(i64, Option<String>, Option<String>)> = {
@@ -103,7 +110,9 @@ pub(crate) fn unique_indexes(conn: &Connection, table_name: &str) -> Result<Vec<
                 stmt.query_map([&name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.collect::<Result<_>>()?
         };
-        let has_expression = key_columns.iter().any(|(cid, _, _)| *cid == -2);
+        let has_expression = key_columns.iter().any(|(cid, name, _)| {
+            *cid == -2 || name.as_ref().is_some_and(|name| generated.contains(name))
+        });
         let columns: Vec<UniqueColumn> = key_columns
             .into_iter()
             .filter_map(|(_, name, collation)| {

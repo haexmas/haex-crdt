@@ -26,4 +26,5 @@ A consumer that serves a pull reads `served_progress()` instead of `progress()` 
 cells up to it, and reports it as what it served. The puller passes it to `finish_pull` as before. The read and the scan
 run under the same exclusion the consumer uses for its writes, so no group is held between them.
 
-`progress()`, `begin_pull` and `finish_pull` keep their behaviour.
+`progress()`, `begin_pull` and `finish_pull` keep their behaviour. Since spec 013, `begin_pull` keeps a floor as a
+pending request until `finish_pull`, and the served progress stays below it like below a floor.

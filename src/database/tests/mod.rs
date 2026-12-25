@@ -24,6 +24,9 @@
 //!   store; a new collision opens a new one (spec 011)
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
+//! - [`dropped_columns`] — a dropped column's records go with it
+//! - [`renamed_columns_resend`] — queued resends follow a column rename
+//! - [`signed_value_types`] — a change of storage type only is signed
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
 //! - [`stamp`] — open stamps rows the bootstrap hook wrote before the HLC
 //!   existed
@@ -80,9 +83,11 @@ mod crate_objects;
 mod delegates;
 mod delete_conflict;
 mod derived_id_rows;
+mod dropped_columns;
 mod failed_statement_signing;
 mod foreign_key_baseline;
 mod guarded;
+mod guarded_bookkeeping;
 mod guarded_schema;
 mod guarded_signing;
 mod held_constraint;
@@ -91,6 +96,7 @@ mod held_incomplete;
 mod held_lifecycle;
 mod held_limits;
 mod held_policy;
+mod held_real_values;
 mod held_refetch;
 mod held_schema;
 mod held_support;
@@ -98,8 +104,10 @@ mod held_unique_delete;
 mod insert_replace;
 mod install_crdt;
 mod key_rules_on_open;
+mod merge_collisions;
 mod merge_late;
 mod merge_references;
+mod merge_rewrite_unique;
 mod merge_rows;
 mod migration_column_rename;
 mod migration_rename;
@@ -117,6 +125,7 @@ mod progress;
 mod read_pragma;
 mod reinsert;
 mod renamed_columns;
+mod renamed_columns_resend;
 mod renamed_columns_two_stores;
 mod resend_concurrent;
 mod resend_conflict;
@@ -127,6 +136,7 @@ mod resend_replay;
 mod resend_second_delete;
 mod resend_support;
 mod resign_rejected;
+mod row_clock_only;
 mod served_progress;
 mod sign_upgrade;
 mod sign_upgrade_batches;
@@ -135,6 +145,7 @@ mod sign_upgrade_resume;
 mod signed_apply;
 mod signed_batch;
 mod signed_retry;
+mod signed_value_types;
 mod signed_write_errors;
 mod signed_writes;
 mod stamp;

@@ -15,18 +15,14 @@ use std::collections::BTreeMap;
 use rusqlite::{OptionalExtension, ToSql, Transaction};
 use serde_json::Value as JsonValue;
 
-use super::fan_out::{absorb, canonical, quoted, row_values, Key, Moved};
-use crate::crdt::apply::grouping::build_pk_where_from_map;
-use crate::crdt::apply::local_write::{write_local_cells, LocalRow, LocalStamp};
-use crate::crdt::apply::row::fetch_existing_hlcs;
-use crate::crdt::columns::COLUMN_SIGS_COLUMN;
+use super::fan_out::{canonical, quoted, Key};
+use super::Merges;
 use crate::crdt::trigger::{get_table_schema, is_safe_identifier};
 use crate::crdt::unique_index::unique_indexes;
 use crate::db::core::ValueConverter;
 use crate::db::error::DatabaseError;
 use crate::db::init::discover_crdt_tables;
 use crate::error::Result;
-use crate::signature::SignatureProvider;
 
 #[cfg(test)]
 mod tests;
@@ -118,28 +114,16 @@ fn unique_parent_keys(tx: &Transaction<'_>, table: &str) -> Result<Vec<Vec<Strin
     Ok(keys)
 }
 
-/// A row a rewritten reference moved: `(table, old key, new key)`.
-pub(super) type MovedRow = (String, Key, Key, Key);
-
-/// What a rewrite is made with: this store's signer and the stamp every
-/// write of the round's merges shares.
-pub(super) struct Writer<'a> {
-    pub signer: &'a dyn SignatureProvider,
-    pub stamp: &'a LocalStamp,
-}
-
 /// Points every row that refers to row `merged` of `parent` at
-/// `survivor` instead. Returns the rows whose key moved.
+/// `survivor` instead, noting each row whose key moves as merged in turn.
 pub(super) fn rewrite_references(
     tx: &Transaction<'_>,
-    writer: &Writer<'_>,
+    merges: &mut Merges,
     foreign_keys: &[ForeignKey],
     parent: &str,
     merged_values: &Key,
     survivor_values: &Key,
-    moved: &mut Moved,
-) -> Result<Vec<MovedRow>> {
-    let mut moved_rows = Vec::new();
+) -> Result<()> {
     for fk in foreign_keys
         .iter()
         .filter(|fk| fk.parent.eq_ignore_ascii_case(parent))
@@ -195,10 +179,10 @@ pub(super) fn rewrite_references(
             rows.collect::<rusqlite::Result<_>>()?
         };
         for key in referring {
-            moved_rows.extend(point_row_at(tx, writer, fk, &key, survivor_values, moved)?);
+            point_row_at(tx, merges, fk, &key, survivor_values)?;
         }
     }
-    Ok(moved_rows)
+    Ok(())
 }
 
 /// Historical values may have been acquired by another live row after the
@@ -257,17 +241,15 @@ fn quote_identifier(identifier: &str) -> String {
 
 /// Points row `key` of `fk.child` at `parent` through `fk`: a referring
 /// value in the key moves the row with its cells' HLCs, one outside it is
-/// written in place under the round's stamp. Returns the move, if any.
+/// written in place as this store's own write.
 fn point_row_at(
     tx: &Transaction<'_>,
-    writer: &Writer<'_>,
+    merges: &mut Merges,
     fk: &ForeignKey,
     key: &Key,
     parent_values: &Key,
-    moved: &mut Moved,
-) -> Result<Option<MovedRow>> {
+) -> Result<()> {
     let schema = get_table_schema(tx, &fk.child).map_err(DatabaseError::from)?;
-    let old_values = row_values(tx, &fk.child, key)?.unwrap_or_else(|| key.clone());
     let mut target = key.clone();
     let mut in_place: Vec<(String, JsonValue)> = Vec::new();
     for (from, to) in fk.from.iter().zip(&fk.to) {
@@ -286,39 +268,24 @@ fn point_row_at(
             in_place.push((column.name.clone(), value.clone()));
         }
     }
-    // Rewrite the source before absorbing it. Otherwise a newer destination
-    // value can win `absorb` and then be overwritten by this FK rewrite while
-    // retaining the destination's older HLC.
-    if !in_place.is_empty() {
-        let Some((where_clause, pk_values)) = build_pk_where_from_map(key) else {
-            return Ok(None);
-        };
-        let Some((row_hlc, _)) = fetch_existing_hlcs(tx, &fk.child, &where_clause, &pk_values)?
-        else {
-            return Ok(None);
-        };
-        let values: Vec<JsonValue> = in_place.iter().map(|(_, v)| v.clone()).collect();
-        let cells: Vec<_> = in_place
-            .iter()
-            .map(|(c, _)| c.clone())
-            .zip(ValueConverter::convert_params(&values)?)
-            .collect();
-        let row_key = canonical(&schema, key)?;
-        let row = LocalRow {
-            table_name: &fk.child,
-            row_key: &row_key,
-            where_clause: &where_clause,
-            pk_values: &pk_values,
-            row_hlc: &row_hlc,
-            has_sigs_column: schema.iter().any(|c| c.name == COLUMN_SIGS_COLUMN),
-        };
-        write_local_cells(tx, writer.signer, &row, &cells, writer.stamp)?;
-    }
+    let values: Vec<JsonValue> = in_place.iter().map(|(_, v)| v.clone()).collect();
+    let cells: Vec<_> = in_place
+        .into_iter()
+        .map(|(column, _)| column)
+        .zip(ValueConverter::convert_params(&values)?)
+        .collect();
     if target == *key {
-        return Ok(None);
+        return merges.rewrite(tx, &fk.child, key, &cells);
     }
-    absorb(tx, &fk.child, key, &target, moved)?;
-    Ok(Some((fk.child.clone(), key.clone(), target, old_values)))
+    let Some(moved_to) = merges.absorb(tx, &fk.child, key, &target, &cells)? else {
+        return Ok(());
+    };
+    // The rewrite also beats a newer value of a row already there.
+    if !cells.is_empty() {
+        merges.rewrite(tx, &fk.child, &moved_to, &cells)?;
+    }
+    merges.merged(&fk.child, key.clone(), moved_to, true);
+    Ok(())
 }
 
 fn key_value<'a>(key: &'a Key, column: &str) -> Option<&'a JsonValue> {

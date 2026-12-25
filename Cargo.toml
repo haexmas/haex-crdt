@@ -49,8 +49,8 @@ sqlparser = { version = "0.62", features = ["visitor"] }
 thiserror = "2.0"
 fs2 = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-base64 = "0.22"
+# Signatures cover the text of a REAL: parsing it back must give the same bits.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
 zeroize = "1"
 

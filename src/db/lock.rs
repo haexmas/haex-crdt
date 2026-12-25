@@ -75,15 +75,6 @@ impl DatabaseLock {
         let normalized = normalize_database_path(database_path)?;
         let lock_path = lock_path_for(&normalized);
 
-        // Create the parent dir if missing (mirrors `Database::open`'s
-        // `create_if_missing` semantics for the DB file itself).
-        if let Some(parent) = lock_path.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| DatabaseLockError::Io {
-                path: parent.display().to_string(),
-                source,
-            })?;
-        }
-
         let handle = OpenOptions::new()
             .create(true)
             .read(true)

@@ -91,7 +91,7 @@ use crate::db::init::{
     ensure_triggers_for_all_tables, ensure_triggers_initialized, refresh_triggers_for_all_tables,
 };
 use crate::db::lock::{DatabaseLock, DatabaseLockError};
-use crate::db::migrations::{run_migrations, MigrationReport};
+use crate::db::migrations::MigrationReport;
 use crate::error::{Error, Result};
 use crate::signature::{RemoteChanges, SignatureProvider};
 
@@ -163,7 +163,8 @@ impl Database {
         )
         .map_err(DatabaseError::from)?;
 
-        let migrations = run_migrations(&mut conn, config.migration_source.as_ref())?;
+        let migrations =
+            migration_commit::run_on_open(&mut conn, config.migration_source.as_ref())?;
         let migrations_applied = migrations.crate_applied + migrations.consumer_applied > 0;
 
         // Run the consumer bootstrap hook inside a fresh transaction the
@@ -400,14 +401,7 @@ impl Database {
     where
         F: FnOnce(&Connection) -> Result<R>,
     {
-        let guard = self
-            .inner
-            .conn
-            .lock()
-            .map_err(|_| DatabaseError::MutexPoisoned {
-                reason: "Database connection mutex poisoned".to_string(),
-            })?;
-        f(&guard)
+        self.with_locked_conn(|conn| f(conn))
     }
 
     // ---- internal helpers ------------------------------------------------

@@ -257,9 +257,11 @@ a test build can.
   only groups that arrive or are retried after the revocation are refused.
 - **Revoked signer of a held group.** When the store retries, the group is
   refused and reported.
-- **Signature on an older format.** The crate still verifies the one older
-  signed-data format it accepts today; after the upgrade every local value
-  is signed in the current format.
+- **Signature on an older format.** It is refused. The untyped BLOB format of
+  versions before 0.5.0 signs the same bytes as a TEXT value in the current
+  format, so accepting it would let a signed text be replayed as a BLOB
+  (spec 013, FR-003). After the upgrade every local value is signed in the
+  current format.
 - **Partly refused row.** Two groups build one row; one is refused. The row
   stays as the other group alone leaves it, or that group is held for an
   incomplete row, as in 0.6.

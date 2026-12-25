@@ -1,11 +1,12 @@
 # Data Model: Served progress stays below held groups
 
-No stored data changes. The feature reads two existing tables and derives one value.
+The feature reads two existing tables and derives one value. It stores nothing itself.
 
 ## Progress (`haex_crdt_origin_progress_no_sync`)
 
 Per origin: `hlc`, the newest HLC received (applied, held or skipped), and `floor`, set by a group refused at its scope's
-limit. Unchanged.
+limit. Spec 013 adds `pending`: the floor `begin_pull` took over, kept until `finish_pull` satisfies it. It caps the
+served progress like a floor but not the progress.
 
 ## Held group (`haex_crdt_held_groups_no_sync`)
 

@@ -1,22 +1,33 @@
-//! The refusal of a write that assigns a primary-key column of a synced
-//! table.
+//! The columns a write assigns in a synced table: none of the primary key,
+//! each spelled as the schema stores it.
 
 use rusqlite::Transaction;
-use sqlparser::ast::{Statement, TableFactor, TableObject};
+use sqlparser::ast::{
+    AssignmentTarget, ObjectName, ObjectNamePart, OnConflictAction, OnInsert, Statement,
+    TableFactor, TableObject,
+};
 
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
 use crate::db::core::execute::assigned_columns;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
 
+/// Refuses an assignment to a primary-key column and respells every other
+/// assigned column as stored: the transformer, like the triggers and the
+/// scanner, decides by the stored name what an assignment stamps, and the
+/// column HLC map is keyed by it.
+///
 /// An UPDATE (or an `ON CONFLICT DO UPDATE`) of a primary-key column of a
 /// synced table is not a rename: the peers key every column HLC and the
 /// delete log by the old key, so the row would fork. Use DELETE and INSERT
 /// instead. `rowid`, `oid` and `_rowid_` count as the key unless a real
 /// column carries that name: on a table whose key is an INTEGER PRIMARY KEY
 /// they are that key.
-pub(super) fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statement) -> Result<()> {
-    let name = match statement {
+pub(super) fn check_assigned_columns(
+    tx: &Transaction<'_>,
+    statement: &mut Statement,
+) -> Result<()> {
+    let name = match &*statement {
         Statement::Update(update) => match &update.table.relation {
             TableFactor::Table { name, .. } => name,
             _ => return Ok(()),
@@ -66,5 +77,37 @@ pub(super) fn reject_primary_key_update(tx: &Transaction<'_>, statement: &Statem
         }
         .into());
     }
+    use_stored_names(statement, &columns);
     Ok(())
+}
+
+/// SQLite matches column names without regard to ASCII case.
+fn use_stored_names(statement: &mut Statement, columns: &[(String, i64)]) {
+    let assignments = match statement {
+        Statement::Update(update) => &mut update.assignments,
+        Statement::Insert(insert) => match &mut insert.on {
+            Some(OnInsert::OnConflict(conflict)) => match &mut conflict.action {
+                OnConflictAction::DoUpdate(do_update) => &mut do_update.assignments,
+                OnConflictAction::DoNothing => return,
+            },
+            _ => return,
+        },
+        _ => return,
+    };
+    let respell = |target: &mut ObjectName| {
+        if let Some(ObjectNamePart::Identifier(ident)) = target.0.last_mut() {
+            if let Some((stored, _)) = columns
+                .iter()
+                .find(|(column, _)| column.eq_ignore_ascii_case(&ident.value))
+            {
+                ident.value.clone_from(stored);
+            }
+        }
+    };
+    for assignment in assignments {
+        match &mut assignment.target {
+            AssignmentTarget::ColumnName(target) => respell(target),
+            AssignmentTarget::Tuple(targets) => targets.iter_mut().for_each(respell),
+        }
+    }
 }

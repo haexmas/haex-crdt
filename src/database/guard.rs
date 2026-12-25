@@ -13,10 +13,14 @@
 //!
 //! - In [`Database::write_guarded`] the crate's own rule runs before the
 //!   authorizer: the caller may not write, alter or drop the delete log or a
-//!   `haex_crdt_*` / `haex_app_migrations_*` bookkeeping table; only the
-//!   CRDT triggers the statement fires write them. Without this a caller
-//!   could switch off stamping for every later write. Creating or dropping a
-//!   CRDT trigger is refused in every write, before the statement runs.
+//!   `haex_crdt_*` / `haex_app_migrations_*` bookkeeping table, nor create or
+//!   drop an object on one of them or under its name; only the CRDT triggers
+//!   the statement fires write them. Without this a caller could switch off
+//!   stamping for every later write. For the same reason a trigger the caller
+//!   creates may not write them, and neither it nor a view may call the
+//!   signing function. Creating or dropping a CRDT trigger, and binding a
+//!   common table expression or alias with the trigger prefix, is refused in
+//!   every write, before the statement runs.
 //! - In [`Database::read_guarded`] the authorizer is combined with the
 //!   read-only rule of [`Database::read`]: a statement passes only when both
 //!   allow it.
@@ -59,6 +63,10 @@ use crate::table_names::{
     TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
     TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS, TABLE_RESEND,
 };
+
+pub(super) use statement::check_guarded_statement;
+
+mod statement;
 
 /// Decides every access SQLite reports while it prepares the caller's
 /// statement. See [`rusqlite::hooks::AuthAction`] for the actions.
@@ -180,12 +188,12 @@ impl Database {
 
 /// The authorizer rule of [`Database::read`]: reads, function calls,
 /// recursive CTEs and the read-only `data_version` pragma FTS5 asks on every
-/// read.
+/// read. A read fires no trigger, so nothing in it may sign, whatever name
+/// SQLite reports as the accessor.
 pub(crate) fn read_only_rule(context: &AuthContext<'_>) -> Authorization {
     match context.action {
         AuthAction::Function { function_name }
-            if function_name.eq_ignore_ascii_case(crate::crdt::columns::SIGN_FUNCTION_NAME)
-                && !context.accessor.is_some_and(is_crdt_trigger) =>
+            if function_name.eq_ignore_ascii_case(crate::crdt::columns::SIGN_FUNCTION_NAME) =>
         {
             Authorization::Deny
         }
@@ -223,9 +231,49 @@ fn crate_rule(context: &AuthContext<'_>) -> Authorization {
         | AuthAction::Update { table_name, .. } => {
             !fired_by_crdt_trigger && is_crate_table(table_name)
         }
-        AuthAction::DropTable { table_name, .. } | AuthAction::AlterTable { table_name, .. } => {
-            is_crate_table(table_name)
+        AuthAction::CreateTable { table_name }
+        | AuthAction::CreateTempTable { table_name }
+        | AuthAction::CreateVtable { table_name, .. }
+        | AuthAction::DropTable { table_name }
+        | AuthAction::DropTempTable { table_name }
+        | AuthAction::DropVtable { table_name, .. }
+        | AuthAction::AlterTable { table_name, .. } => is_crate_table(table_name),
+        AuthAction::CreateView { view_name }
+        | AuthAction::CreateTempView { view_name }
+        | AuthAction::DropView { view_name }
+        | AuthAction::DropTempView { view_name } => is_crate_table(view_name),
+        AuthAction::CreateIndex {
+            index_name: name,
+            table_name,
         }
+        | AuthAction::CreateTempIndex {
+            index_name: name,
+            table_name,
+        }
+        | AuthAction::DropIndex {
+            index_name: name,
+            table_name,
+        }
+        | AuthAction::DropTempIndex {
+            index_name: name,
+            table_name,
+        }
+        | AuthAction::CreateTrigger {
+            trigger_name: name,
+            table_name,
+        }
+        | AuthAction::CreateTempTrigger {
+            trigger_name: name,
+            table_name,
+        }
+        | AuthAction::DropTrigger {
+            trigger_name: name,
+            table_name,
+        }
+        | AuthAction::DropTempTrigger {
+            trigger_name: name,
+            table_name,
+        } => is_crate_table(name) || is_crate_table(table_name),
         _ => false,
     };
     if denied {

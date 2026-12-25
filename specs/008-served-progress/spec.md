@@ -85,7 +85,8 @@ floor serves its full progress, so a peer is not sent back to data it already ha
 - A group refused at its scope's limit is not held, and not in the tables either. The floor it set caps the served
   progress below it, also when the stored progress already lies beyond it (the pull that refused it asked from below a
   group fetched again). Floors and held groups combine as `begin_pull` combines floors and groups to fetch again; the
-  floor still does not lower the stored progress.
+  floor still does not lower the stored progress. `begin_pull` keeps the floor as a pending request until
+  `finish_pull` (spec 013); wherever this spec says floor, the served progress honours that request the same way.
 - A group held for a fresh copy: capped like every held group.
 - A group a store holds under its delivery stamp (a change sent again later): capped by that stamp's origin and HLC,
   the same keys the progress uses.

@@ -49,6 +49,8 @@ pub(crate) struct Candidate {
     pub stored_bytes: usize,
     /// The stored group, when it was held before this call.
     pub stored: Option<(i64, HeldReason)>,
+    /// The scope it is stored under.
+    pub stored_scope: Option<String>,
     /// Its refetch marker, retained when a retry has no replacement copy.
     pub stored_refetch: bool,
     /// Whether the group arrived in this call's batch.
@@ -154,6 +156,7 @@ pub(crate) fn gather(
             .as_ref()
             .filter(|g| g.scope == scope)
             .map_or(0, |g| g.bytes);
+        let stored_scope = stored_group.as_ref().and_then(|g| g.scope.clone());
         let stored = stored_group.map(|group| (group.id, group.reason));
         candidates.push(Candidate {
             origin,
@@ -164,6 +167,7 @@ pub(crate) fn gather(
             changes,
             indices,
             stored,
+            stored_scope,
             stored_refetch,
             in_batch: true,
             verdicts: Vec::new(),
@@ -182,6 +186,7 @@ pub(crate) fn gather(
                 origin: group.origin,
                 received_len: 0,
                 stored_bytes: group.bytes,
+                stored_scope: group.scope.clone(),
                 scope: group.scope,
                 hlc: group.hlc,
                 changes: group.changes,
@@ -265,6 +270,10 @@ pub(crate) fn classify(
             budget.refuse_signature(candidate, change);
             continue;
         }
+        if budget.behind_refused(&candidate) {
+            budget.refuse(candidate);
+            continue;
+        }
         if candidate.verdicts.contains(&Verdict::UnknownSigner) {
             let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
             let received = candidate.in_batch
@@ -283,16 +292,12 @@ pub(crate) fn classify(
             )?;
             continue;
         }
-        if budget.behind_refused(&candidate) {
-            budget.refuse(candidate);
-            continue;
-        }
         let verdict = match policy_hold(conn, &candidate, options)? {
             Some(hold) => Some(hold),
             None => match missing_schema(conn, &candidate.changes, &mut schemas)? {
                 Some(reason) => Some((reason, false)),
                 None => (queues.behind_stored(conn, &candidate)?
-                    || after_held(&candidate, &held).is_some())
+                    || budget.after_held(&candidate, &held).is_some())
                 .then_some((HeldReason::AfterHeld, false)),
             },
         };
@@ -334,18 +339,6 @@ fn policy_hold(
         Some(Hold::Refetch) => Some((HeldReason::Refetch, true)),
         None => None,
     })
-}
-
-/// `AfterHeld` when this call holds an earlier group of the candidate's
-/// scope.
-pub(crate) fn after_held(candidate: &Candidate, held: &[Held]) -> Option<HeldReason> {
-    let scope = candidate.scope.as_deref()?;
-    held.iter()
-        .any(|h| {
-            h.candidate.scope.as_deref() == Some(scope)
-                && hlc_order::compare(&h.candidate.hlc, &candidate.hlc) == Ordering::Less
-        })
-        .then_some(HeldReason::AfterHeld)
 }
 
 /// The earliest held group of each scope that this call does not retry: a
@@ -400,7 +393,14 @@ impl SchemaCache {
             let schema: Vec<ColumnInfo> = get_table_schema(conn, table)?;
             let columns: HashSet<String> = schema.into_iter().map(|c| c.name).collect();
             let shape = Shape {
-                exists: !columns.is_empty(),
+                // `PRAGMA table_info` also answers another letter case,
+                // which every lookup by name would then miss.
+                exists: !columns.is_empty()
+                    && conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = ?1)",
+                        [table],
+                        |row| row.get(0),
+                    )?,
                 synced: columns.contains(HLC_TIMESTAMP_COLUMN)
                     && columns.contains(COLUMN_HLCS_COLUMN),
                 columns,

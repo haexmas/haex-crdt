@@ -44,6 +44,7 @@ use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP
 use crate::crdt::hlc::{compare_hlc_strings, hlc_max};
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::crdt::scanner::shipped_hlc;
+use crate::crdt::trigger::ColumnInfo;
 use crate::crdt::unique_index::{unique_indexes, UniqueIndex};
 use crate::db::core::{convert_value_ref_to_json, ValueConverter};
 use crate::error::Result;
@@ -62,7 +63,7 @@ pub(super) struct Cleared {
 
 impl Cleared {
     /// Apply the planned NULLs only after the policy has granted permission.
-    /// The constraint hook must see the original values on refusal.
+    /// The replaced values are kept for the constraint hook.
     pub(super) fn stage(&self, plan: &mut PlannedWrite<'_>) {
         for column in &self.columns {
             if let Some(staged) = plan
@@ -70,7 +71,8 @@ impl Cleared {
                 .iter_mut()
                 .find(|s| s.change.column_name == *column)
             {
-                staged.value = SqlValue::Null;
+                let value = std::mem::replace(&mut staged.value, SqlValue::Null);
+                staged.sent.get_or_insert(value);
             } else if plan.exists && !plan.unique_clear_columns.contains(column) {
                 plan.unique_clear_columns.push(column.clone());
             }
@@ -112,7 +114,16 @@ pub(super) fn resolve(
         let Some(claim) = incoming_claim(tx, plan, &index)? else {
             continue;
         };
-        let Some(holder) = holder_of(tx, plan, &index, &claim.values())? else {
+        let Some(holder) = holder_of(
+            tx,
+            plan.table_name,
+            &plan.schema,
+            &plan.where_clause,
+            &plan.pk_values,
+            &index,
+            &claim.values(),
+        )?
+        else {
             continue;
         };
         if index.is_merge {
@@ -365,15 +376,20 @@ fn stored_cell(
 
 /// Another row holding `values` in `index`'s columns: its canonical row key
 /// and the HLC of its claim (`None` if it carries none).
-struct Holder {
+pub(in crate::crdt::apply) struct Holder {
     row_hlc: String,
-    row_key: String,
-    claim_hlc: Option<String>,
+    pub(in crate::crdt::apply) row_key: String,
+    pub(in crate::crdt::apply) claim_hlc: Option<String>,
 }
 
-fn holder_of(
+/// The row other than the one `where_clause` selects that holds `values`
+/// in `index`'s columns.
+pub(in crate::crdt::apply) fn holder_of(
     tx: &Transaction<'_>,
-    plan: &PlannedWrite<'_>,
+    table_name: &str,
+    schema: &[ColumnInfo],
+    where_clause: &str,
+    pk_values: &[JsonValue],
     index: &UniqueIndex,
     values: &[SqlValue],
 ) -> Result<Option<Holder>> {
@@ -390,8 +406,7 @@ fn holder_of(
             )
         })
         .collect();
-    let keys: Vec<&str> = plan
-        .schema
+    let keys: Vec<&str> = schema
         .iter()
         .filter(|c| c.is_pk)
         .map(|c| c.name.as_str())
@@ -403,11 +418,11 @@ fn holder_of(
     let sql = format!(
         "SELECT {HLC_TIMESTAMP_COLUMN}, {COLUMN_HLCS_COLUMN}{key_list} FROM \"{}\" \
          WHERE {} AND NOT ({}) LIMIT 1",
-        plan.table_name,
+        table_name,
         matches.join(" AND "),
-        plan.where_clause
+        where_clause
     );
-    let pk_params = ValueConverter::convert_params(&plan.pk_values)?;
+    let pk_params = ValueConverter::convert_params(pk_values)?;
     let mut params: Vec<&dyn ToSql> = values.iter().map(|v| v as &dyn ToSql).collect();
     params.extend(pk_params.iter().map(|v| v as &dyn ToSql));
     let found = tx.query_row(&sql, params.as_slice(), |row| {
@@ -425,7 +440,7 @@ fn holder_of(
         Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
         Err(err) => return Err(err.into()),
     };
-    let map = parse_column_hlcs(map.as_deref(), plan.table_name)?;
+    let map = parse_column_hlcs(map.as_deref(), table_name)?;
     let claim_hlc = hlc_max(index.columns.iter().filter_map(|column| {
         let own = map.get(&column.name).and_then(JsonValue::as_str);
         shipped_hlc(own, row_hlc.as_deref(), map.is_empty())

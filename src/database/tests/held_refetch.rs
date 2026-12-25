@@ -218,3 +218,38 @@ fn a_partial_replay_keeps_the_pending_field_until_migration() {
     );
     assert!(target.held().is_empty());
 }
+
+#[test]
+fn a_copy_that_does_not_verify_is_not_the_fresh_copy_a_pull_brought() {
+    let (group, a, _renamed) = marked();
+    let hlc = group[0].hlc_timestamp.clone();
+    let origin = hlc_origin(&hlc).unwrap();
+    a.db.begin_pull().unwrap();
+
+    let mut altered = group.clone();
+    altered[0].value = serde_json::json!("changed in transit");
+    let outcome = a.db.apply_remote_changes(altered).unwrap();
+    assert_eq!(outcome.groups.refused.len(), 1);
+
+    a.db.finish_pull(&ProgressVector::from([(origin, hlc)]))
+        .unwrap();
+    assert_eq!(a.held().len(), 1, "the trusted original is still held");
+}
+
+#[test]
+fn a_refused_copy_does_not_keep_the_group_past_a_later_pull_without_one() {
+    let (group, a, _renamed) = marked();
+    let hlc = group[0].hlc_timestamp.clone();
+    let served = ProgressVector::from([(hlc_origin(&hlc).unwrap(), hlc)]);
+    a.db.begin_pull().unwrap();
+    let mut altered = group.clone();
+    altered[0].value = serde_json::json!("changed in transit");
+    a.db.apply_remote_changes(altered).unwrap();
+    a.db.finish_pull(&served).unwrap();
+    assert_eq!(a.held().len(), 1);
+
+    a.db.begin_pull().unwrap();
+    a.db.finish_pull(&served).unwrap();
+
+    assert!(a.held().is_empty());
+}

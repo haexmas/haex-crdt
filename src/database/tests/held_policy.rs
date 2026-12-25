@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use uuid::Uuid;
 
 use super::held_support::{assert_accounted, flat, store, store_with, GrowingSource};
+use crate::crdt::scanner::group_bytes;
 use crate::{GroupView, HeldReason, Hold, HoldPolicy};
 
 const ITEMS: (&str, &str) = (
@@ -191,5 +192,133 @@ fn a_batch_that_completes_the_head_of_a_scope_releases_its_queue() {
     assert_eq!(second.groups.released.len(), 2);
     assert!(a.held().is_empty());
     assert_eq!(a.text("SELECT title FROM ext_cards").as_deref(), Some("t2"));
+    assert_eq!(a.count("SELECT COUNT(*) FROM ext_notes"), 1);
+}
+
+#[test]
+fn a_held_group_whose_new_copy_is_refused_still_blocks_its_scope() {
+    let b = store(GrowingSource::with(&[ITEMS, NOTES]));
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n1', 'one')");
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n2', 'two')");
+    let groups = b.groups(&["ext_notes"]);
+
+    let gate = Arc::new(Gate::default());
+    gate.n1.store(true, Ordering::SeqCst);
+    let policy: Arc<dyn HoldPolicy> = gate.clone();
+    let a = store_with(GrowingSource::with(&[ITEMS, NOTES]), |config| {
+        config.hold_policy = policy
+    });
+    a.db.apply_remote_changes(groups[0].clone()).unwrap();
+
+    let mut altered = groups[0].clone();
+    altered[0].value = serde_json::json!("changed in transit");
+    altered.extend(groups[1].clone());
+    let outcome = a.db.apply_remote_changes(altered).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert_eq!(a.count("SELECT COUNT(*) FROM ext_notes"), 0);
+    assert_eq!(a.held().len(), 2);
+    assert_eq!(outcome.groups.held[0].reason, HeldReason::AfterHeld);
+}
+
+const WIDE_NOTES: (&str, &str) = (
+    "0002_ext_notes",
+    "CREATE TABLE ext_notes (id TEXT PRIMARY KEY NOT NULL, body TEXT, extra TEXT);",
+);
+
+#[test]
+fn a_held_group_that_cannot_grow_past_the_limit_still_blocks_its_scope() {
+    let b = store(GrowingSource::with(&[ITEMS, WIDE_NOTES]));
+    b.write("INSERT INTO ext_notes (id, body, extra) VALUES ('n1', 'one', hex(zeroblob(2000)))");
+    let groups = b.groups(&["ext_notes"]);
+    // Of another origin: the refusal itself already stops the sender's own.
+    let c = store(GrowingSource::with(&[ITEMS, WIDE_NOTES]));
+    c.write("INSERT INTO ext_notes (id, body) VALUES ('n2', 'two')");
+    let later = c.groups(&["ext_notes"]);
+    let gate = Arc::new(Gate::default());
+    gate.n1.store(true, Ordering::SeqCst);
+    let policy: Arc<dyn HoldPolicy> = gate;
+    let limit = group_bytes(&groups[0]) - 1;
+    let a = store_with(GrowingSource::with(&[ITEMS, WIDE_NOTES]), |config| {
+        config.hold_policy = policy;
+        config.hold_limits.per_scope_bytes = limit;
+    });
+    let (small, large): (Vec<_>, Vec<_>) = groups[0]
+        .iter()
+        .cloned()
+        .partition(|c| c.column_name == "body");
+    a.db.apply_remote_changes(small).unwrap();
+
+    let mut batch = large;
+    batch.extend(later[0].clone());
+    let outcome = a.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert_eq!(outcome.groups.held[0].reason, HeldReason::AfterHeld);
+    assert_eq!(a.count("SELECT COUNT(*) FROM ext_notes"), 0);
+}
+
+/// The same refusal after a failed write: the stored group passes
+/// classification and is only refused when its row is held again.
+#[test]
+fn a_group_refused_at_the_write_still_blocks_its_scope() {
+    let lax = (
+        "0001_ext_nums",
+        "CREATE TABLE ext_nums (id TEXT PRIMARY KEY NOT NULL, n INTEGER, t TEXT);",
+    );
+    let strict = (
+        "0001_ext_nums",
+        "CREATE TABLE ext_nums (id TEXT PRIMARY KEY NOT NULL, n INTEGER CHECK (n < 10), t TEXT);",
+    );
+    let b = store(GrowingSource::with(&[lax]));
+    b.write("INSERT INTO ext_nums (id, n, t) VALUES ('m1', 41, hex(zeroblob(2000)))");
+    let groups = b.groups(&["ext_nums"]);
+    let c = store(GrowingSource::with(&[lax]));
+    c.write("INSERT INTO ext_nums (id, n) VALUES ('m2', 1)");
+    let later = c.groups(&["ext_nums"]);
+    let policy: Arc<dyn HoldPolicy> = Arc::new(Gate::default());
+    let limit = group_bytes(&groups[0]) - 1;
+    let a = store_with(GrowingSource::with(&[strict]), |config| {
+        config.hold_policy = policy;
+        config.hold_limits.per_scope_bytes = limit;
+    });
+    let (large, small): (Vec<_>, Vec<_>) = groups[0]
+        .iter()
+        .cloned()
+        .partition(|c| c.column_name == "t");
+    a.db.apply_remote_changes(small).unwrap();
+    assert_eq!(a.held().len(), 1, "m1 is held for its check");
+
+    let mut batch = large;
+    batch.extend(later[0].clone());
+    let outcome = a.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert_eq!(outcome.groups.held[0].reason, HeldReason::AfterHeld);
+    assert_eq!(a.count("SELECT COUNT(*) FROM ext_nums"), 0);
+}
+
+#[test]
+fn a_refused_copy_of_a_held_group_does_not_block_an_earlier_group() {
+    let b = store(GrowingSource::with(&[ITEMS, NOTES]));
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n2', 'two')");
+    b.write("INSERT INTO ext_notes (id, body) VALUES ('n1', 'one')");
+    let groups = b.groups(&["ext_notes"]);
+    let gate = Arc::new(Gate::default());
+    gate.n1.store(true, Ordering::SeqCst);
+    let policy: Arc<dyn HoldPolicy> = gate;
+    let a = store_with(GrowingSource::with(&[ITEMS, NOTES]), |config| {
+        config.hold_policy = policy
+    });
+    a.db.apply_remote_changes(groups[1].clone()).unwrap();
+
+    let mut altered = groups[1].clone();
+    altered[0].value = serde_json::json!("changed in transit");
+    let mut batch = groups[0].clone();
+    batch.extend(altered);
+    let outcome = a.db.apply_remote_changes(batch).unwrap();
+
+    assert_eq!(outcome.groups.refused.len(), 1);
+    assert!(outcome.groups.held.is_empty());
     assert_eq!(a.count("SELECT COUNT(*) FROM ext_notes"), 1);
 }

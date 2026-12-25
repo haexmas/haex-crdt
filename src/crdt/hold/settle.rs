@@ -97,9 +97,13 @@ pub(crate) fn settle(
         // A retained cell with a revoked signer invalidates the stored group,
         // even when a partial replay brought other cells in this batch. An
         // invalid incoming copy leaves the trusted stored payload untouched.
-        if change.is_none() {
-            if let Some((id, _)) = &candidate.stored {
+        if let Some((id, _)) = &candidate.stored {
+            if change.is_none() {
                 store::delete(conn, *id)?;
+            } else if candidate.stored_refetch {
+                // The peer did answer for this group, so finish_pull must not
+                // take the refused copy for none and drop the original.
+                store::mark_received(conn, *id)?;
             }
         }
         outcome.report.refused_signature += candidate.changes.len();
@@ -127,9 +131,9 @@ pub(crate) fn settle(
         });
     }
     // Floors first: progress stops below a refused group (R5).
-    for (origin, hlc) in budget.floors() {
-        if *origin != Uuid::nil() {
-            progress::set_floor(conn, *origin, hlc)?;
+    for candidate in &budget.refused {
+        if candidate.origin != Uuid::nil() {
+            progress::set_floor(conn, candidate.origin, &candidate.hlc)?;
         }
     }
     let signature_refused_origins: HashSet<Uuid> = budget

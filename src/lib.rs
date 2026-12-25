@@ -1,13 +1,13 @@
 //! `haex-crdt` — SQLite + SQLCipher storage with column-level LWW CRDT sync.
 //!
-//! This crate is the extraction target for the CRDT/storage layer currently
-//! living inside `haex-vault 2.x (Legacy)`. See the extraction plan
-//! (`haex-vault/docs/plans/2026-09-04-haex-crdt-extraction-plan.md`) for scope,
-//! trait boundaries, and the sequence by which modules move here.
-//!
-//! Public surface is a working skeleton: types and trait shapes are in place;
-//! the CRDT implementation itself (triggers, scanner, apply pipeline, HLC
-//! service) is ported from `haex-vault 2.x (Legacy)` in a follow-up step.
+//! [`Database`] opens an encrypted database file and runs the consumer's
+//! migrations. [`Database::write`] stamps and signs the synced values it
+//! writes, [`Database::scan_table_for_local_changes`] lists them for a peer,
+//! and [`Database::apply_remote_changes`] merges what a peer sends, holding
+//! what cannot apply yet. What exceeds a hold limit is refused instead, and
+//! the next pull asks for it again. Sync transport and identity stay with the consumer,
+//! which plugs in through [`DatabaseBootstrap`], [`MigrationSource`] and
+//! [`SignatureProvider`].
 //!
 //! # Guarded SQL
 //!

@@ -459,3 +459,15 @@ fn serialized_parameter_bytes_counts_stored_sizes() {
     let bytes = serialized_parameter_bytes(params!["abcd", 42_i64, 1.5_f64, blob, null]).unwrap();
     assert_eq!(bytes, 4 + 8 + 8 + 3);
 }
+
+#[cfg(feature = "raw-connection")]
+#[test]
+fn a_panic_in_with_connection_does_not_poison_the_connection() {
+    let (_fx, db) = open();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        db.with_connection::<(), _>(|_| panic!("consumer bug"))
+    }));
+    assert!(panicked.is_err());
+
+    db.read(|_| Ok(())).unwrap();
+}

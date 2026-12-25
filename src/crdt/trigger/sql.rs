@@ -1,6 +1,6 @@
 //! The SQL of the CRDT triggers [`super::setup_triggers_for_table`] installs.
 
-use super::{DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL};
+use super::DELETE_TRIGGER_TPL;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME,
     HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME, UUID_FUNCTION_NAME,
@@ -10,12 +10,11 @@ use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_RESE
 
 /// Generates the SQL for the AFTER INSERT CRDT trigger for `table_name`.
 pub(super) fn generate_insert_trigger_sql(
+    trigger_name: &str,
     table_name: &str,
     cols_to_track: &[String],
     primary_key_columns: &[String],
 ) -> String {
-    let trigger_name = INSERT_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
     let json_pairs: Vec<String> = cols_to_track
         .iter()
         .map(|col| format!("'{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\""))
@@ -96,12 +95,11 @@ pub(super) fn drop_trigger_sql(trigger_name: &str) -> String {
 
 /// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`.
 pub(super) fn generate_update_trigger_sql(
+    trigger_name: &str,
     table_name: &str,
     cols_to_track: &[String],
     primary_key_columns: &[String],
 ) -> String {
-    let trigger_name = UPDATE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
     let pk_where = if primary_key_columns.is_empty() {
         "rowid = NEW.rowid".to_string()
     } else {
@@ -123,8 +121,19 @@ pub(super) fn generate_update_trigger_sql(
     // the row's HLC. `json_patch` with a NULL (deferred signing) removes
     // the old signature.
     let mut update_statements: Vec<String> = Vec::new();
+    if !cols_to_track.is_empty() {
+        // A row without column HLCs ships every column under its row HLC.
+        // The first entry would hide the others, so spell theirs out first.
+        let row_hlcs = row_hlcs_json(cols_to_track, &format!("OLD.\"{HLC_TIMESTAMP_COLUMN}\""));
+        update_statements.push(format!(
+            "UPDATE \"{table_name}\"
+            SET {COLUMN_HLCS_COLUMN} = json_patch({row_hlcs}, COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'))
+            WHERE COALESCE(OLD.\"{COLUMN_HLCS_COLUMN}\", '{{}}') = '{{}}'
+                AND OLD.\"{HLC_TIMESTAMP_COLUMN}\" IS NOT NULL AND {pk_where};"
+        ));
+    }
     for col in cols_to_track {
-        let changed = format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\"");
+        let changed = value_changed(col);
         let restamped = format!(
             "json_extract(NEW.\"{COLUMN_HLCS_COLUMN}\", '$.{col}') \
              IS NOT json_extract(OLD.\"{COLUMN_HLCS_COLUMN}\", '$.{col}')"
@@ -151,7 +160,7 @@ pub(super) fn generate_update_trigger_sql(
     } else {
         cols_to_track
             .iter()
-            .map(|col| format!("NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\""))
+            .map(|col| value_changed(col))
             .chain(std::iter::once(format!(
                 "NEW.\"{COLUMN_HLCS_COLUMN}\" IS NOT OLD.\"{COLUMN_HLCS_COLUMN}\""
             )))
@@ -193,6 +202,28 @@ pub(super) fn generate_update_trigger_sql(
             WHERE ({any_tracked_changed})
             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified;
             END;"
+    )
+}
+
+/// SQL for the map of column HLCs that gives each of `columns` the HLC the
+/// expression `row_hlc` yields. Aggregated from rows, because a function
+/// call takes a limited number of arguments.
+pub(crate) fn row_hlcs_json(columns: &[String], row_hlc: &str) -> String {
+    let names = columns
+        .iter()
+        .map(|column| format!("('{}')", column.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("(SELECT json_group_object(column1, {row_hlc}) FROM (VALUES {names}))")
+}
+
+/// Whether the update changed what `col` ships. The storage class counts
+/// too: SQLite compares `1` and `1.0` as equal, but they are signed and sent
+/// as different values.
+fn value_changed(col: &str) -> String {
+    format!(
+        "(NEW.\"{col}\" COLLATE BINARY IS NOT OLD.\"{col}\" \
+         OR typeof(NEW.\"{col}\") IS NOT typeof(OLD.\"{col}\"))"
     )
 }
 

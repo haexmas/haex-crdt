@@ -34,9 +34,7 @@ use sqlparser::ast::{
 use std::collections::BTreeMap;
 
 use crate::crdt::apply::toggle_triggers;
-use crate::crdt::columns::{
-    COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME,
-};
+use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
 use crate::crdt::trigger::{drop_triggers_for_table, get_table_schema, setup_triggers_for_table};
 use crate::db::core::execute::is_crdt_meta_column;
 use crate::db::error::DatabaseError;
@@ -44,13 +42,17 @@ use crate::db::init::CONFIG_KEY_TRIGGERS_ENABLED;
 use crate::error::Result;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
+mod baseline;
 mod renamed_columns;
+
+pub(crate) use baseline::baseline_added_columns;
 pub(crate) use renamed_columns::{
-    complete_renames, move_renamed_columns, renames_in, ColumnRename,
+    column_changes_in, drop_column_records, move_renamed_columns, restore_triggers,
+    run_column_changes, ColumnChange,
 };
 
 const SAVEPOINT: &str = "haex_crdt_schema_change";
-const NO_SYNC_SUFFIX: &str = "_no_sync";
+pub(crate) const NO_SYNC_SUFFIX: &str = "_no_sync";
 
 /// Shipped columns of every table that currently carries CRDT metadata.
 pub(crate) fn synced_table_columns(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
@@ -84,6 +86,7 @@ pub(crate) enum SchemaChange {
         added_columns: Vec<String>,
         /// `(old, new)` for every column the statement renames (spec 007).
         renamed_columns: Vec<(String, String)>,
+        dropped_columns: Vec<String>,
     },
 }
 
@@ -101,6 +104,7 @@ impl SchemaChange {
                 renamed_to: renamed_to(&alter.operations),
                 added_columns: added_columns(&alter.operations),
                 renamed_columns: renamed_columns::renamed_columns(&alter.operations),
+                dropped_columns: renamed_columns::dropped_columns(&alter.operations),
             }),
             _ => None,
         }
@@ -198,27 +202,30 @@ pub(crate) fn begin(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 }
 
 /// Recreates the triggers of the changed table (under its new name after a
-/// rename) and baselines added columns. The caller releases the savepoint
+/// rename), baselines added columns and removes the records of dropped ones. The caller releases the savepoint
 /// only after any table-identity re-signing also succeeds.
 pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
-    let (table, added, renamed) = match change {
+    let (table, added, renamed, dropped) = match change {
         SchemaChange::Created { table } | SchemaChange::Indexed { table } => {
-            (table, &[][..], &[][..])
+            (table, &[][..], &[][..], &[][..])
         }
         SchemaChange::Altered {
             table,
             renamed_to,
             added_columns,
             renamed_columns,
+            dropped_columns,
         } => (
             renamed_to.as_ref().unwrap_or(table),
             added_columns.as_slice(),
             renamed_columns.as_slice(),
+            dropped_columns.as_slice(),
         ),
     };
     if let Some(actual) = crdt_table(tx, table)? {
         // Before the baseline, which then finds the moved records (spec 007, R3).
         move_renamed_columns(tx, &actual, renamed)?;
+        drop_column_records(tx, &actual, dropped)?;
         setup_triggers_for_table(tx, &actual, true).map_err(DatabaseError::from)?;
         baseline_added_columns(tx, &actual, added)?;
     }
@@ -232,51 +239,6 @@ pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
 /// through `is_autocommit`.
 pub(crate) fn rollback(tx: &Transaction) {
     let _ = tx.execute_batch(&format!("ROLLBACK TO {SAVEPOINT}; RELEASE {SAVEPOINT}"));
-}
-
-/// HLC of a column that was added to a table that already holds rows. It is
-/// older than any real write, so a value another device wrote to the column
-/// wins over the default every existing row received, while the default
-/// still ships and fills the column on a device that never wrote it.
-const NEW_COLUMN_BASELINE_HLC: &str = "0/1";
-
-/// Gives every existing row of `table` the baseline HLC for the columns an
-/// `ALTER TABLE ... ADD COLUMN` added, and signs the default under it (in a
-/// transaction the crate opened, before it commits). Without an entry the
-/// scanner falls back to the row HLC, which would stamp the default with a
-/// time newer than a peer's real edit of that column.
-pub(crate) fn baseline_added_columns(
-    tx: &Transaction,
-    table: &str,
-    added: &[String],
-) -> Result<()> {
-    let pks: Vec<String> = get_table_schema(tx, table)
-        .map_err(DatabaseError::from)?
-        .into_iter()
-        .filter(|c| c.is_pk)
-        .map(|c| c.name)
-        .collect();
-    let pk_args: String = pks
-        .iter()
-        .map(|pk| format!(", '{}', \"{pk}\"", pk.replace('\'', "''")))
-        .collect();
-    for column in added {
-        if column.ends_with(NO_SYNC_SUFFIX) {
-            continue;
-        }
-        tx.execute(
-            &format!(
-                "UPDATE \"{table}\" SET {COLUMN_HLCS_COLUMN} = \
-                 json_set({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"', ?2), \
-                 {COLUMN_SIGS_COLUMN} = json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), \
-                 json_object(?1, {SIGN_FUNCTION_NAME}(?3, ?1, ?2, \"{column}\"{pk_args}))) \
-                 WHERE json_extract({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"') IS NULL"
-            ),
-            [column.as_str(), NEW_COLUMN_BASELINE_HLC, table],
-        )
-        .map_err(DatabaseError::from)?;
-    }
-    Ok(())
 }
 
 pub(crate) fn release(tx: &Transaction) -> Result<()> {

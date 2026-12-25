@@ -11,16 +11,22 @@
 mod blob;
 mod conflict;
 mod constraint_retry;
+mod constraint_values;
 mod corrupt_meta;
 mod delete;
 mod delivery_clock;
 mod drift;
+mod legacy_row_lww;
 mod lww;
 mod merge;
+mod merge_malformed;
+mod merge_refused;
 mod no_wedge;
 mod policy;
 mod reserved_columns;
 mod sig;
+mod sig_blob;
+mod table_name_case;
 mod unique_signer;
 
 use std::time::Duration;
@@ -85,6 +91,10 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0004_origin_progress.sql"
     ))
     .expect("origin progress");
+    conn.execute_batch(include_str!(
+        "../../../db/migrations/sql/0009_origin_progress_pending.sql"
+    ))
+    .expect("pending request");
     conn.execute_batch(include_str!("../../../db/migrations/sql/0005_resend.sql"))
         .expect("resend queue");
     conn.execute_batch(include_str!(

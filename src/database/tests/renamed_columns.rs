@@ -209,7 +209,14 @@ fn a_column_and_its_table_renamed_together_keep_their_values() {
     .unwrap();
     assert_eq!(hlcs(&a, "things", "r0")["label"], before["tag"]);
     let changes = shipped(&a, "things");
-    assert_eq!(of_column(&changes, "label").len(), 1);
+    // The table rename queued every column, and the entry follows the column
+    // rename: `label` ships like a column that kept its name.
+    assert!(!of_column(&changes, "label").is_empty());
+    assert_eq!(
+        of_column(&changes, "label").len(),
+        of_column(&changes, "body").len()
+    );
+    assert!(of_column(&changes, "tag").is_empty());
     assert!(changes.iter().all(verifies));
 }
 
