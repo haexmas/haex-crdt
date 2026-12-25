@@ -69,6 +69,7 @@ use serde_json::Value as JsonValue;
 use crate::crdt::apply::attempt::write_ready;
 use crate::crdt::apply::conflict;
 use crate::crdt::apply::delete_propagation::DeleteShadowMap;
+use crate::crdt::apply::forward::forward_resends;
 use crate::crdt::apply::grouping::build_pk_where_from_map;
 use crate::crdt::apply::phase::{fold_resend_deliveries, PlannedWrite};
 use crate::crdt::apply::policy::ApplyPolicy;
@@ -81,9 +82,11 @@ use crate::crdt::apply::row::{
 };
 use crate::crdt::cleanup::with_fk_disabled;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::dropped;
 use crate::crdt::hlc::{hlc_is_newer, HlcService};
 use crate::crdt::hold::budget::Budget;
 use crate::crdt::hold::classify::{classify, gather, Retry};
+use crate::crdt::hold::separate::separate_unknown;
 use crate::crdt::hold::settle::settle;
 use crate::crdt::hold::HoldOptions;
 use crate::crdt::scanner::ColumnChange;
@@ -140,7 +143,7 @@ pub fn apply_remote_changes_with(
 }
 
 /// A policy must answer one verdict per change.
-fn check_verdict_count(verdicts: &[Verdict], changes: usize) -> Result<()> {
+pub(crate) fn check_verdict_count(verdicts: &[Verdict], changes: usize) -> Result<()> {
     if verdicts.len() == changes {
         return Ok(());
     }
@@ -175,6 +178,7 @@ pub(crate) fn run_batch(
         policy.begin(&tx, &changes)?;
 
         let mut candidates = gather(&tx, &changes, retry, &options)?;
+        let mut budget = Budget::new(options.limits);
         // A batch group carries the verdicts its changes got before the
         // transaction; a held group a retry tries again is verified anew,
         // since the provider may have learned or revoked its signer.
@@ -193,15 +197,18 @@ pub(crate) fn run_batch(
                 check_verdict_count(&fresh, candidate.changes.len() - received)?;
                 candidate.verdicts.extend(fresh);
             }
+            let left_out = separate_unknown(&tx, policy, &options, candidate)?;
+            budget.left_out.extend(left_out);
         }
-        let mut budget = Budget::new(options.limits);
         let (mut ready, mut held) = classify(&tx, candidates, &options, &mut budget)?;
+        let clock = HlcService::load_last_timestamp(&tx).map_err(DatabaseError::from)?;
         let (written, max) =
             write_ready(&tx, hlc_service, policy, &mut ready, &mut held, &mut budget)?;
         outcome = written;
         conflict::keep_open(&tx, &mut outcome.conflicts)?;
         max_accepted_hlc = max;
         fold_resend_deliveries(&ready, &outcome, &mut max_accepted_hlc);
+        forward_resends(&tx, hlc_service, &ready, &outcome, clock.as_ref())?;
         settle(&tx, &ready, &held, &budget, &mut outcome)?;
         // Retried groups receive internal indices after the caller's batch.
         // Keep their aggregate counters, but do not expose synthetic indices
@@ -326,6 +333,14 @@ pub(super) fn plan_row_group<'g>(
     for (i, ic) in indexed_changes.iter().enumerate() {
         match classify_eligibility(&ic.change.column_name, &expected_pks) {
             Ok(()) if !existing_columns.contains(ic.change.column_name.as_str()) => {
+                if dropped::contains(tx, table_name, &ic.change.column_name)? {
+                    outcome.report.skipped_dropped_column += 1;
+                    outcome.skipped.push(SkippedChange {
+                        input_index: ic.input_index,
+                        reason: SkipReason::DroppedColumn,
+                    });
+                    continue;
+                }
                 // The classification held every group writing a missing
                 // column that could land.
                 return Err(vanished(table_name, Some(&ic.change.column_name)));

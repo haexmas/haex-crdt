@@ -4,11 +4,13 @@
 pub mod apply;
 pub mod cleanup;
 pub mod columns;
+pub(crate) mod dropped;
 pub mod hlc;
 pub mod hlc_order;
 pub mod hold;
 pub mod insert_transformer;
 pub(crate) mod metadata;
+pub(crate) mod migration_clock;
 pub mod progress;
 pub(crate) mod resend;
 pub mod scanner;

@@ -25,6 +25,20 @@
 //! - [`unique_index_shapes`] — the same on several, composite, partial and
 //!   expression UNIQUE indexes
 //! - [`dropped_columns`] — a dropped column's records go with it
+//! - [`dropped_columns_held`] — held values of a dropped, replaced or rebuilt
+//!   column
+//! - [`dropped_columns_sync`] — late values for a dropped column hold nothing,
+//!   and it can be added again on every route (spec 014)
+//! - [`migration_update`] — an `UPDATE` in a migration loses to every later
+//!   edit and reaches peers past the old value (spec 014)
+//! - [`delete_table_rename`] — deletes recorded before a table rename name
+//!   the new table (spec 014)
+//! - [`resend_forward`] — a landed resend is passed on until all stores hold
+//!   the same (spec 014)
+//! - [`held_unknown_signer`] — cells of an unknown signer do not join a held
+//!   group and are requested again (spec 014)
+//! - [`negative_zero`] — zero has one form in values, keys and signatures
+//!   (spec 014)
 //! - [`renamed_columns_resend`] — queued resends follow a column rename
 //! - [`signed_value_types`] — a change of storage type only is signed
 //! - [`delegates`] — method delegates (apply/scan/cleanup)
@@ -82,8 +96,11 @@ mod conflict_lifecycle;
 mod crate_objects;
 mod delegates;
 mod delete_conflict;
+mod delete_table_rename;
 mod derived_id_rows;
 mod dropped_columns;
+mod dropped_columns_held;
+mod dropped_columns_sync;
 mod failed_statement_signing;
 mod foreign_key_baseline;
 mod guarded;
@@ -101,6 +118,7 @@ mod held_refetch;
 mod held_schema;
 mod held_support;
 mod held_unique_delete;
+mod held_unknown_signer;
 mod insert_replace;
 mod install_crdt;
 mod key_rules_on_open;
@@ -112,6 +130,8 @@ mod merge_rows;
 mod migration_column_rename;
 mod migration_rename;
 mod migration_triggers;
+mod migration_update;
+mod negative_zero;
 mod no_sync_edit;
 mod nocase_edit;
 mod noop_upsert;
@@ -130,6 +150,7 @@ mod renamed_columns_two_stores;
 mod resend_concurrent;
 mod resend_conflict;
 mod resend_delivery;
+mod resend_forward;
 mod resend_order;
 mod resend_prune;
 mod resend_replay;

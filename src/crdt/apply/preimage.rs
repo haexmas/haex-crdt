@@ -45,8 +45,9 @@ pub fn column_sig_preimage(change: &ColumnChange) -> Vec<u8> {
 }
 
 /// Recursively sort JSON object keys so signatures do not depend on map
-/// insertion order or on the enabled `serde_json` features.
-fn canonicalize_json(value: &JsonValue) -> JsonValue {
+/// insertion order or on the enabled `serde_json` features. Negative zero
+/// becomes zero.
+pub(crate) fn canonicalize_json(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Object(object) => {
             let mut keys: Vec<&String> = object.keys().collect();
@@ -60,8 +61,29 @@ fn canonicalize_json(value: &JsonValue) -> JsonValue {
         JsonValue::Array(values) => {
             JsonValue::Array(values.iter().map(canonicalize_json).collect())
         }
+        JsonValue::Number(number) if number.is_f64() && number.as_f64() == Some(0.0) => {
+            JsonValue::from(0.0)
+        }
         scalar => scalar.clone(),
     }
+}
+
+/// The preimage of a value under the spelling `value_json`, taken as it is.
+/// Earlier versions signed negative zero with its sign.
+pub(crate) fn spelled_sig_preimage(
+    table_name: &str,
+    row_pks: &str,
+    column_name: &str,
+    hlc_timestamp: &str,
+    value_json: &str,
+) -> Vec<u8> {
+    length_prefixed([
+        table_name.as_bytes(),
+        row_pks.as_bytes(),
+        column_name.as_bytes(),
+        hlc_timestamp.as_bytes(),
+        value_json.as_bytes(),
+    ])
 }
 
 fn length_prefixed(parts: [&[u8]; 5]) -> Vec<u8> {

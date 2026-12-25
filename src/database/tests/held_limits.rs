@@ -1,6 +1,7 @@
 //! A full hold scope refuses groups without dropping anything, and progress
 //! waits below them (spec 002, US4, FR-017, FR-018, US2-3, R5, R7).
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -286,4 +287,42 @@ fn a_completed_pull_ends_the_request_for_a_refused_group() {
 
     assert_eq!(target.db.begin_pull().unwrap(), served);
     assert_eq!(target.db.served_progress().unwrap(), served);
+}
+
+/// Holds every group; the scope of all tables can change.
+struct Moving(AtomicBool);
+
+impl HoldPolicy for Moving {
+    fn scope(&self, _table_name: &str) -> Option<String> {
+        let moved = self.0.load(Ordering::Relaxed);
+        Some(if moved { "new" } else { "old" }.to_string())
+    }
+
+    fn hold(&self, _conn: &Connection, _group: &GroupView<'_>) -> crate::Result<Option<Hold>> {
+        Ok(Some(Hold::Reason("not installed".into())))
+    }
+}
+
+#[test]
+fn a_group_that_moves_to_a_scope_counts_against_its_limit() {
+    let b = store(GrowingSource::with(&[ITEMS]));
+    b.write("INSERT INTO items (id, title) VALUES ('a', 'one')");
+    let first = flat(&b.groups(&["items"]));
+    b.write("UPDATE items SET title = 'two'");
+    let second = flat(&b.groups(&["items"]));
+    let both = group_bytes(&first) + group_bytes(&second);
+    for (limit, held) in [(both - 1, 1), (both, 2)] {
+        let policy = Arc::new(Moving(AtomicBool::new(false)));
+        let shared: Arc<dyn HoldPolicy> = policy.clone();
+        let a = store_with(GrowingSource::with(&[ITEMS]), |config| {
+            config.hold_policy = shared;
+            config.hold_limits.per_scope_bytes = limit;
+        });
+        a.db.apply_remote_changes(first.clone()).unwrap();
+        policy.0.store(true, Ordering::Relaxed);
+        let outcome = a.db.apply_remote_changes(second.clone()).unwrap();
+        assert_eq!(a.held().len(), held, "{limit}");
+        assert_eq!(a.held()[0].scope.as_deref(), Some("new"));
+        assert_eq!(outcome.groups.refused.len(), 2 - held);
+    }
 }

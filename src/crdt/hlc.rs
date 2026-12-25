@@ -65,6 +65,36 @@ fn build_hlc(node_id: Option<ID>) -> HLC {
     .build()
 }
 
+/// Ticks of an [`HLC`] left free after every timestamp it issues, about a
+/// quarter of a microsecond. A migration puts its result right after the value
+/// it replaces, under the same node (see [`crate::crdt::migration_clock`]);
+/// while the wall clock lags behind the HLC, the node's next write would
+/// otherwise get that very timestamp. A cell would have to change in more
+/// than this many statements of migrations between two writes to pass them.
+const RESERVED_TICKS: u64 = 1024;
+
+/// The only way to draw a timestamp from `hlc`.
+fn draw(hlc: &HLC) -> Timestamp {
+    let timestamp = hlc.new_timestamp();
+    reserve_after(hlc, &timestamp);
+    timestamp
+}
+
+/// Moves `hlc` past the ticks reserved after `timestamp`, which it has issued
+/// or observed. `uhlc` refuses to do that in one step when the wall clock was
+/// set back further than [`MAX_REMOTE_HLC_DRIFT`] while the store is open.
+/// Every timestamp drawn then moves the HLC by one tick, so the reserved ones
+/// are used up.
+fn reserve_after(hlc: &HLC, timestamp: &Timestamp) {
+    let end = timestamp.get_time().as_u64().saturating_add(RESERVED_TICKS);
+    let end = Timestamp::new(NTP64(end), *timestamp.get_id());
+    if hlc.update_with_timestamp(&end).is_err() {
+        for _ in 0..RESERVED_TICKS {
+            hlc.new_timestamp();
+        }
+    }
+}
+
 /// How far `hlc` lies beyond local now, or `None` if it does not lie beyond
 /// it at all (including for a `hlc` that is not a well-formed timestamp).
 ///
@@ -223,6 +253,7 @@ impl HlcService {
                     reason: format!("{e:?}"),
                 }
             })?;
+            reserve_after(&hlc, &last_timestamp);
         }
 
         Ok(hlc)
@@ -237,7 +268,7 @@ impl HlcService {
         let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
         let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
 
-        let new_timestamp = hlc.new_timestamp();
+        let new_timestamp = draw(hlc);
         Self::persist_timestamp(tx, &new_timestamp)?;
 
         Ok(new_timestamp)
@@ -285,7 +316,7 @@ impl HlcService {
         let mut hlc_guard = self.hlc.lock().map_err(|_| HlcError::MutexPoisoned)?;
         let hlc = hlc_guard.as_mut().ok_or(HlcError::NotInitialized)?;
 
-        Ok(hlc.new_timestamp())
+        Ok(draw(hlc))
     }
 
     /// Update the HLC with an external timestamp received during sync.
@@ -327,7 +358,7 @@ impl HlcService {
             })
     }
 
-    fn load_last_timestamp(conn: &Connection) -> Result<Option<Timestamp>, HlcError> {
+    pub(crate) fn load_last_timestamp(conn: &Connection) -> Result<Option<Timestamp>, HlcError> {
         let query =
             format!("SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = ?1 AND type = 'hlc'");
 

@@ -19,6 +19,7 @@ use crate::error::Result;
 pub(crate) mod budget;
 pub(crate) mod classify;
 pub(crate) mod retry;
+pub(crate) mod separate;
 pub(crate) mod settle;
 pub(crate) mod store;
 
@@ -219,6 +220,11 @@ pub enum RefusalReason {
     /// retried without a batch copy. Progress does not advance from an
     /// unauthenticated delivery stamp.
     Signature { change: Option<usize> },
+    /// Cells of a signer the provider does not know were left out beside a
+    /// group held from other signers (spec 014); the rest of the delivery is
+    /// reported on its own. Progress stays below them, so later pulls send
+    /// them again.
+    UnknownSigner,
 }
 
 /// A group neither applied nor held.
@@ -240,7 +246,8 @@ pub struct GroupOutcome {
     pub released: Vec<GroupRef>,
     /// Held before and discarded because every row they write was deleted.
     pub discarded: Vec<GroupRef>,
-    /// Refused: their scope is full, or a change has no valid signature.
+    /// Refused: their scope is full, a change has no valid signature, or
+    /// cells of an unknown signer were left out beside a held group.
     pub refused: Vec<Refused>,
     /// Conflicts that became open on this store during a retry
     /// ([`crate::Database::retry_held`], [`crate::Database::last_retry`]).

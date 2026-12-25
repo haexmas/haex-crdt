@@ -242,3 +242,50 @@ fn the_first_delete_moves_a_column_the_upgrade_queued() {
         hlc(20, "a")
     );
 }
+
+#[test]
+fn entries_without_a_delivery_hlc_get_one_per_row_and_mark_their_table() {
+    let mut conn = queue_db();
+    conn.execute_batch(&format!(
+        "CREATE TABLE {} (key TEXT PRIMARY KEY, type TEXT, value TEXT);",
+        crate::table_names::TABLE_CRDT_CONFIGS
+    ))
+    .unwrap();
+    let (r1, r2) = (r#"{"id":"r1"}"#, r#"{"id":"r2"}"#);
+    for (row, column) in [(r1, "body"), (r1, "title"), (r2, "body")] {
+        queue(&conn, "notes", row, column, "").unwrap();
+    }
+    queue(&conn, "tags", r1, "label", &hlc(10, "a")).unwrap();
+    conn.execute(&format!("DELETE FROM {TABLE_CRDT_DIRTY_TABLES}"), [])
+        .unwrap();
+    let clock = crate::crdt::hlc::HlcService::new_with_uuid(uuid::Uuid::new_v4());
+
+    assert!(due(&conn, "notes", None).unwrap().is_empty(), "not yet");
+    let tx = conn.transaction().unwrap();
+    assign_deliveries(&tx, &clock).unwrap();
+    let assigned = due(&tx, "notes", None).unwrap();
+    assign_deliveries(&tx, &clock).unwrap();
+    assert_eq!(due(&tx, "notes", None).unwrap(), assigned, "only once");
+    tx.commit().unwrap();
+
+    let of = |row: &str| -> Vec<&str> {
+        let entries = assigned.iter().filter(|e| e.row_key == row);
+        entries.map(|e| e.delivered_at.as_str()).collect()
+    };
+    assert_eq!(of(r1).len(), 2);
+    assert_eq!(of(r1)[0], of(r1)[1]);
+    assert_ne!(of(r1)[0], of(r2)[0]);
+    assert!(assigned.iter().all(|e| !e.delivered_at.is_empty()));
+    assert_eq!(
+        due(&conn, "tags", None).unwrap()[0].delivered_at,
+        hlc(10, "a")
+    );
+    let dirty: Vec<String> = conn
+        .prepare(&format!("SELECT table_name FROM {TABLE_CRDT_DIRTY_TABLES}"))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(dirty, ["notes"]);
+}

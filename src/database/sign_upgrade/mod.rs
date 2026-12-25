@@ -20,8 +20,10 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 mod resign;
 mod rows;
+mod zero;
 
 pub(super) use resign::resign_rejected;
+pub(super) use zero::renew_negative_zero;
 
 use rows::{key_order, parse_cursor, read_rows, RowToSign};
 use serde_json::Value as JsonValue;
@@ -31,8 +33,8 @@ use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP
 use crate::crdt::hlc::HlcService;
 use crate::crdt::hold::store;
 use crate::crdt::resend;
-use crate::crdt::scanner::partition_columns;
 use crate::crdt::scanner::row_key::row_key_filter;
+use crate::crdt::scanner::{partition_columns, ColumnChange};
 use crate::crdt::sign::json::{sign_columns_json, ColumnToSign};
 use crate::crdt::trigger::{
     drop_misplaced_triggers, get_table_schema, has_misplaced_triggers, has_no_crdt_triggers,
@@ -189,6 +191,9 @@ enum Values {
     /// consumer's changed provider no longer accepts (spec 010). An unknown
     /// signer and a value without a signature are left as they are.
     Rejected,
+    /// The values whose stored signature is valid for a spelling with a
+    /// negative zero, and for that one only (see [`zero`]).
+    NegativeZero,
 }
 
 /// What one batch of [`sign_batch`] did.
@@ -244,6 +249,7 @@ fn sign_batch(
         Values::All => rows,
         Values::Unverified => unverified(table, provider, rows),
         Values::Rejected => resign::rejected(table, provider, rows),
+        Values::NegativeZero => zero::signed_with_sign(table, provider, rows)?,
     };
     let signed = sign_rows(tx, table, hlc, provider, rows)?;
     Ok(Batch {
@@ -387,29 +393,34 @@ pub(super) fn sign_renamed_tables(
 /// Signs the changes of every held group, so they verify when retried.
 fn sign_held_groups(tx: &Transaction<'_>, provider: &dyn SignatureProvider) -> Result<()> {
     for group in store::all(tx)? {
-        let preimages: Vec<Vec<u8>> = group.changes.iter().map(column_sig_preimage).collect();
-        let signatures = provider.sign_columns(&preimages)?;
-        if signatures.len() != group.changes.len() || signatures.iter().any(Vec::is_empty) {
-            return Err(DatabaseError::ValidationError {
-                reason: format!(
-                    "signature provider did not sign every change of held group {}",
-                    group.id
-                ),
-            }
-            .into());
-        }
-        let changes: Vec<_> = group
-            .changes
-            .into_iter()
-            .zip(signatures)
-            .map(|(mut change, signature)| {
-                change.sig = Some(JsonValue::String(encode_hex(&signature)));
-                change
-            })
-            .collect();
+        let changes = sign_changes(group.changes, group.id, provider)?;
         store::rewrite_changes(tx, group.id, &changes)?;
     }
     Ok(())
+}
+
+/// `changes` of held group `id` with a signature of this store each.
+fn sign_changes(
+    changes: Vec<ColumnChange>,
+    id: i64,
+    provider: &dyn SignatureProvider,
+) -> Result<Vec<ColumnChange>> {
+    let preimages: Vec<Vec<u8>> = changes.iter().map(column_sig_preimage).collect();
+    let signatures = provider.sign_columns(&preimages)?;
+    if signatures.len() != changes.len() || signatures.iter().any(Vec::is_empty) {
+        return Err(DatabaseError::ValidationError {
+            reason: format!("signature provider did not sign every change of held group {id}"),
+        }
+        .into());
+    }
+    Ok(changes
+        .into_iter()
+        .zip(signatures)
+        .map(|(mut change, signature)| {
+            change.sig = Some(JsonValue::String(encode_hex(&signature)));
+            change
+        })
+        .collect())
 }
 
 fn config_value(conn: &Connection, key: &str) -> Result<Option<String>> {

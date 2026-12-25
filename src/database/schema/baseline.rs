@@ -7,16 +7,11 @@ use super::NO_SYNC_SUFFIX;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME,
 };
+use crate::crdt::migration_clock::BASELINE_HLC;
 use crate::crdt::scanner::partition_columns;
 use crate::crdt::trigger::{get_table_schema, row_hlcs_json};
 use crate::db::error::DatabaseError;
 use crate::error::Result;
-
-/// HLC of a column that was added to a table that already holds rows. It is
-/// older than any real write, so a value another device wrote to the column
-/// wins over the default every existing row received, while the default
-/// still ships and fills the column on a device that never wrote it.
-const NEW_COLUMN_BASELINE_HLC: &str = "0/1";
 
 /// Gives every existing row of `table` the baseline HLC for the columns an
 /// `ALTER TABLE ... ADD COLUMN` added, and signs the default under it (in a
@@ -62,7 +57,7 @@ pub(crate) fn baseline_added_columns(
                  json_object(?1, {SIGN_FUNCTION_NAME}(?3, ?1, ?2, \"{column}\"{pk_args}))) \
                  WHERE json_extract({COLUMN_HLCS_COLUMN}, '$.\"' || ?1 || '\"') IS NULL"
             ),
-            [column.as_str(), NEW_COLUMN_BASELINE_HLC, table],
+            [column.as_str(), BASELINE_HLC, table],
         )
         .map_err(DatabaseError::from)?;
     }

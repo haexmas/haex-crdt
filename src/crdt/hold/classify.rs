@@ -9,9 +9,11 @@ use uuid::Uuid;
 
 use crate::crdt::apply::canonical_row_key;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN};
+use crate::crdt::dropped;
 use crate::crdt::hlc::hlc_origin;
 use crate::crdt::hlc_order;
 use crate::crdt::hold::budget::Budget;
+use crate::crdt::hold::separate::cell_identity;
 use crate::crdt::hold::store::{self, StoredGroup};
 use crate::crdt::hold::{GroupView, HeldReason, Hold, HoldOptions};
 use crate::crdt::scanner::ColumnChange;
@@ -78,7 +80,7 @@ pub(crate) struct Held {
 
 /// The scope of a group: the lowest scope name among its tables, so the
 /// answer does not depend on the order of its changes.
-fn scope_of(changes: &[ColumnChange], options: &HoldOptions<'_>) -> Option<String> {
+pub(crate) fn scope_of(changes: &[ColumnChange], options: &HoldOptions<'_>) -> Option<String> {
     let mut previous: Option<&str> = None;
     let mut lowest: Option<String> = None;
     for change in changes {
@@ -131,20 +133,12 @@ pub(crate) fn gather(
         // Another peer can ship fewer cells under the same delivery HLC.
         // Only a requested refetch is a replacement (e.g. after a rename).
         if let Some(group) = stored_group.as_ref().filter(|g| !g.refetch) {
-            let identity = |c: &ColumnChange| {
-                (
-                    canonical_row_key(&c.table_name, &c.row_pks)
-                        .unwrap_or_else(|| (c.table_name.clone(), c.row_pks.clone())),
-                    c.column_name.clone(),
-                    c.hlc_timestamp.clone(),
-                )
-            };
-            let incoming: HashSet<_> = changes.iter().map(identity).collect();
+            let incoming: HashSet<_> = changes.iter().map(cell_identity).collect();
             changes.extend(
                 group
                     .changes
                     .iter()
-                    .filter(|c| !incoming.contains(&identity(c)))
+                    .filter(|c| !incoming.contains(&cell_identity(c)))
                     .cloned(),
             );
             let retained = changes.len() - received_len;
@@ -182,12 +176,16 @@ pub(crate) fn gather(
             }
             let indices = (next_index..next_index + group.changes.len()).collect();
             next_index += group.changes.len();
+            // A dropped column can have taken the changes that set the scope. The
+            // group is stored already, so moving it is not measured against the
+            // limit of its new scope.
+            let scope = scope_of(&group.changes, options);
             candidates.push(Candidate {
                 origin: group.origin,
                 received_len: 0,
                 stored_bytes: group.bytes,
-                stored_scope: group.scope.clone(),
-                scope: group.scope,
+                stored_scope: group.scope,
+                scope,
                 hlc: group.hlc,
                 changes: group.changes,
                 indices,
@@ -278,6 +276,7 @@ pub(crate) fn classify(
             let keep_refetch = !candidate.in_batch && candidate.stored_refetch;
             let received = candidate.in_batch
                 && (candidate.stored.is_none()
+                    || !candidate.stored_refetch
                     || !candidate.verdicts[..candidate.received_len]
                         .contains(&Verdict::UnknownSigner));
             budget.hold(
@@ -414,7 +413,8 @@ impl SchemaCache {
 /// `MissingTable` or `MissingColumn` for the first change that writes what
 /// this store does not have; a delete-log entry also needs the table it
 /// deletes from. A table without CRDT metadata, a reserved or a
-/// `_no_sync` column are final skips of the write path, not reasons to hold.
+/// `_no_sync` column and a column this store dropped are final skips of the
+/// write path, not reasons to hold.
 fn missing_schema(
     conn: &Connection,
     changes: &[ColumnChange],
@@ -435,6 +435,7 @@ fn missing_schema(
         if shape.synced
             && !change.column_name.ends_with("_no_sync")
             && !shape.columns.contains(&change.column_name)
+            && !dropped::contains(conn, &change.table_name, &change.column_name)?
         {
             return Ok(Some(HeldReason::MissingColumn {
                 table: change.table_name.clone(),

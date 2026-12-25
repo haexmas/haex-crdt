@@ -22,6 +22,7 @@ mod attempt;
 pub(crate) mod conflict;
 mod delete_propagation;
 mod engine;
+mod forward;
 mod grouping;
 mod local_write;
 mod merge;
@@ -38,14 +39,15 @@ mod unique;
 mod write;
 
 pub use conflict::{Conflict, ConflictKey, DisplacedValue, OpenedConflict};
-pub(crate) use engine::toggle_triggers;
 pub use engine::{apply_remote_changes, apply_remote_changes_with};
+pub(crate) use engine::{check_verdict_count, toggle_triggers};
 pub use policy::ApplyPolicy;
 pub use policy_types::{
     ColumnDecision, ConstraintDecision, IndexedChange, LocalWriteKind, RowDecision, RowInput,
     RowWrite, SignatureWrite, WrittenColumn,
 };
 pub use preflight::{preflight_batch, verify_all_signatures};
+pub(crate) use preimage::{canonicalize_json, spelled_sig_preimage};
 pub use preimage::{column_sig_preimage, column_sig_preimage_from_parts};
 pub use report::{
     ApplyOutcome, ApplyReport, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason,

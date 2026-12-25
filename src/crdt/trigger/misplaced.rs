@@ -4,10 +4,52 @@
 use rusqlite::{Connection, Transaction};
 
 use super::{
-    create_column_triggers, drop_column_triggers, drop_trigger_sql, get_table_schema,
-    is_crdt_trigger, trigger_columns, CrdtSetupError, DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL,
+    create_column_triggers, drop_column_triggers, drop_trigger_sql, generate_delete_trigger_sql,
+    generate_update_trigger_sql, get_table_schema, is_crdt_trigger, is_safe_identifier,
+    tracked_columns, trigger_columns, CrdtSetupError, DELETE_TRIGGER_TPL, INSERT_TRIGGER_TPL,
     UPDATE_TRIGGER_TPL,
 };
+
+/// Creates every update trigger again under its name: the one for a consumer
+/// migration that writes, if `migrating`, or the ordinary one. A table that
+/// breaks a rule of synced tables is not refused here: a later migration may
+/// still change it, and the open checks it.
+pub(crate) fn renew_update_triggers(tx: &Transaction, migrating: bool) -> rusqlite::Result<()> {
+    let triggers = tx
+        .prepare("SELECT name, tbl_name FROM sqlite_master WHERE type = 'trigger'")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (trigger, table) in triggers {
+        if !is_crdt_trigger(&trigger) || !trigger.ends_with("_update") {
+            continue;
+        }
+        let (pks, tracked) = unchecked_trigger_columns(tx, &table)?;
+        tx.execute_batch(&drop_trigger_sql(&trigger))?;
+        tx.execute_batch(&generate_update_trigger_sql(
+            &trigger, &table, &tracked, &pks, migrating,
+        ))?;
+    }
+    Ok(())
+}
+
+/// The key and tracked columns of `table_name` in the middle of a migration,
+/// which may break a rule of synced tables until a later statement.
+fn unchecked_trigger_columns(
+    tx: &Transaction,
+    table_name: &str,
+) -> rusqlite::Result<(Vec<String>, Vec<String>)> {
+    let columns = get_table_schema(tx, table_name)?;
+    let mut tracked = tracked_columns(&columns);
+    tracked.retain(|name| is_safe_identifier(name));
+    let keys = columns.into_iter().filter(|column| column.is_pk);
+    Ok((keys.map(|column| column.name).collect(), tracked))
+}
+
+/// The table name `delete_trigger` was made for.
+fn named_for(delete_trigger: &str) -> Option<&str> {
+    let (before, after) = DELETE_TRIGGER_TPL.split_once("{TABLE_NAME}")?;
+    delete_trigger.strip_prefix(before)?.strip_suffix(after)
+}
 
 /// Creates the insert and update triggers of a renamed table again, under
 /// the earlier name its `delete_trigger` carries. Its own name may be taken:
@@ -21,20 +63,48 @@ pub(crate) fn recreate_misplaced_column_triggers(
     let columns = get_table_schema(tx, table_name)?;
     let (pks, cols_to_track) = trigger_columns(tx, table_name, &columns)?;
     drop_column_triggers(tx, table_name)?;
-    let (before, after) = DELETE_TRIGGER_TPL
-        .split_once("{TABLE_NAME}")
-        .unwrap_or_default();
-    let named_for = delete_trigger
-        .strip_prefix(before)
-        .and_then(|name| name.strip_suffix(after))
-        .unwrap_or(table_name);
     Ok(create_column_triggers(
         tx,
         table_name,
-        named_for,
+        named_for(delete_trigger).unwrap_or(table_name),
         &cols_to_track,
         &pks,
     )?)
+}
+
+/// Creates the triggers of a table a migration just renamed again under the
+/// names they have, so that what later statements of the migration write and
+/// delete is recorded under the new table name. The names stay: they tell the
+/// migration's end that the table was renamed. The rules of synced tables are not
+/// checked here: a later statement may still meet them. [`check_renamed_table`]
+/// does so before the migration commits.
+pub(crate) fn retarget_triggers(tx: &Transaction, table_name: &str) -> Result<(), CrdtSetupError> {
+    let Some(delete_trigger) = delete_trigger_of(tx, table_name)? else {
+        return Ok(());
+    };
+    // Without column triggers the table waits for its first synced column.
+    let (pks, tracked) = unchecked_trigger_columns(tx, table_name)?;
+    if drop_column_triggers(tx, table_name)? {
+        let named_for = named_for(&delete_trigger).unwrap_or(table_name);
+        create_column_triggers(tx, table_name, named_for, &tracked, &pks)?;
+    }
+    tx.execute_batch(&drop_trigger_sql(&delete_trigger))?;
+    tx.execute_batch(&generate_delete_trigger_sql(
+        &delete_trigger,
+        table_name,
+        &pks,
+    ))?;
+    Ok(())
+}
+
+/// Checks that a table a migration renamed meets the rules of synced tables,
+/// so the migration does not commit what the open would then refuse for good.
+pub(crate) fn check_renamed_table(
+    tx: &Transaction,
+    table_name: &str,
+) -> Result<(), CrdtSetupError> {
+    let columns = get_table_schema(tx, table_name)?;
+    trigger_columns(tx, table_name, &columns).map(|_| ())
 }
 
 /// Drops the CRDT triggers on `table_name` that were made for another table:

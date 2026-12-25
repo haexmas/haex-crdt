@@ -162,3 +162,26 @@ fn just_below_orders_right_before() {
         assert_eq!(compare(&below, hlc), Ordering::Less, "{below} < {hlc}");
     }
 }
+
+#[test]
+fn just_above_raises_the_time_at_any_width() {
+    assert_eq!(just_above("9/ab").as_deref(), Some("10/ab"));
+    assert_eq!(just_above("199/ab").as_deref(), Some("200/ab"));
+    assert_eq!(just_above("0/1").as_deref(), Some("1/1"));
+    assert_eq!(
+        just_above("99999999999999999999998/1"),
+        Some(format!("{T_OVER_U64}/1"))
+    );
+    for malformed in ["x/ab", "/ab", "10"] {
+        assert_eq!(just_above(malformed), None);
+    }
+}
+
+#[test]
+fn just_above_undoes_just_below() {
+    for hlc in ["10/ab", "100/ab", &format!("{T_OVER_U64}/1"), "7/0"] {
+        let above = just_above(hlc).unwrap();
+        assert_eq!(compare(hlc, &above), Ordering::Less, "{hlc} < {above}");
+        assert_eq!(just_below(&above).as_deref(), Some(hlc));
+    }
+}

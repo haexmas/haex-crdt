@@ -10,6 +10,7 @@ use super::held_support::GrowingSource;
 use super::renamed_columns::{hlcs, of_column, shipped};
 use super::resend_support::{verifies, write};
 use super::{source, Fixture};
+use crate::crdt::hlc_order::just_above;
 
 const ITEMS: (&str, &str) = (
     "0001_items",
@@ -93,7 +94,7 @@ fn a_column_written_before_its_rename_in_one_migration_is_signed_under_the_new_n
     db.apply_migrations().unwrap();
     let changes = shipped(&db, "items");
     let labels = of_column(&changes, "label");
-    assert_eq!(labels.len(), 2);
+    assert_eq!(labels.len(), 4, "each value, and its resend");
     assert!(labels.iter().all(|c| c.value == "fresh"));
     assert!(changes.iter().all(verifies));
 
@@ -102,7 +103,7 @@ fn a_column_written_before_its_rename_in_one_migration_is_signed_under_the_new_n
     fx.config.migration_source = source(&[ITEMS, WRITE_THEN_RENAME]);
     let db = Database::open(fx.config.clone()).unwrap();
     let changes = shipped(&db, "items");
-    assert_eq!(of_column(&changes, "label").len(), 2);
+    assert_eq!(of_column(&changes, "label").len(), 4);
     assert!(of_column(&changes, "tag").is_empty());
     assert!(changes.iter().all(verifies));
 }
@@ -141,9 +142,11 @@ fn a_column_written_after_its_rename_in_one_migration_ships_under_the_new_name()
     );
     let check = |db: &Database, before: &[(&str, JsonValue)]| {
         let map = hlcs(db, "items", "a");
-        // A migration's write keeps the row's HLC: it runs alike on every store.
+        // A migration's result follows the value it replaced directly: the
+        // migration runs alike on every store.
         assert!(map.get("tag").is_none(), "the write stamps the new name");
-        assert_eq!(map["label"], before[0].1);
+        let earlier = before[0].1.as_str().unwrap();
+        assert_eq!(map["label"], just_above(earlier).unwrap());
         let changes = shipped(db, "items");
         assert!(of_column(&changes, "tag").is_empty());
         let labels = of_column(&changes, "label");

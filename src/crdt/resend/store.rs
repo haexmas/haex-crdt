@@ -1,8 +1,8 @@
 //! Reads and writes of [`TABLE_RESEND`].
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, Transaction};
 
-use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer};
+use crate::crdt::hlc::{compare_hlc_strings, hlc_is_newer, HlcService};
 use crate::crdt::hlc_order;
 use crate::db::error::DatabaseError;
 use crate::table_names::{TABLE_CRDT_DIRTY_TABLES, TABLE_RESEND};
@@ -105,8 +105,27 @@ pub(crate) fn queue_kept_against(
     Ok(scheduled > 0)
 }
 
+/// The delivery HLC a column of a row is queued under, if it is.
+pub(crate) fn delivery_of(
+    conn: &Connection,
+    table: &str,
+    row_key: &str,
+    column: &str,
+) -> Result<Option<String>, DatabaseError> {
+    use rusqlite::OptionalExtension;
+
+    Ok(conn
+        .prepare_cached(&format!(
+            "SELECT delivered_at FROM {TABLE_RESEND} \
+             WHERE table_name = ?1 AND row_pks = ?2 AND column_name = ?3"
+        ))?
+        .query_row(params![table, row_key, column], |row| row.get(0))
+        .optional()?)
+}
+
 /// The queued columns of `table` whose delivery HLC is newer than `after`
-/// (all of them for `None`), in delivery-HLC order.
+/// (all of them for `None`), in delivery-HLC order. An entry that has none yet
+/// is not due.
 pub(crate) fn due(
     conn: &Connection,
     table: &str,
@@ -115,7 +134,8 @@ pub(crate) fn due(
     // The SQL bound compares the time part only (an equal time passes);
     // the exact HLC comparison below decides.
     let mut sql = format!(
-        "SELECT row_pks, column_name, delivered_at FROM {TABLE_RESEND} WHERE table_name = ?1"
+        "SELECT row_pks, column_name, delivered_at FROM {TABLE_RESEND} \
+         WHERE table_name = ?1 AND delivered_at <> ''"
     );
     let mut bound: Vec<&str> = vec![table];
     if let Some(after) = after {
@@ -144,6 +164,43 @@ pub(crate) fn due(
             .then_with(|| a.column.cmp(&b.column))
     });
     Ok(entries)
+}
+
+/// Gives every entry queued without a delivery HLC a new one, one per row,
+/// and marks its table dirty. Migrations queue such entries (spec 014).
+pub(crate) fn assign_deliveries(tx: &Transaction, hlc: &HlcService) -> Result<(), DatabaseError> {
+    let rows = tx
+        .prepare(&format!(
+            "SELECT DISTINCT table_name, row_pks FROM {TABLE_RESEND} WHERE delivered_at = ''"
+        ))?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<(String, String)>, _>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        &format!(
+            "INSERT INTO {TABLE_CRDT_DIRTY_TABLES} (table_name, last_modified) \
+             SELECT DISTINCT table_name, datetime('now') FROM {TABLE_RESEND} \
+             WHERE delivered_at = '' \
+             ON CONFLICT (table_name) DO UPDATE SET last_modified = excluded.last_modified"
+        ),
+        [],
+    )?;
+    let mut assign = tx.prepare(&format!(
+        "UPDATE {TABLE_RESEND} SET delivered_at = ?1 \
+         WHERE table_name = ?2 AND row_pks = ?3 AND delivered_at = ''"
+    ))?;
+    let mut last = None;
+    for (table, row_key) in rows {
+        let stamp = hlc.new_timestamp()?;
+        assign.execute(params![stamp.to_string(), table, row_key])?;
+        last = Some(stamp);
+    }
+    if let Some(stamp) = last {
+        HlcService::persist_timestamp(tx, &stamp)?;
+    }
+    Ok(())
 }
 
 /// Removes every queued column of row `row_key` in `table`: a deleted row

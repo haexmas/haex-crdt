@@ -8,12 +8,17 @@
 //! `delivered_at`. An entry is never needed for correctness once every
 //! peer's cursor for this store is past its delivery HLC, so it is pruned
 //! with the delete log's retention, and when its row is deleted.
+//!
+//! An entry queued while a store opens has no delivery HLC yet: it is
+//! stored empty and assigned by [`assign_deliveries`] before anything scans.
 
 mod store;
 
 #[cfg(test)]
 pub(crate) use store::Entry;
-pub(crate) use store::{due, prune, queue_kept_against, queue_local_write, remove_row};
+pub(crate) use store::{
+    assign_deliveries, delivery_of, due, prune, queue_kept_against, queue_local_write, remove_row,
+};
 
 #[cfg(test)]
 mod tests;

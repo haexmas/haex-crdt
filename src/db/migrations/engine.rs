@@ -34,10 +34,12 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 use sha2::{Digest, Sha256};
 
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations, with_fk_disabled};
+use crate::crdt::migration_clock;
 use crate::crdt::transformer::CrdtTransformer;
 use crate::crdt::trigger::{check_primary_key, get_table_schema};
 use crate::database::schema::{
-    column_changes_in, restore_triggers, run_column_changes, ColumnChange,
+    column_changes_in, restore_triggers, retire_deletes, run_column_changes, synced_table_columns,
+    ColumnChange,
 };
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
@@ -310,6 +312,9 @@ fn apply_single_migration_tx(
 
     let orphans_before = foreign_key_violations(&tx)?;
     let changes = execute_statements(&tx, content, transform_ddl, hooks)?;
+    if transform_ddl {
+        migration_clock::end(&tx)?;
+    }
     foreign_key_check(&tx, &orphans_before)?;
     tx.execute(
         &format!("INSERT INTO {journal_table} (migration_name, sha256_digest) VALUES (?1, ?2)"),
@@ -334,6 +339,7 @@ fn execute_statements(
     } else {
         None
     };
+    let previous = synced_table_columns(tx)?;
     let mut changes = Vec::new();
     // Delete triggers of the tables whose other triggers wait.
     let mut waiting: Vec<String> = Vec::new();
@@ -356,7 +362,8 @@ fn execute_statements(
         // A rename's or drop's pending columns followed at once; rolling back
         // to a savepoint would undo the change but not those. A statement that
         // does not tokenize could be such a rollback.
-        if !changes.is_empty() && words.as_deref().is_none_or(rolls_back_to_savepoint) {
+        let recorded = |change: &ColumnChange| !matches!(change, ColumnChange::Added { .. });
+        if changes.iter().any(recorded) && words.as_deref().is_none_or(rolls_back_to_savepoint) {
             return Err(DatabaseError::UnsupportedStatement {
                 reason: "a migration that renamed or dropped a column of a synced table cannot \
                          roll back to a savepoint afterwards, nor run a statement the crate cannot read; \
@@ -385,6 +392,14 @@ fn execute_statements(
             Some(_) => column_changes_in(tx, &sql)?,
             None => Vec::new(),
         };
+        if transform_ddl && words.as_deref().is_none_or(may_write_rows) {
+            migration_clock::begin(tx)?;
+        }
+        for change in &here {
+            if let ColumnChange::TableRenamed { from, to } = change {
+                retire_deletes(tx, &previous, &changes, from, to)?;
+            }
+        }
         let new = run_column_changes(tx, &sql, &here)?;
         for delete_trigger in std::mem::take(&mut waiting) {
             waiting.extend(restore_triggers(tx, delete_trigger)?);
@@ -428,6 +443,13 @@ fn ends_transaction(words: &[String]) -> bool {
         Some("ROLLBACK") => !words.iter().any(|word| word == "TO"),
         _ => false,
     }
+}
+
+/// Whether a statement, given by its [`bare_words`], may write rows of an
+/// existing table: any but one that changes the schema.
+fn may_write_rows(words: &[String]) -> bool {
+    let first = words.first().map(String::as_str);
+    !matches!(first, Some("CREATE" | "ALTER" | "DROP" | "PRAGMA"))
 }
 
 /// Whether a statement, given by its [`bare_words`], is `ROLLBACK TO` a

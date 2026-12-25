@@ -41,7 +41,7 @@ impl ValueConverter {
                         Err(_) => Ok(SqlValue::Text(n.to_string())),
                     }
                 } else if let Some(f) = n.as_f64() {
-                    Ok(SqlValue::Real(f))
+                    Ok(SqlValue::Real(unsigned_zero(f)))
                 } else {
                     Ok(SqlValue::Text(n.to_string()))
                 }
@@ -89,13 +89,13 @@ pub fn convert_value_ref_to_json(value_ref: ValueRef) -> Result<JsonValue, Datab
     let json_val = match value_ref {
         ValueRef::Null => JsonValue::Null,
         ValueRef::Integer(i) => JsonValue::Number(i.into()),
-        ValueRef::Real(f) => {
-            JsonValue::Number(serde_json::Number::from_f64(f).ok_or_else(|| {
+        ValueRef::Real(f) => JsonValue::Number(
+            serde_json::Number::from_f64(unsigned_zero(f)).ok_or_else(|| {
                 DatabaseError::ValidationError {
                     reason: format!("REAL value {f} cannot be represented in JSON"),
                 }
-            })?)
-        }
+            })?,
+        ),
         ValueRef::Text(t) => JsonValue::String(
             std::str::from_utf8(t)
                 .map_err(|error| DatabaseError::ValidationError {
@@ -110,6 +110,17 @@ pub fn convert_value_ref_to_json(value_ref: ValueRef) -> Result<JsonValue, Datab
         }
     };
     Ok(json_val)
+}
+
+/// `f`, or positive zero for negative zero. SQLite and the `=` of every
+/// language take the two for one number, so they are one value: with two
+/// spellings a stored value would not match its signature.
+pub(crate) fn unsigned_zero(f: f64) -> f64 {
+    if f == 0.0 {
+        0.0
+    } else {
+        f
+    }
 }
 
 /// Lowercase hex encoding, the spelling SQLite's `lower(hex(x))` produces.

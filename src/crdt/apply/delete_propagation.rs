@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Transaction};
 use serde_json::Value as JsonValue;
 
+use crate::crdt::apply::canonicalize_json;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN, MERGED_INTO_COLUMN,
 };
@@ -403,7 +404,10 @@ pub(super) fn stored_row_identity(
 }
 
 pub(crate) fn canonical_row_key(table_name: &str, row_pks: &str) -> Option<(String, String)> {
-    let row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
+    let mut row_pks = serde_json::from_str::<serde_json::Map<String, JsonValue>>(row_pks).ok()?;
+    for value in row_pks.values_mut() {
+        *value = canonicalize_json(value);
+    }
     Some((
         table_name.to_string(),
         serde_json::to_string(&row_pks).ok()?,

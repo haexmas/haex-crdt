@@ -21,6 +21,7 @@
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_TIMESTAMP_COLUMN,
 };
+use crate::crdt::migration_clock;
 use rusqlite::{Connection, Result as RusqliteResult, Row, Transaction};
 use serde::Serialize;
 use std::fmt;
@@ -212,7 +213,8 @@ pub fn setup_triggers_for_table(
     create_column_triggers(tx, table_name, table_name, &cols_to_track, &pks)?;
 
     if table_name != DELETED_ROWS_TABLE {
-        let delete_trigger_sql = generate_delete_trigger_sql(table_name, &pks);
+        let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
+        let delete_trigger_sql = generate_delete_trigger_sql(&trigger_name, table_name, &pks);
         tx.execute_batch(&delete_trigger_sql)?;
     }
 
@@ -243,11 +245,7 @@ fn trigger_columns(
     // them without a separate exemption. Same predicate as the scanner's
     // `partition_columns`, deliberately: what fires a trigger and what ships
     // are now one question.
-    let cols_to_track: Vec<String> = columns
-        .iter()
-        .filter(|c| !c.is_pk && !c.name.ends_with("_no_sync"))
-        .map(|c| c.name.clone())
-        .collect();
+    let cols_to_track = tracked_columns(columns);
 
     for column_name in pks.iter().chain(cols_to_track.iter()) {
         if !is_safe_identifier(column_name) {
@@ -258,6 +256,15 @@ fn trigger_columns(
     }
 
     Ok((pks, cols_to_track))
+}
+
+/// The columns that ship.
+fn tracked_columns(columns: &[ColumnInfo]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|c| !c.is_pk && !c.name.ends_with("_no_sync"))
+        .map(|c| c.name.clone())
+        .collect()
 }
 
 /// Creates the insert and update triggers of `table_name` under the names
@@ -281,6 +288,7 @@ fn create_column_triggers(
         table_name,
         cols_to_track,
         pks,
+        migration_clock::is_marked(tx)?,
     ))
 }
 
@@ -444,8 +452,8 @@ pub(crate) use sql::row_hlcs_json;
 
 pub(crate) use key_rules::{check_primary_key, check_unique_indexes};
 pub(crate) use misplaced::{
-    delete_trigger_of, drop_misplaced_triggers, has_misplaced_triggers,
-    recreate_misplaced_column_triggers,
+    check_renamed_table, delete_trigger_of, drop_misplaced_triggers, has_misplaced_triggers,
+    recreate_misplaced_column_triggers, renew_update_triggers, retarget_triggers,
 };
 use sql::{
     drop_trigger_sql, generate_delete_trigger_sql, generate_insert_trigger_sql,

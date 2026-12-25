@@ -15,6 +15,7 @@ use serde_json::Value as JsonValue;
 
 use crate::crdt::apply::column_sig_preimage_from_parts;
 use crate::crdt::columns::SIGN_FUNCTION_NAME;
+use crate::crdt::migration_clock;
 use crate::crdt::scanner::row_key::row_key_json;
 use crate::db::connection_context::ConnectionContext;
 use crate::db::core::convert_value_ref_to_json;
@@ -24,14 +25,16 @@ use crate::signature::SignatureProvider;
 
 type CallError = Box<dyn std::error::Error + Send + Sync>;
 
-/// Registers `haex_sign_column` on `conn`. Every connection whose tables
-/// carry CRDT triggers needs it, beside `current_hlc()`. `INNOCUOUS`, so a
-/// trigger may call it under `trusted_schema=OFF`.
+/// Registers `haex_sign_column` on `conn`, and the functions a migration's
+/// update triggers call for the clocks of the values it changes. Every connection whose
+/// tables carry CRDT triggers needs them, beside `current_hlc()`.
+/// `INNOCUOUS`, so a trigger may call them under `trusted_schema=OFF`.
 pub fn register_sign_column_udf(
     conn: &Connection,
     provider: Arc<dyn SignatureProvider>,
     context: ConnectionContext,
 ) -> Result<(), DatabaseError> {
+    migration_clock::register_udfs(conn)?;
     conn.create_scalar_function(
         SIGN_FUNCTION_NAME,
         -1,

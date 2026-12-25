@@ -31,7 +31,6 @@ use sqlparser::ast::{
     AlterTableOperation, Expr, Ident, ObjectName, RenameTableNameKind, SelectItem, SetExpr,
     Statement, TableFactor, TableObject,
 };
-use std::collections::BTreeMap;
 
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
@@ -43,9 +42,12 @@ use crate::error::Result;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
 mod baseline;
+mod delete_log;
+mod dropped_columns;
 mod renamed_columns;
 
 pub(crate) use baseline::baseline_added_columns;
+pub(crate) use dropped_columns::{retire_deletes, settle_schema_change, SchemaLog, SyncedColumns};
 pub(crate) use renamed_columns::{
     column_changes_in, drop_column_records, move_renamed_columns, restore_triggers,
     run_column_changes, ColumnChange,
@@ -55,8 +57,8 @@ const SAVEPOINT: &str = "haex_crdt_schema_change";
 pub(crate) const NO_SYNC_SUFFIX: &str = "_no_sync";
 
 /// Shipped columns of every table that currently carries CRDT metadata.
-pub(crate) fn synced_table_columns(conn: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
-    let mut tables = BTreeMap::new();
+pub(crate) fn synced_table_columns(conn: &Connection) -> Result<SyncedColumns> {
+    let mut tables = SyncedColumns::new();
     for table in crate::db::init::discover_crdt_tables(conn)? {
         let columns = get_table_schema(conn, &table)
             .map_err(DatabaseError::from)?
@@ -226,8 +228,18 @@ pub(crate) fn complete(tx: &Transaction, change: &SchemaChange) -> Result<()> {
         // Before the baseline, which then finds the moved records (spec 007, R3).
         move_renamed_columns(tx, &actual, renamed)?;
         drop_column_records(tx, &actual, dropped)?;
+        // An earlier column of the name may have left records in a rebuild.
+        drop_column_records(tx, &actual, added)?;
         setup_triggers_for_table(tx, &actual, true).map_err(DatabaseError::from)?;
         baseline_added_columns(tx, &actual, added)?;
+        if let SchemaChange::Altered {
+            table,
+            renamed_to: Some(_),
+            ..
+        } = change
+        {
+            delete_log::move_delete_log(tx, table, &actual)?;
+        }
     }
     Ok(())
 }

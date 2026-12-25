@@ -130,10 +130,21 @@ pub(crate) fn settle(
             reason: RefusalReason::Limit,
         });
     }
+    for cells in &budget.left_out {
+        outcome.report.refused += cells.cells;
+        outcome.groups.refused.push(Refused {
+            origin: cells.origin,
+            hlc: cells.hlc.clone(),
+            scope: cells.scope.clone(),
+            reason: RefusalReason::UnknownSigner,
+        });
+    }
     // Floors first: progress stops below a refused group (R5).
-    for candidate in &budget.refused {
-        if candidate.origin != Uuid::nil() {
-            progress::set_floor(conn, candidate.origin, &candidate.hlc)?;
+    let refused = budget.refused.iter().map(|c| (c.origin, &c.hlc));
+    let left_out = budget.left_out.iter().map(|c| (c.origin, &c.hlc));
+    for (origin, hlc) in refused.chain(left_out) {
+        if origin != Uuid::nil() {
+            progress::set_floor(conn, origin, hlc)?;
         }
     }
     let signature_refused_origins: HashSet<Uuid> = budget
