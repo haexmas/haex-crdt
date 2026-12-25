@@ -23,33 +23,25 @@ use crate::derived_id::register_derived_id_udf;
 use crate::signature::SignatureProvider;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::Duration;
 use uuid::Uuid;
 
 /// How many compiled statements a connection keeps.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
-/// Opens (or creates) the SQLCipher database at `path`, applies the encryption
-/// key, enables foreign-key enforcement + WAL journaling, and installs the
-/// CRDT UDFs and per-transaction hooks. The `HlcService`, the signature
-/// provider and the `ConnectionContext` are captured by the `current_hlc()`
-/// and `haex_sign_column()` UDFs, so callers must pass instances that
-/// outlive the connection.
-pub fn open_and_init_db(
-    path: &str,
-    key: &str,
-    create: bool,
-    hlc_service: HlcService,
-    provider: Arc<dyn SignatureProvider>,
-    context: ConnectionContext,
-) -> Result<Connection, DatabaseError> {
-    let flags = if create {
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
-    } else {
-        OpenFlags::SQLITE_OPEN_READ_WRITE
-    };
+/// Lets the process's first open initialize SQLCipher alone. SQLite reports
+/// itself initialized before SQLCipher is, so an open that comes in between
+/// could not set its key. A failure is left to the open that follows, which
+/// reports it. Connections the consumer opens itself do not wait here.
+fn initialize_sqlcipher() {
+    static INITIALIZED: Once = Once::new();
+    INITIALIZED.call_once(|| drop(Connection::open_in_memory()));
+}
 
+/// Opens the file at `path` and gives the connection its key.
+fn open_with_key(path: &str, key: &str, flags: OpenFlags) -> Result<Connection, DatabaseError> {
+    initialize_sqlcipher();
     let conn = Connection::open_with_flags(path, flags).map_err(|source| {
         DatabaseError::ConnectionFailed {
             path: path.to_string(),
@@ -71,6 +63,30 @@ pub fn open_and_init_db(
             pragma: "key".to_string(),
             source,
         })?;
+    Ok(conn)
+}
+
+/// Opens (or creates) the SQLCipher database at `path`, applies the encryption
+/// key, enables foreign-key enforcement + WAL journaling, and installs the
+/// CRDT UDFs and per-transaction hooks. The `HlcService`, the signature
+/// provider and the `ConnectionContext` are captured by the `current_hlc()`
+/// and `haex_sign_column()` UDFs, so callers must pass instances that
+/// outlive the connection.
+pub fn open_and_init_db(
+    path: &str,
+    key: &str,
+    create: bool,
+    hlc_service: HlcService,
+    provider: Arc<dyn SignatureProvider>,
+    context: ConnectionContext,
+) -> Result<Connection, DatabaseError> {
+    let flags = if create {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    };
+
+    let conn = open_with_key(path, key, flags)?;
 
     // A bulk write runs a handful of statements thousands of times; the
     // cache keeps them and the crate's own statements compiled (spec 009).
@@ -211,3 +227,6 @@ pub fn install_tx_hlc_hooks(
     })?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
