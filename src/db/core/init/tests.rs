@@ -6,25 +6,33 @@
 use std::process::{Command, Stdio};
 use std::sync::Barrier;
 
-use rusqlite::OpenFlags;
+use rusqlite::{Connection, OpenFlags};
 
 use super::open_with_key;
 
-/// About 4 of 100 runs failed without the initialization in front.
+/// Without the initialization in front, about 2 of 100 processes failed.
 const PROCESSES: usize = 400;
 const PROCESSES_AT_ONCE: usize = 8;
 const OPENERS: usize = 4;
+/// Threads that open a connection past this crate, as a consumer may.
+const DIRECT_OPENERS: usize = 2;
 
 #[test]
 #[ignore = "run in processes of its own by the test below"]
 fn opens_the_first_databases_of_the_process() {
-    let start = Barrier::new(OPENERS);
+    let start = Barrier::new(OPENERS + DIRECT_OPENERS);
     std::thread::scope(|scope| {
         for _ in 0..OPENERS {
             scope.spawn(|| {
                 start.wait();
                 open_with_key(":memory:", "first-open-test-key", OpenFlags::default())
                     .expect("open one of the first databases");
+            });
+        }
+        for _ in 0..DIRECT_OPENERS {
+            scope.spawn(|| {
+                start.wait();
+                Connection::open_in_memory().expect("open a connection directly");
             });
         }
     });

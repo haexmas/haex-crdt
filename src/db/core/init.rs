@@ -30,18 +30,32 @@ use uuid::Uuid;
 /// How many compiled statements a connection keeps.
 const STATEMENT_CACHE_CAPACITY: usize = 64;
 
-/// Lets the process's first open initialize SQLCipher alone. SQLite reports
+/// How often, a millisecond apart, the first open looks whether SQLCipher is
+/// initialized.
+const SQLCIPHER_ATTEMPTS: usize = 200;
+
+/// Waits, once per process, until SQLCipher is initialized. SQLite reports
 /// itself initialized before SQLCipher is, so an open that comes in between
-/// could not set its key. A failure is left to the open that follows, which
-/// reports it. Connections the consumer opens itself do not wait here.
-fn initialize_sqlcipher() {
-    static INITIALIZED: Once = Once::new();
-    INITIALIZED.call_once(|| drop(Connection::open_in_memory()));
+/// cannot set its key. That initialization can also run in a thread that
+/// opens a connection past this crate, so this looks until a key can be set. If
+/// SQLCipher never gets ready, the open that follows reports it.
+fn await_sqlcipher() {
+    static READY: Once = Once::new();
+    READY.call_once(|| {
+        for _ in 0..SQLCIPHER_ATTEMPTS {
+            let keyed = Connection::open_in_memory()
+                .and_then(|conn| conn.pragma_update(None, "key", "probe"));
+            if keyed.is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
 }
 
 /// Opens the file at `path` and gives the connection its key.
 fn open_with_key(path: &str, key: &str, flags: OpenFlags) -> Result<Connection, DatabaseError> {
-    initialize_sqlcipher();
+    await_sqlcipher();
     let conn = Connection::open_with_flags(path, flags).map_err(|source| {
         DatabaseError::ConnectionFailed {
             path: path.to_string(),
