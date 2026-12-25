@@ -35,7 +35,10 @@ use sha2::{Digest, Sha256};
 
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations, with_fk_disabled};
 use crate::crdt::transformer::CrdtTransformer;
-use crate::database::schema::{column_changes_in, run_column_changes, ColumnChange};
+use crate::crdt::trigger::setup_triggers_for_table;
+use crate::database::schema::{
+    column_changes_in, restore_triggers, run_column_changes, ColumnChange,
+};
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
 use crate::db::error::DatabaseError;
@@ -331,6 +334,7 @@ fn execute_statements(
         None
     };
     let mut changes = Vec::new();
+    let mut detached: Vec<String> = Vec::new();
     for statement in content
         .split(DRIZZLE_STATEMENT_BREAKPOINT)
         .map(str::trim)
@@ -378,9 +382,18 @@ fn execute_statements(
             Some(_) => column_changes_in(tx, &sql)?,
             None => Vec::new(),
         };
-        run_column_changes(tx, &sql, &here)?;
+        let waiting = run_column_changes(tx, &sql, &here)?;
+        for table in std::mem::take(&mut detached) {
+            if !restore_triggers(tx, &table)? {
+                detached.push(table);
+            }
+        }
+        detached.extend(waiting);
         here.iter().for_each(hooks.changed);
         changes.extend(here);
+    }
+    for table in &detached {
+        setup_triggers_for_table(tx, table, true).map_err(DatabaseError::from)?;
     }
     Ok(changes)
 }

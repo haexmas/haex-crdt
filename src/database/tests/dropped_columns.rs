@@ -232,3 +232,51 @@ fn a_dropped_column_takes_its_queued_resends_with_it() {
 
     assert_eq!(queued(&a), ["body"]);
 }
+
+const TAGS: (&str, &str) = (
+    "0001_tags",
+    "CREATE TABLE tags (item TEXT NOT NULL, tag TEXT NOT NULL, note TEXT, \
+     PRIMARY KEY (item, tag));",
+);
+
+#[test]
+fn a_migration_can_replace_the_only_data_column_of_a_composite_key() {
+    const REPLACE: (&str, &str) = (
+        "0002_replace",
+        "ALTER TABLE tags DROP COLUMN note;\n--> statement-breakpoint\n\
+         ALTER TABLE tags ADD COLUMN label TEXT;",
+    );
+    let tag = "INSERT INTO tags (item, tag, note) VALUES ('i', 't', 'n')";
+    let mut fx = Fixture::with_source(source(&[TAGS]));
+    write(&Database::open(fx.config.clone()).unwrap(), tag);
+    fx.config.migration_source = source(&[TAGS, REPLACE]);
+    let reopened = Database::open(fx.config.clone()).expect("the store opens");
+
+    let growing = GrowingSource::with(&[TAGS]);
+    let migrated = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    write(&migrated, tag);
+    growing.add(REPLACE.0, REPLACE.1);
+    migrated.apply_migrations().expect("the column is replaced");
+
+    for db in [reopened, migrated] {
+        write(&db, "UPDATE tags SET label = 'l'");
+        let changes = shipped(&db, "tags");
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].value, "l");
+        assert!(verifies(&changes[0]));
+    }
+}
+
+#[test]
+fn a_migration_that_leaves_a_composite_key_without_data_is_undone() {
+    let growing = GrowingSource::with(&[TAGS]);
+    let db = Database::open(Fixture::with_source(growing.clone()).config).unwrap();
+    write(
+        &db,
+        "INSERT INTO tags (item, tag, note) VALUES ('i', 't', 'n')",
+    );
+    growing.add("0002_drop", "ALTER TABLE tags DROP COLUMN note;");
+    let error = db.apply_migrations().unwrap_err().to_string();
+    assert!(error.contains("tags"), "{error}");
+    assert_eq!(shipped(&db, "tags").len(), 1);
+}
