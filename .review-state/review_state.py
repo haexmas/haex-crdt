@@ -181,11 +181,12 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
         except LedgerError as error:
             raise LedgerError(f"{file}: finding anchors must refer to a tracked file") from error
         matches = anchor_matches(file, anchor)
-        if matches > 1:
+        if matches > 1 and not removed:
             raise LedgerError(f"{file}: anchor matches multiple locations; add more context")
     if anchor_matches(file, anchor) != (0 if removed else 1):
         raise LedgerError(
-            f"{file}: the anchor is still in the file, so it is not `removed_code`"
+            f"{file}: the anchor is still in the file; for `removed_code` quote enough old lines "
+            "around the deletion that the anchor is found nowhere in it"
             if removed
             else f"{file}: anchor not found; quote the current lines, or set `removed_code` "
             "for a finding about deleted code"

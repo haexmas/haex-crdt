@@ -33,9 +33,9 @@
       "installed_at": "2026-09-24T09:52:31.128751+00:00"
     },
     "reuse": {
-      "version": "0.2.1",
+      "version": "0.2.2",
       "source": "local",
-      "manifest_hash": "sha256:bef715430a99c69272fd4b1351bda62292bcd947d2c0826aee6f1f3c98990496",
+      "manifest_hash": "sha256:c212153a01dc97e810697b2b71e4180dc3b98d6cd566d4dc450678f06963f0d4",
       "enabled": true,
       "priority": 10,
       "registered_commands": {
@@ -49,7 +49,7 @@
         ]
       },
       "registered_skills": [],
-      "installed_at": "2026-12-25T11:49:59.981212+00:00"
+      "installed_at": "2026-12-25T16:13:03.735969+00:00"
     }
   }
 }

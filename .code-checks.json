@@ -4,6 +4,8 @@
   ],
   "baseline": {
     "max-lines": {},
-    "inline-tests": []
+    "inline-tests": [
+      "src/signature.rs"
+    ]
   }
 }

@@ -43,8 +43,8 @@ It does **not** fire for renames, in-place edits, trivial inline expressions, or
    - **Identical or near-identical, but needs a change** → propose extending the existing artifact using the Refactor Proposal Format below. Do not silently duplicate.
    - **Borderline** (not clearly identical/near-identical, not clearly independent) — or extending the existing artifact would risk scope creep — → **stop and ask the operator**. Do not decide autonomously.
    - **Clearly independent** → author the new artifact; briefly note in the response which candidates you evaluated and why they did not match.
-5. **Check what was added, before handing off.** List every named artifact the change adds (from the diff, including untracked files and the work of subagents) and repeat the search for each one, now by what its finished body does.
-   - Where an earlier artifact covers it as it is, use that one and delete the new one. Where it would need a change, step 4 applies.
+5. **Check what was added, before handing off.** List every named artifact the change adds (from the diff, including untracked files and the work of subagents) and repeat the search for each one, now by what its finished body does. Compare the listed artifacts with each other too: the graph of a feature branch contains none of them, so it cannot show that two of them do the same.
+   - Where another artifact covers it as it is, use that one and delete the new one. Where it would need a change, step 4 applies.
    - Name each remaining new artifact in the handoff, with the nearest candidate and why it did not fit. For a change that adds none, say nothing.
 
 ## Rules that must hold everywhere
