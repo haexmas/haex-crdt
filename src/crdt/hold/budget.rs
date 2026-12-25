@@ -50,12 +50,6 @@ impl Budget {
         }
     }
 
-    /// The origins this call refused groups of, each with its lowest
-    /// refused HLC: progress stops below it (R5).
-    pub fn floors(&self) -> &BTreeMap<Uuid, String> {
-        &self.floors
-    }
-
     /// Whether `candidate` is a new group of an origin refused at a lower
     /// HLC in this call. A group held already is not new.
     pub fn behind_refused(&self, candidate: &Candidate) -> bool {

@@ -141,6 +141,26 @@ fn a_group_refused_again_stays_requested() {
 }
 
 #[test]
+fn a_later_refusal_stays_requested_across_an_interrupted_pull() {
+    let (conn, origin) = requested_below_progress();
+    // The pull brings 50/1, refuses 80/1 and stops.
+    set_floor(&conn, origin, "80/1").unwrap();
+    begin_pull(&conn).unwrap();
+
+    finish_pull(&conn, &at(origin, "60/1")).unwrap();
+    assert_eq!(served(&conn).unwrap()[&origin], "49/1");
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "49/1");
+
+    finish_pull(&conn, &at(origin, "80/1")).unwrap();
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "100/1");
+    // A later refusal is judged on its own.
+    set_floor(&conn, origin, "30/1").unwrap();
+    begin_pull(&conn).unwrap();
+    finish_pull(&conn, &at(origin, "30/1")).unwrap();
+    assert_eq!(begin_pull(&conn).unwrap()[&origin], "100/1");
+}
+
+#[test]
 fn a_later_refusal_takes_over_from_a_satisfied_request() {
     let (conn, origin) = requested_below_progress();
 

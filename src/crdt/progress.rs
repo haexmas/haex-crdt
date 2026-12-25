@@ -35,18 +35,20 @@ mod tests;
 struct Row {
     hlc: Option<String>,
     floor: Option<String>,
+    refused_to: Option<String>,
 }
 
 fn row(conn: &Connection, origin: Uuid) -> Result<Option<Row>> {
     // Read and written on every apply call: both statements are cached.
     Ok(conn
         .prepare_cached(&format!(
-            "SELECT hlc, floor FROM {TABLE_ORIGIN_PROGRESS} WHERE origin = ?1"
+            "SELECT hlc, floor, refused_to FROM {TABLE_ORIGIN_PROGRESS} WHERE origin = ?1"
         ))?
         .query_row([origin.to_string()], |r| {
             Ok(Row {
                 hlc: r.get(0)?,
                 floor: r.get(1)?,
+                refused_to: r.get(2)?,
             })
         })
         .optional()?)
@@ -85,9 +87,21 @@ pub(crate) fn advance(conn: &Connection, updates: &ProgressVector) -> Result<()>
     Ok(())
 }
 
-/// Sets `origin`'s floor to `hlc`, unless a lower one is set already.
+/// Sets `origin`'s floor to `hlc`, the HLC of a refused group, unless a
+/// lower one is set already, and keeps the newest one refused: a pull that
+/// ends below it has not brought every refused group back.
 pub(crate) fn set_floor(conn: &Connection, origin: Uuid, hlc: &str) -> Result<()> {
     let current = row(conn, origin)?;
+    let refused_to = current.as_ref().and_then(|r| r.refused_to.as_deref());
+    if newer(hlc, refused_to) {
+        conn.execute(
+            &format!(
+                "INSERT INTO {TABLE_ORIGIN_PROGRESS} (origin, refused_to) VALUES (?1, ?2) \
+                 ON CONFLICT (origin) DO UPDATE SET refused_to = excluded.refused_to"
+            ),
+            params![origin.to_string(), hlc],
+        )?;
+    }
     let floor = current.as_ref().and_then(|r| r.floor.as_deref());
     if floor.is_some_and(|floor| hlc_order::compare(floor, hlc) != Ordering::Greater) {
         return Ok(());
@@ -210,19 +224,30 @@ fn lower_below(vector: &mut ProgressVector, bounds: BTreeMap<Uuid, String>) {
 }
 
 /// Drops the pending bound of every origin the pull has satisfied: the peer
-/// `served` up to it, and nothing at or below it was refused again. What
-/// arrived does not count: it may have come from elsewhere during the pull.
+/// `served` up to the newest refused group, and nothing at or below the bound
+/// was refused again. What arrived does not count: it may have come from
+/// elsewhere during the pull.
 fn close_requests(conn: &Connection, served: &ProgressVector) -> Result<()> {
     for (origin, pending) in bounds_in(conn, "pending")? {
+        let Some(Row {
+            floor, refused_to, ..
+        }) = row(conn, origin)?
+        else {
+            continue;
+        };
+        let last = refused_to.as_deref().unwrap_or(&pending);
         let reached = served
             .get(&origin)
-            .is_some_and(|hlc| hlc_order::compare(hlc, &pending) != Ordering::Less);
-        let refused_again = row(conn, origin)?
-            .and_then(|r| r.floor)
-            .is_some_and(|floor| hlc_order::compare(&floor, &pending) != Ordering::Greater);
+            .is_some_and(|hlc| hlc_order::compare(hlc, last) != Ordering::Less);
+        let refused_again =
+            floor.is_some_and(|floor| hlc_order::compare(&floor, &pending) != Ordering::Greater);
         if reached && !refused_again {
             conn.execute(
-                &format!("UPDATE {TABLE_ORIGIN_PROGRESS} SET pending = NULL WHERE origin = ?1"),
+                &format!(
+                    "UPDATE {TABLE_ORIGIN_PROGRESS} SET pending = NULL, \
+                     refused_to = CASE WHEN floor IS NULL THEN NULL ELSE refused_to END \
+                     WHERE origin = ?1"
+                ),
                 [origin.to_string()],
             )?;
         }

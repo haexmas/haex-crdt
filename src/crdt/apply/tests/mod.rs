@@ -91,6 +91,10 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0004_origin_progress.sql"
     ))
     .expect("origin progress");
+    conn.execute_batch(include_str!(
+        "../../../db/migrations/sql/0009_origin_progress_pending.sql"
+    ))
+    .expect("pending request");
     conn.execute_batch(include_str!("../../../db/migrations/sql/0005_resend.sql"))
         .expect("resend queue");
     conn.execute_batch(include_str!(

@@ -131,9 +131,9 @@ pub(crate) fn settle(
         });
     }
     // Floors first: progress stops below a refused group (R5).
-    for (origin, hlc) in budget.floors() {
-        if *origin != Uuid::nil() {
-            progress::set_floor(conn, *origin, hlc)?;
+    for candidate in &budget.refused {
+        if candidate.origin != Uuid::nil() {
+            progress::set_floor(conn, candidate.origin, &candidate.hlc)?;
         }
     }
     let signature_refused_origins: HashSet<Uuid> = budget
