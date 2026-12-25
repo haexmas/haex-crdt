@@ -47,7 +47,7 @@ pub use policy_types::{
     RowWrite, SignatureWrite, WrittenColumn,
 };
 pub use preflight::{preflight_batch, verify_all_signatures};
-pub(crate) use preimage::canonicalize_json;
+pub(crate) use preimage::{canonicalize_json, spelled_sig_preimage};
 pub use preimage::{column_sig_preimage, column_sig_preimage_from_parts};
 pub use report::{
     ApplyOutcome, ApplyReport, ConstraintKind, ConstraintViolation, RowWriteKind, SkipReason,

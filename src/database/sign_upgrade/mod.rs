@@ -191,6 +191,9 @@ enum Values {
     /// consumer's changed provider no longer accepts (spec 010). An unknown
     /// signer and a value without a signature are left as they are.
     Rejected,
+    /// The values whose stored signature is valid for a spelling with a
+    /// negative zero, and for that one only (see [`zero`]).
+    NegativeZero,
 }
 
 /// What one batch of [`sign_batch`] did.
@@ -246,6 +249,7 @@ fn sign_batch(
         Values::All => rows,
         Values::Unverified => unverified(table, provider, rows),
         Values::Rejected => resign::rejected(table, provider, rows),
+        Values::NegativeZero => zero::signed_with_sign(table, provider, rows)?,
     };
     let signed = sign_rows(tx, table, hlc, provider, rows)?;
     Ok(Batch {

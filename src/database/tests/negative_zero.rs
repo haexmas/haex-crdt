@@ -196,3 +196,86 @@ fn the_upgrade_renews_held_changes_too() {
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().all(verifies));
 }
+
+const MEMBERS: (&str, &str) = (
+    "0001_members",
+    "CREATE TABLE members (user_id NOT NULL, group_id NOT NULL, role, note TEXT, \
+     PRIMARY KEY (user_id, group_id));",
+);
+
+fn reopened(store: Store) -> Store {
+    forget_the_pass(&store.db);
+    let Store { db, fx } = store;
+    drop(db);
+    let db = Database::open(fx.config.clone()).unwrap();
+    Store { db, fx }
+}
+
+fn set_sigs(store: &Store, sigs: &JsonValue) {
+    store
+        .db
+        .with_locked_conn(|conn| {
+            conn.execute(
+                &format!("UPDATE members SET {COLUMN_SIGS_COLUMN} = ?1"),
+                [sigs.to_string()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_upgrade_signs_only_what_was_signed_with_the_sign() {
+    let a = store(GrowingSource::with(&[MEMBERS]));
+    a.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO members (user_id, group_id, role, note) VALUES (?1, 7, ?1, 'n')",
+            params![-0.0_f64],
+        )
+    })
+    .unwrap();
+    let changes = all(&a.db, "members");
+    let of = |name: &str| changes.iter().find(|c| c.column_name == name).unwrap();
+    assert_eq!(of("role").row_pks, r#"{"user_id":0.0,"group_id":7}"#);
+    let mut role = of("role").clone();
+    role.row_pks = r#"{"user_id":-0.0,"group_id":7}"#.to_string();
+    let forged = sign(b"something else");
+    set_sigs(
+        &a,
+        &json!({ "role": sign(&earlier_preimage(&role, "-0.0")), "note": forged }),
+    );
+    let a = reopened(a);
+
+    let changes = all(&a.db, "members");
+    let of = |name: &str| changes.iter().find(|c| c.column_name == name).unwrap();
+    assert!(verifies(of("role")));
+    assert!(!verifies(of("note")), "a rejected value stays rejected");
+    assert_eq!(of("note").sig, Some(json!(forged)));
+}
+
+#[test]
+fn the_upgrade_does_not_vouch_for_held_changes_of_others() {
+    let b = super::held_support::store_with(GrowingSource::with(&[MEMBERS]), |config| {
+        config.signature_provider = std::sync::Arc::new(TestSigner::new("stranger"));
+    });
+    b.db.write(|tx| {
+        tx.execute(
+            "INSERT INTO members (user_id, group_id, role) VALUES ('u', 'g', ?1)",
+            params![-0.0_f64],
+        )
+    })
+    .unwrap();
+    let a = store(GrowingSource::with(&[MEMBERS]));
+    a.db.apply_remote_changes(all(&b.db, "members")).unwrap();
+    let held = |a: &Store| -> Vec<u8> {
+        a.db.with_locked_conn(|conn| {
+            let sql = format!("SELECT changes FROM {TABLE_HELD_GROUPS}");
+            Ok(conn.query_row(&sql, [], |r| r.get(0))?)
+        })
+        .unwrap()
+    };
+    let before = held(&a);
+    let a = reopened(a);
+    assert_eq!(held(&a), before);
+    assert_eq!(a.count("SELECT COUNT(*) FROM members"), 0);
+}

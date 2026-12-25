@@ -68,6 +68,24 @@ pub(crate) fn canonicalize_json(value: &JsonValue) -> JsonValue {
     }
 }
 
+/// The preimage of a value under the spelling `value_json`, taken as it is.
+/// Earlier versions signed negative zero with its sign.
+pub(crate) fn spelled_sig_preimage(
+    table_name: &str,
+    row_pks: &str,
+    column_name: &str,
+    hlc_timestamp: &str,
+    value_json: &str,
+) -> Vec<u8> {
+    length_prefixed([
+        table_name.as_bytes(),
+        row_pks.as_bytes(),
+        column_name.as_bytes(),
+        hlc_timestamp.as_bytes(),
+        value_json.as_bytes(),
+    ])
+}
+
 fn length_prefixed(parts: [&[u8]; 5]) -> Vec<u8> {
     let total = parts.iter().map(|p| 4 + p.len()).sum();
     let mut buf = Vec::with_capacity(total);
