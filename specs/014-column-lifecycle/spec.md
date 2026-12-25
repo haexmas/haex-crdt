@@ -238,9 +238,12 @@ write, one of them signed by an unknown key.
 - **Known limit**: a held change whose signature is renewed because of a negative zero carries this
   store's signature from then on, like every value renewed by that one-time pass. Withdrawing trust in
   its first signer afterwards does not stop it.
-- **Known limit**: a table that takes the name of one dropped under that name shares its recorded
-  deletes, as before this change. They are not sent again, but a store that pulls from the start can
-  still lose a row with the same key. Renaming the old table away first avoids it.
+- A synced table that takes the name of a dropped one is not a rebuild of it. The dropped table's
+  recorded deletes go, so they cannot hit the new table's rows. A rebuild therefore belongs into one
+  migration: if one creates the new table and a later one swaps the names, deletes that a peer has not
+  pulled by then are lost.
+- **Known limit**: a peer that has not run such a change yet still sends deletes of the dropped table
+  under the shared name.
 - Drops made before this version are not known to the store. Values already held for them stay held.
 - Changes held under a table's old name are requested again by the consumer's policy, as today.
 - Out of scope: the clock of a reference rewritten by a merge. All stores already agree on the

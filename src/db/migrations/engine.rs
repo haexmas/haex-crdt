@@ -38,7 +38,8 @@ use crate::crdt::migration_clock;
 use crate::crdt::transformer::CrdtTransformer;
 use crate::crdt::trigger::{check_primary_key, get_table_schema};
 use crate::database::schema::{
-    column_changes_in, restore_triggers, run_column_changes, ColumnChange,
+    column_changes_in, restore_triggers, retire_deletes, run_column_changes, synced_table_columns,
+    ColumnChange,
 };
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
@@ -338,6 +339,7 @@ fn execute_statements(
     } else {
         None
     };
+    let previous = synced_table_columns(tx)?;
     let mut changes = Vec::new();
     // Delete triggers of the tables whose other triggers wait.
     let mut waiting: Vec<String> = Vec::new();
@@ -392,6 +394,11 @@ fn execute_statements(
         };
         if transform_ddl && words.as_deref().is_none_or(may_write_rows) {
             migration_clock::begin(tx)?;
+        }
+        for change in &here {
+            if let ColumnChange::TableRenamed { from, to } = change {
+                retire_deletes(tx, &previous, &changes, from, to)?;
+            }
         }
         let new = run_column_changes(tx, &sql, &here)?;
         for delete_trigger in std::mem::take(&mut waiting) {

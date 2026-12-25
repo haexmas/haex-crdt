@@ -47,7 +47,7 @@ mod dropped_columns;
 mod renamed_columns;
 
 pub(crate) use baseline::baseline_added_columns;
-pub(crate) use dropped_columns::{settle_schema_change, SchemaLog, SyncedColumns};
+pub(crate) use dropped_columns::{retire_deletes, settle_schema_change, SchemaLog, SyncedColumns};
 pub(crate) use renamed_columns::{
     column_changes_in, drop_column_records, move_renamed_columns, restore_triggers,
     run_column_changes, ColumnChange,

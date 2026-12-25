@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Transaction;
 
-use super::delete_log::{move_delete_log, queue_delete_log};
+use super::delete_log::{move_delete_log, queue_delete_log, remove_delete_log};
 use super::renamed_columns::ColumnRename;
 use super::{
     drop_column_records, synced_table_columns, ColumnChange, SchemaChange, NO_SYNC_SUFFIX,
@@ -41,6 +41,21 @@ impl SchemaLog {
     /// Whether the transaction ran a schema statement.
     pub fn has_begun(&self) -> bool {
         self.before.is_some()
+    }
+
+    /// Runs after a statement and before the records follow its `change`.
+    pub fn before_records(&self, tx: &Transaction<'_>, change: &SchemaChange) -> Result<()> {
+        match (&self.before, change) {
+            (
+                Some(before),
+                SchemaChange::Altered {
+                    table,
+                    renamed_to: Some(to),
+                    ..
+                },
+            ) => retire_deletes(tx, before, &self.changes, table, to),
+            _ => Ok(()),
+        }
     }
 
     /// Notes the renames and drops of a statement that ran.
@@ -129,7 +144,7 @@ pub(crate) fn settle_schema_change(
                 move_delete_log(tx, name, now)?;
             }
         }
-        if now != table && !joins_other_deletes(table, previous, changes) {
+        if now != table {
             queue_delete_log(tx, now)?;
         }
         let left = &current[now];
@@ -236,8 +251,8 @@ fn names_after<'a>(table: &'a str, changes: &'a [ColumnChange]) -> Vec<&'a str> 
 }
 
 /// The table of `previous` a rename in `changes` gave each name, by the
-/// lowercase name; the last one, if there were several. A name is missing if
-/// no table was renamed to it or the change created that table.
+/// lowercase name, or the one that had it all along. A name only tables the
+/// change created had is missing.
 fn takers<'a>(previous: &'a SyncedColumns, changes: &[ColumnChange]) -> BTreeMap<String, &'a str> {
     let mut at: BTreeMap<String, &str> = previous
         .keys()
@@ -245,38 +260,29 @@ fn takers<'a>(previous: &'a SyncedColumns, changes: &[ColumnChange]) -> BTreeMap
         .collect();
     for change in changes {
         if let ColumnChange::TableRenamed { from, to } = change {
-            let taker = at.remove(&from.to_ascii_lowercase());
-            at.remove(&to.to_ascii_lowercase());
-            at.extend(taker.map(|table| (to.to_ascii_lowercase(), table)));
+            // A table the change created rebuilds the one of the name.
+            if let Some(table) = at.remove(&from.to_ascii_lowercase()) {
+                at.insert(to.to_ascii_lowercase(), table);
+            }
         }
     }
     at
 }
 
-/// Whether a rename in `changes` gave `table` the name of another synced table
-/// that was dropped under it. The recorded deletes of both then share the
-/// name, and sending the other table's again would delete rows of this one.
-fn joins_other_deletes(table: &str, previous: &SyncedColumns, changes: &[ColumnChange]) -> bool {
-    let mut name = table;
-    for (at, change) in changes.iter().enumerate() {
-        let ColumnChange::TableRenamed { from, to } = change else {
-            continue;
-        };
-        if !from.eq_ignore_ascii_case(name) {
-            continue;
-        }
-        name = to;
-        let moved_away = changes[..at].iter().any(|earlier| {
-            matches!(earlier, ColumnChange::TableRenamed { from, .. } if from.eq_ignore_ascii_case(to))
-        });
-        let taken = previous
-            .keys()
-            .any(|other| other.eq_ignore_ascii_case(to) && !other.eq_ignore_ascii_case(table));
-        if taken && !moved_away {
-            return true;
-        }
+/// Asked before a table rename moves its recorded deletes, after `changes`:
+/// if a table of `previous` takes the name of another one, that one was
+/// dropped, and its deletes would hit the rows of the new table. They go.
+pub(crate) fn retire_deletes(
+    tx: &Transaction<'_>,
+    previous: &SyncedColumns,
+    changes: &[ColumnChange],
+    from: &str,
+    to: &str,
+) -> Result<()> {
+    match takers(previous, changes).get(&from.to_ascii_lowercase()) {
+        Some(table) if !table.eq_ignore_ascii_case(to) => remove_delete_log(tx, to),
+        _ => Ok(()),
     }
-    false
 }
 
 /// The synced table that continues `table`: the one it was renamed to, or

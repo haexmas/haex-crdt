@@ -53,6 +53,22 @@ pub(crate) fn move_delete_log(tx: &Transaction<'_>, from: &str, to: &str) -> Res
     })
 }
 
+/// Removes the recorded deletes and queued resends of a dropped `table`.
+pub(super) fn remove_delete_log(tx: &Transaction<'_>, table: &str) -> Result<()> {
+    for sql in [
+        format!(
+            "DELETE FROM {TABLE_RESEND} WHERE table_name = ?1 COLLATE NOCASE \
+             OR (table_name = '{DELETED_ROWS_TABLE}' AND row_pks IN \
+               (SELECT json_object('id', id) FROM {DELETED_ROWS_TABLE} \
+                WHERE table_name = ?1 COLLATE NOCASE))"
+        ),
+        format!("DELETE FROM {DELETED_ROWS_TABLE} WHERE table_name = ?1 COLLATE NOCASE"),
+    ] {
+        tx.execute(&sql, [table]).map_err(DatabaseError::from)?;
+    }
+    Ok(())
+}
+
 /// Queues the recorded deletes of `table` for resend: a peer can be past
 /// their HLC and still know them under the table's earlier name only.
 pub(super) fn queue_delete_log(tx: &Transaction<'_>, table: &str) -> Result<()> {

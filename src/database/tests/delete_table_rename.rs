@@ -345,33 +345,70 @@ fn a_rename_that_leaves_an_unsupported_unique_index_is_undone_and_can_be_fixed()
 
 #[test]
 fn a_table_that_takes_the_name_of_a_dropped_one_does_not_take_its_deletes() {
-    const AWAY: &str = "ALTER TABLE items RENAME TO __old;\n--> statement-breakpoint\n\
-                        ALTER TABLE notes RENAME TO items;\n--> statement-breakpoint\n\
-                        DROP TABLE __old;";
-    const DROPPED: &str = "DROP TABLE items;\n--> statement-breakpoint\n\
-                           ALTER TABLE notes RENAME TO items;";
-    for takeover in [AWAY, DROPPED] {
+    let swapped = format!(
+        "ALTER TABLE items RENAME TO __old; ALTER TABLE notes RENAME TO items; \
+         CREATE TABLE __new (id TEXT PRIMARY KEY NOT NULL, title TEXT); \
+         INSERT INTO __new {COPY} items; DROP TABLE items; \
+         ALTER TABLE __new RENAME TO items; DROP TABLE __old"
+    );
+    let takeovers = [
+        "ALTER TABLE items RENAME TO __old; ALTER TABLE notes RENAME TO items; DROP TABLE __old",
+        "DROP TABLE items; ALTER TABLE notes RENAME TO items",
+        "ALTER TABLE items RENAME TO tmp; ALTER TABLE tmp RENAME TO items; DROP TABLE items; \
+         ALTER TABLE notes RENAME TO items",
+        "DROP TABLE items; ALTER TABLE notes RENAME TO items; ALTER TABLE items RENAME TO last",
+        &swapped,
+    ];
+    for takeover in takeovers {
+        let sql = takeover.replace("; ", ";\n--> statement-breakpoint\n");
+        let table = if takeover.ends_with("last") {
+            "last"
+        } else {
+            "items"
+        };
         for route in ROUTES {
+            if takeover == swapped && route == Route::Write {
+                continue;
+            }
             let (a, b) = pair();
             a.store.write("ALTER TABLE items ADD COLUMN extra TEXT");
             a.store.write("ALTER TABLE items DROP COLUMN extra");
             a.store.write("DELETE FROM items");
-            // A peer past the delete: a full pull still carries the deletes of
-            // a table dropped under its own name.
-            let cursor = a.cursor();
-            let a = a.migrate(route, ("0002_takeover", takeover));
-            let b = b.migrate(route, ("0002_takeover", takeover));
+            let a = a.migrate(route, ("0002_takeover", &sql));
+            let b = b.migrate(route, ("0002_takeover", &sql));
             assert_eq!(
                 a.store
                     .count("SELECT COUNT(*) FROM haex_crdt_dropped_columns_no_sync"),
                 0,
                 "{route:?} {takeover}"
             );
-            b.take(own_changes(&a.store.db, Some(&cursor)));
-            if takeover == AWAY {
-                b.take(own_changes(&a.store.db, None));
-            }
-            assert_eq!(b.rows("items"), 1, "{route:?} {takeover}");
+            b.take(own_changes(&a.store.db, None));
+            assert_eq!(b.rows(table), 1, "{route:?} {takeover}");
         }
+    }
+}
+
+#[test]
+fn a_queued_delete_goes_with_its_table_and_those_of_the_new_one_stay() {
+    const RETIRE: (&str, &str) = (
+        "0003_retire",
+        "DROP TABLE things;\n--> statement-breakpoint\nALTER TABLE notes RENAME TO things;",
+    );
+    for route in ROUTES {
+        let (a, b) = pair();
+        for table in ["items", "notes"] {
+            a.store.write(&format!(
+                "INSERT INTO {table} (id, title) VALUES ('b', 't')"
+            ));
+        }
+        b.take(own_changes(&a.store.db, None));
+        let cursor = a.cursor();
+        a.store.write("DELETE FROM items WHERE id = 'a'");
+        a.store.write("DELETE FROM notes WHERE id = 'b'");
+        let a = a.migrate(route, RENAME).migrate(route, RETIRE);
+        let b = b.migrate(route, RENAME).migrate(route, RETIRE);
+        b.take(own_changes(&a.store.db, Some(&cursor)));
+        let left = b.store.text("SELECT group_concat(id) FROM things");
+        assert_eq!(left.as_deref(), Some("a"), "{route:?}");
     }
 }

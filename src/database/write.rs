@@ -223,6 +223,7 @@ impl CrdtTransaction<'_> {
             return result;
         };
         let result = result.and_then(|value| {
+            self.schema_log.before_records(&self.tx, change)?;
             schema::complete(&self.tx, change)?;
             if let SchemaChange::Altered {
                 table,
