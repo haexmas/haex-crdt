@@ -12,7 +12,7 @@ use sqlparser::ast::{
 
 use super::is_crate_table;
 use crate::crdt::columns::{CONFLICTS_TABLE, SIGN_FUNCTION_NAME};
-use crate::database::schema::NO_SYNC_SUFFIX;
+use crate::database::schema::is_no_sync;
 use crate::db::core::execute::{assigned_columns, explicitly_written_columns, is_crdt_meta_column};
 use crate::db::error::DatabaseError;
 
@@ -99,7 +99,7 @@ impl Visitor for Inspect {
                     if !names_crate_table(name)
                         // Without a column list the values reach the CRDT columns by position.
                         && (!insert.columns.is_empty()
-                            || names(name, |table| table.ends_with(NO_SYNC_SUFFIX))))
+                            || names(name, is_no_sync)))
             }
             Statement::Update(update) => is_callers_table(&update.table.relation),
             Statement::Delete(delete) => {

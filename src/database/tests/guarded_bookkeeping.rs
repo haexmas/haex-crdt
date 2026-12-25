@@ -167,6 +167,7 @@ fn guarded_triggers_writing_the_callers_tables_and_trusted_migrations_still_work
         "CREATE TRIGGER mine AFTER INSERT ON items WHEN NEW.body IS NOT NULL BEGIN \
          INSERT INTO log_no_sync (id) VALUES (NEW.id); \
          UPDATE log_no_sync SET id = id WHERE id IN (SELECT id FROM items); \
+         INSERT INTO LOG_NO_SYNC VALUES (NEW.id); \
          DELETE FROM log_no_sync WHERE id = ''; END",
     )
     .unwrap();
