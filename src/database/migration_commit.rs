@@ -3,6 +3,8 @@
 //! their baseline; the latter also signs what it stamped before it commits
 //! (spec 003). Part of [`super`].
 
+mod unchecked;
+
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -26,9 +28,10 @@ use crate::migration::MigrationSource;
 /// migration marks and records what it left unsigned, and the open signs that,
 /// and new and renamed tables, after the hook.
 ///
-/// The last pending migration does not commit a store the open would refuse:
-/// every synced table is checked, also one an earlier open left behind. An
-/// earlier migration may leave a table for a later one to finish.
+/// The last pending migration checks the tables the migrations changed (see
+/// [`unchecked`]), so it does not commit what the open would refuse for good.
+/// A table no migration changed is not checked here: the hook may still
+/// repair it, or take it out of the sync.
 pub(super) fn run_on_open(
     conn: &mut Connection,
     source: &dyn MigrationSource,
@@ -45,12 +48,11 @@ pub(super) fn run_on_open(
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
-                baseline_new_columns(tx, &previous, &current_schema, changes, &mut HashSet::new())?;
+                let mut changed = HashSet::new();
+                baseline_new_columns(tx, &previous, &current_schema, changes, &mut changed)?;
+                unchecked::record(tx, &changed)?;
                 if last {
-                    for table in current_schema.keys() {
-                        check_synced_table(tx, table).map_err(DatabaseError::from)?;
-                        sign_upgrade::check_signable(tx, table)?;
-                    }
+                    unchecked::check_recorded(tx, &current_schema)?;
                 }
                 if let Some(mark) = context.take_unsigned_mark() {
                     sign_upgrade::record_unsigned(tx, &mark)?;

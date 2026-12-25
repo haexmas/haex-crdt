@@ -447,7 +447,7 @@ fn config_value(conn: &Connection, key: &str) -> Result<Option<String>> {
         .map_err(DatabaseError::from)?)
 }
 
-fn set_config(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
+pub(super) fn set_config(tx: &Transaction<'_>, key: &str, value: &str) -> Result<()> {
     tx.execute(
         &format!(
             "INSERT INTO {TABLE_CRDT_CONFIGS} (key, type, value) VALUES (?1, 'system', ?2) \

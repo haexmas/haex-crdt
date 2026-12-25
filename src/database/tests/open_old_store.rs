@@ -400,3 +400,26 @@ fn a_rebuilt_table_with_an_unsignable_value_is_rolled_back() {
     fx.config.migration_source = source(&[REAL]);
     Database::open(fx.config.clone()).expect("the migration left nothing behind");
 }
+
+/// A hook that repairs what breaks the rules of synced tables.
+struct DropIndex(Uuid);
+
+impl DatabaseBootstrap for DropIndex {
+    fn bootstrap(&self, tx: &rusqlite::Transaction<'_>) -> Result<Uuid> {
+        tx.execute_batch("DROP INDEX IF EXISTS items_title;")
+            .map_err(DatabaseError::from)?;
+        Ok(self.0)
+    }
+}
+
+#[test]
+fn the_bootstrap_hook_may_repair_a_table_no_migration_changed() {
+    let mut fx = old_store();
+    raw(&fx)
+        .execute_batch("CREATE UNIQUE INDEX items_title ON items (title) WHERE title <> '';")
+        .unwrap();
+    fx.config.migration_source = source(&[ITEMS, ("0002_other", TAGS.1)]);
+    fx.config.bootstrap = Arc::new(DropIndex(fx.device));
+
+    Database::open(fx.config.clone()).expect("the hook repairs the table");
+}
