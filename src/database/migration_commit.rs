@@ -4,22 +4,21 @@
 //! (spec 003). Part of [`super`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Transaction};
 
 use super::{schema, sign_upgrade, DatabaseInner};
+use crate::crdt::resend;
 use crate::crdt::sign::commit::sign_pending;
 use crate::crdt::trigger::{
     has_misplaced_triggers, has_no_crdt_triggers, setup_triggers_for_table,
 };
-use crate::database::schema::ColumnChange;
+use crate::database::schema::{settle_schema_change, ColumnChange, SyncedColumns};
 use crate::db::error::DatabaseError;
 use crate::db::migrations::{run_migrations_with, MigrationHooks, MigrationReport};
 use crate::error::Result;
 use crate::migration::MigrationSource;
-
-type SyncedColumns = BTreeMap<String, Vec<String>>;
 
 /// The migrations of an open. Its triggers sign as they fire, and the open
 /// signs new and renamed tables afterwards.
@@ -35,7 +34,9 @@ pub(super) fn run_on_open(
             changed: &|_| {},
             before_commit: &|tx, changes| {
                 let current_schema = schema::synced_table_columns(tx)?;
-                baseline_new_columns(tx, &previous_schema.borrow(), &current_schema, changes)?;
+                let previous = previous_schema.borrow().clone();
+                settle_schema_change(tx, &previous, &current_schema, changes)?;
+                baseline_new_columns(tx, &previous, &current_schema, changes)?;
                 *previous_schema.borrow_mut() = current_schema;
                 Ok(())
             },
@@ -59,7 +60,7 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                         .context
                         .rename_pending_column(&rename.table, &rename.old, &rename.new);
                 }
-                ColumnChange::Dropped { table, column } => {
+                ColumnChange::Added { table, column } | ColumnChange::Dropped { table, column } => {
                     inner.context.drop_pending_column(table, column);
                 }
                 ColumnChange::TableRenamed { .. } => {}
@@ -67,6 +68,8 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
             before_commit: &|tx, changes| {
                 let current_schema = schema::synced_table_columns(tx)?;
                 let previous = previous_schema.borrow().clone();
+                settle_schema_change(tx, &previous, &current_schema, changes)?;
+                resend::assign_deliveries(tx, &inner.hlc)?;
                 sign_schema_changes(inner, tx, &previous, &current_schema, changes)?;
                 inner.context.remove_pending_for_missing_tables(tx)?;
                 sign_pending(tx, &inner.context, inner.signature_provider.as_ref()).map(|_| {
@@ -173,7 +176,7 @@ fn moved_and_freed(changes: &[ColumnChange]) -> (ColumnKeys, ColumnKeys) {
                 moved.insert(key(&rename.table, &rename.new));
                 freed.insert(key(&rename.table, &rename.old));
             }
-            ColumnChange::Dropped { table, column } => {
+            ColumnChange::Added { table, column } | ColumnChange::Dropped { table, column } => {
                 moved.remove(&key(table, column));
                 freed.insert(key(table, column));
             }

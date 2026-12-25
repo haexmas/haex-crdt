@@ -109,6 +109,10 @@ pub(super) fn setup_bookkeeping(conn: &Connection) {
         "../../../db/migrations/sql/0008_merged_into.sql"
     ))
     .expect("merged into");
+    conn.execute_batch(include_str!(
+        "../../../db/migrations/sql/0010_dropped_columns.sql"
+    ))
+    .expect("dropped columns");
 }
 
 pub(super) fn register_udfs(conn: &Connection, hlc: HlcService) {

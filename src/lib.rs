@@ -114,7 +114,7 @@ pub use db::lock::{DatabaseLock, DatabaseLockError};
 pub use db::migrations::{run_migrations, MigrationReport, CRATE_MIGRATIONS};
 pub use table_names::{
     TABLE_APP_MIGRATIONS, TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_CRDT_MIGRATIONS,
-    TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS, TABLE_RESEND,
+    TABLE_DROPPED_COLUMNS, TABLE_HELD_GROUPS, TABLE_HELD_ROWS, TABLE_ORIGIN_PROGRESS, TABLE_RESEND,
 };
 
 pub use database::{

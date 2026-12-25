@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::crdt::hlc_order;
 use crate::crdt::hold::classify::{Candidate, Held};
+use crate::crdt::hold::separate::LeftOut;
 use crate::crdt::hold::{store, HeldReason, HoldLimits};
 use crate::crdt::scanner::group_bytes;
 use crate::error::Result;
@@ -27,6 +28,9 @@ pub(crate) struct Budget {
     /// Groups refused for a change without a valid signature, each with the
     /// index of its first such change. They set no floor (spec 003, R7).
     pub refused_signature: Vec<(Candidate, Option<usize>)>,
+    /// Cells of unknown signers left out beside a held group. They hold
+    /// progress back like a refused group, but no later group of their origin.
+    pub left_out: Vec<LeftOut>,
 }
 
 impl Held {
@@ -47,6 +51,7 @@ impl Budget {
             refused_heads: HashMap::new(),
             refused: Vec::new(),
             refused_signature: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 

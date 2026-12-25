@@ -327,7 +327,7 @@ impl HlcService {
             })
     }
 
-    fn load_last_timestamp(conn: &Connection) -> Result<Option<Timestamp>, HlcError> {
+    pub(crate) fn load_last_timestamp(conn: &Connection) -> Result<Option<Timestamp>, HlcError> {
         let query =
             format!("SELECT value FROM {TABLE_CRDT_CONFIGS} WHERE key = ?1 AND type = 'hlc'");
 

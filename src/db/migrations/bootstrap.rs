@@ -63,4 +63,9 @@ pub const CRATE_MIGRATIONS: &[(&str, &str)] = &[
         "0009_origin_progress_pending",
         include_str!("sql/0009_origin_progress_pending.sql"),
     ),
+    // Columns this store dropped, whose late values it discards (spec 014).
+    (
+        "0010_dropped_columns",
+        include_str!("sql/0010_dropped_columns.sql"),
+    ),
 ];

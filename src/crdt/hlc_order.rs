@@ -84,6 +84,25 @@ pub(crate) fn just_below(hlc: &str) -> Option<String> {
     Some(format!("{lowered}/{node}"))
 }
 
+/// The HLC right after `hlc` of the same node: the time raised by one.
+/// `None` when the time is malformed or there is no node part.
+pub(crate) fn just_above(hlc: &str) -> Option<String> {
+    let (time, node) = hlc.split_once('/')?;
+    if time.is_empty() || !time.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut digits: Vec<u8> = time.bytes().collect();
+    let nines = digits.iter().rev().take_while(|d| **d == b'9').count();
+    let end = digits.len() - nines;
+    digits[end..].fill(b'0');
+    match digits[..end].last_mut() {
+        Some(digit) => *digit += 1,
+        None => digits.insert(0, b'1'),
+    }
+    let raised = String::from_utf8(digits).ok()?;
+    Some(format!("{raised}/{node}"))
+}
+
 /// Whether the node part of `hlc` is `node`, compared with the same key order
 /// as [`compare`] (so `"01"` and `"1"` are one node). A missing or malformed
 /// node part never matches, not even node zero.

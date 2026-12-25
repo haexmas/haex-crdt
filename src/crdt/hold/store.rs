@@ -314,6 +314,38 @@ pub(crate) fn rewrite_changes(conn: &Connection, id: i64, changes: &[ColumnChang
     Ok(())
 }
 
+/// Removes the changes to `columns` (`(table, column)` pairs) from every held
+/// group, and a group left without changes. The rest of a group keeps its
+/// reason and marks.
+pub(crate) fn drop_columns(conn: &Connection, columns: &[(&str, &str)]) -> Result<()> {
+    if !any(conn)? {
+        return Ok(());
+    }
+    for mut group in all(conn)? {
+        let before = group.changes.len();
+        group.changes.retain(|change| {
+            !columns.contains(&(change.table_name.as_str(), change.column_name.as_str()))
+        });
+        if group.changes.is_empty() {
+            delete(conn, group.id)?;
+        } else if group.changes.len() < before {
+            put(
+                conn,
+                &NewHeld {
+                    origin: group.origin,
+                    hlc: &group.hlc,
+                    scope: group.scope.as_deref(),
+                    reason: &group.reason,
+                    changes: &group.changes,
+                },
+                group.refetch,
+                group.received,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Records that a copy arrived while preserving the original held payload.
 pub(crate) fn mark_received(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(

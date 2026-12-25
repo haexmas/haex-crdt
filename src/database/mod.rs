@@ -46,9 +46,11 @@
 //!    every value the store holds under its HLC, queue it for resend, and
 //!    sign the changes of every held group. Resumes per table if
 //!    interrupted; an error fails the open.
-//! 7. Stamp rows written before the HLC existed — by the bootstrap hook or
-//!    a data-seeding migration — with one fresh HLC and a full column-HLC
-//!    map, and mark their tables dirty, so they sync like any other row.
+//!    Then, once per store as well, renew signatures over a negative zero.
+//! 7. Give what the migrations queued for resend its delivery HLC, and stamp
+//!    rows written before the HLC existed — by the bootstrap hook or a
+//!    data-seeding migration — with one fresh HLC and a full column-HLC map,
+//!    and mark their tables dirty, so they sync like any other row.
 //!    The delete-log entries of rows they deleted from a synced table are
 //!    stamped the same way. Rows that already carry an HLC are left alone.
 
@@ -81,6 +83,7 @@ use uuid::Uuid;
 use crate::crdt::apply::{apply_remote_changes_with, ApplyOutcome, SignatureApplyPolicy};
 use crate::crdt::cleanup::{cleanup_deleted_rows, CleanupResult, RetentionPolicy};
 use crate::crdt::hlc::HlcService;
+use crate::crdt::resend;
 use crate::crdt::scanner::{
     scan_dirty_tables, scan_table_for_local_changes, ColumnChange, ScanFilters,
 };
@@ -202,6 +205,9 @@ impl Database {
         // Before the stamp pass: rows it stamps are writes of this open,
         // which ship anyway and need no resend.
         sign_upgrade::sign_existing_values(&mut conn, &hlc, config.signature_provider.as_ref())?;
+        sign_upgrade::renew_negative_zero(&mut conn, &hlc, config.signature_provider.as_ref())?;
+        // Migrations queued their resends before the clock existed.
+        assign_resend_deliveries(&mut conn, &hlc)?;
         stamp::stamp_unstamped_rows(&mut conn, &hlc, config.signature_provider.as_ref())?;
 
         // Migrations may have created what held changes wait for.
@@ -263,6 +269,18 @@ impl Database {
     /// it alongside sync progress.
     pub fn device_id(&self) -> Uuid {
         self.inner.device_uuid
+    }
+
+    /// The write-size limit per transaction from
+    /// [`DatabaseConfig::max_transaction_bytes`].
+    pub fn max_transaction_bytes(&self) -> usize {
+        self.inner.max_transaction_bytes
+    }
+
+    /// The upper bound for one value or row, see
+    /// [`DatabaseConfig::max_value_bytes`].
+    pub fn max_value_bytes(&self) -> usize {
+        self.inner.max_value_bytes
     }
 
     /// Re-run the migration engine. `Database::open` already calls this once,
@@ -425,6 +443,14 @@ impl Database {
             }
         }
     }
+}
+
+/// [`resend::assign_deliveries`] in a transaction of its own.
+fn assign_resend_deliveries(conn: &mut Connection, hlc: &HlcService) -> Result<()> {
+    let tx = conn.transaction().map_err(DatabaseError::from)?;
+    resend::assign_deliveries(&tx, hlc)?;
+    tx.commit().map_err(DatabaseError::from)?;
+    Ok(())
 }
 
 /// Map a [`DatabaseLockError`] into the crate's top-level [`Error`], routing

@@ -39,3 +39,7 @@ pub const TABLE_ORIGIN_PROGRESS: &str = "haex_crdt_origin_progress_no_sync";
 /// signed value and HLC unchanged: a row a delete left standing, and every
 /// value after the signature upgrade (spec 003).
 pub const TABLE_RESEND: &str = "haex_crdt_resend_no_sync";
+
+/// The columns this store dropped from its synced tables and has not added
+/// again (spec 014).
+pub const TABLE_DROPPED_COLUMNS: &str = "haex_crdt_dropped_columns_no_sync";

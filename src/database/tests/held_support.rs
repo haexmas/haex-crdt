@@ -116,6 +116,7 @@ pub(super) fn assert_accounted(outcome: &ApplyOutcome, batch: usize, retried: us
         + r.skipped_missing_crdt_metadata
         + r.skipped_invalid_row_identity
         + r.skipped_no_sync_column
+        + r.skipped_dropped_column
         + r.skipped_reserved_column
         + r.skipped_delete_target_newer
         + r.skipped_policy

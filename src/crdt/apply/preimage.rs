@@ -45,8 +45,9 @@ pub fn column_sig_preimage(change: &ColumnChange) -> Vec<u8> {
 }
 
 /// Recursively sort JSON object keys so signatures do not depend on map
-/// insertion order or on the enabled `serde_json` features.
-fn canonicalize_json(value: &JsonValue) -> JsonValue {
+/// insertion order or on the enabled `serde_json` features. Negative zero
+/// becomes zero.
+pub(crate) fn canonicalize_json(value: &JsonValue) -> JsonValue {
     match value {
         JsonValue::Object(object) => {
             let mut keys: Vec<&String> = object.keys().collect();
@@ -59,6 +60,9 @@ fn canonicalize_json(value: &JsonValue) -> JsonValue {
         }
         JsonValue::Array(values) => {
             JsonValue::Array(values.iter().map(canonicalize_json).collect())
+        }
+        JsonValue::Number(number) if number.is_f64() && number.as_f64() == Some(0.0) => {
+            JsonValue::from(0.0)
         }
         scalar => scalar.clone(),
     }

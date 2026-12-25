@@ -1,10 +1,10 @@
 //! The SQL of the CRDT triggers [`super::setup_triggers_for_table`] installs.
 
-use super::DELETE_TRIGGER_TPL;
 use crate::crdt::columns::{
     COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, DELETED_ROWS_TABLE, HLC_FUNCTION_NAME,
     HLC_TIMESTAMP_COLUMN, SIGN_FUNCTION_NAME, UUID_FUNCTION_NAME,
 };
+use crate::crdt::migration_clock::{MIGRATED_HLC_FUNCTION, NEWEST_HLC_FUNCTION};
 use crate::db::core::BLOB_HEX_TAG;
 use crate::table_names::{TABLE_CRDT_CONFIGS, TABLE_CRDT_DIRTY_TABLES, TABLE_RESEND};
 
@@ -27,6 +27,7 @@ pub(super) fn generate_insert_trigger_sql(
     // Every stamped column gets its signature, or in a deferred transaction
     // none until the crate signs it before COMMIT: `json_patch` drops the
     // keys whose value is NULL.
+    let row_hlc = format!("NEW.\"{HLC_TIMESTAMP_COLUMN}\"");
     let sigs = if cols_to_track.is_empty() {
         "'{}'".to_string()
     } else {
@@ -35,7 +36,7 @@ pub(super) fn generate_insert_trigger_sql(
             .map(|col| {
                 format!(
                     "'{col}', {}",
-                    sign_call(table_name, col, primary_key_columns)
+                    sign_call(table_name, col, primary_key_columns, &row_hlc)
                 )
             })
             .collect();
@@ -93,12 +94,15 @@ pub(super) fn drop_trigger_sql(trigger_name: &str) -> String {
     format!("DROP TRIGGER IF EXISTS \"{trigger_name}\";")
 }
 
-/// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`.
+/// Generates the SQL for the AFTER UPDATE CRDT trigger for `table_name`; the
+/// one in place while a consumer migration writes, if `migrating` (see
+/// [`crate::crdt::migration_clock`]).
 pub(super) fn generate_update_trigger_sql(
     trigger_name: &str,
     table_name: &str,
     cols_to_track: &[String],
     primary_key_columns: &[String],
+    migrating: bool,
 ) -> String {
     let pk_where = if primary_key_columns.is_empty() {
         "rowid = NEW.rowid".to_string()
@@ -138,15 +142,52 @@ pub(super) fn generate_update_trigger_sql(
             "json_extract(NEW.\"{COLUMN_HLCS_COLUMN}\", '$.{col}') \
              IS NOT json_extract(OLD.\"{COLUMN_HLCS_COLUMN}\", '$.{col}')"
         );
-        let sign = sign_call(table_name, col, primary_key_columns);
+        let row_hlc = format!("NEW.\"{HLC_TIMESTAMP_COLUMN}\"");
+        // A consumer migration's result takes the clock right after the one
+        // of the value it replaces.
+        let (stamp, signed) = if migrating {
+            let stamp =
+                format!("{MIGRATED_HLC_FUNCTION}(json_extract({COLUMN_HLCS_COLUMN}, '$.{col}'))");
+            let signed = format!("CASE WHEN {changed} THEN {stamp} ELSE {row_hlc} END");
+            (stamp, signed)
+        } else {
+            (row_hlc.clone(), row_hlc)
+        };
+        let sign = sign_call(table_name, col, primary_key_columns, &signed);
         update_statements.push(format!(
             "UPDATE \"{table_name}\"
             SET {COLUMN_HLCS_COLUMN} = CASE WHEN {changed}
-                    THEN json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\")
+                    THEN json_set(COALESCE({COLUMN_HLCS_COLUMN}, '{{}}'), '$.{col}', {stamp})
                     ELSE {COLUMN_HLCS_COLUMN} END,
                 {COLUMN_SIGS_COLUMN} = json_patch(COALESCE({COLUMN_SIGS_COLUMN}, '{{}}'), json_object('{col}', {sign}))
             WHERE {pk_where} AND ({changed} OR {restamped});"
         ));
+    }
+    if migrating && !cols_to_track.is_empty() {
+        // The row's clock covers its newest column, and peers past the
+        // previous clocks get the migrated values as a resend.
+        let row_key = row_pks_json_sql(primary_key_columns, "NEW");
+        let changed = cols_to_track
+            .iter()
+            .map(|col| {
+                format!(
+                    "SELECT '{table_name}', {row_key}, '{col}', '' WHERE {}",
+                    value_changed(col)
+                )
+            })
+            .map(|select| {
+                format!(
+                    "INSERT INTO {TABLE_RESEND} (table_name, row_pks, column_name, delivered_at)
+            {select}
+            ON CONFLICT (table_name, row_pks, column_name) DO UPDATE SET delivered_at = '';"
+                )
+            });
+        update_statements.push(format!(
+            "UPDATE \"{table_name}\"
+            SET {HLC_TIMESTAMP_COLUMN} = {NEWEST_HLC_FUNCTION}({COLUMN_HLCS_COLUMN}, {HLC_TIMESTAMP_COLUMN})
+            WHERE {pk_where};"
+        ));
+        update_statements.extend(changed);
     }
     let all_updates = update_statements.join("\n            ");
 
@@ -228,16 +269,15 @@ fn value_changed(col: &str) -> String {
 }
 
 /// SQL for the `haex_sign_column` call that signs `col` of the row `NEW`:
-/// table, column, the row's HLC, the value, then each primary-key name and
-/// value. The function builds the canonical row key from them.
-fn sign_call(table_name: &str, col: &str, pks: &[String]) -> String {
+/// table, column, the HLC the expression `hlc` yields, the value, then each
+/// primary-key name and value. The function builds the canonical row key from
+/// them.
+fn sign_call(table_name: &str, col: &str, pks: &[String], hlc: &str) -> String {
     let pk_args: String = pks
         .iter()
         .map(|pk| format!(", '{pk}', NEW.\"{pk}\""))
         .collect();
-    format!(
-        "{SIGN_FUNCTION_NAME}('{table_name}', '{col}', NEW.\"{HLC_TIMESTAMP_COLUMN}\", NEW.\"{col}\"{pk_args})"
-    )
+    format!("{SIGN_FUNCTION_NAME}('{table_name}', '{col}', {hlc}, NEW.\"{col}\"{pk_args})")
 }
 
 /// SQL for the `row_pks` JSON of the row `row` (`OLD` or `NEW`) names: the
@@ -247,7 +287,8 @@ fn sign_call(table_name: &str, col: &str, pks: &[String]) -> String {
 /// so a BLOB key is spelled as the tagged object the scanner emits for it:
 /// `{"$blob_hex":"<lowercase hex>"}` (see
 /// `crate::db::core::value::BLOB_HEX_TAG`). The nested `json_object` keeps
-/// its JSON subtype through the CASE, so it embeds as an object.
+/// its JSON subtype through the CASE, so it embeds as an object. SQLite
+/// spells negative zero without its sign, as the canonical row key does.
 fn row_pks_json_sql(pks: &[String], row: &str) -> String {
     let pairs = pks
         .iter()
@@ -267,9 +308,11 @@ fn row_pks_json_sql(pks: &[String], row: &str) -> String {
 ///
 /// Besides logging the delete, it drops the row's resend entries: a deleted
 /// row has nothing to resend.
-pub(super) fn generate_delete_trigger_sql(table_name: &str, pks: &[String]) -> String {
-    let trigger_name = DELETE_TRIGGER_TPL.replace("{TABLE_NAME}", table_name);
-
+pub(super) fn generate_delete_trigger_sql(
+    trigger_name: &str,
+    table_name: &str,
+    pks: &[String],
+) -> String {
     let row_pks_json = row_pks_json_sql(pks, "OLD");
 
     format!(

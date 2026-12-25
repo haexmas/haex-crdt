@@ -45,6 +45,9 @@ pub struct ApplyReport {
     /// from `row_pks`). Unlike [`Self::skipped_no_sync_column`] this points
     /// at a badly broken peer or an attack, not at misconfiguration.
     pub skipped_reserved_column: usize,
+    /// Column this store dropped and has not added again: the sender still
+    /// has it, the value has no place here (spec 014).
+    pub skipped_dropped_column: usize,
     /// Delete-log entries whose target row is newer locally (resurrection
     /// check) and therefore NOT propagated into a DELETE.
     pub skipped_delete_target_newer: usize,
@@ -71,8 +74,9 @@ pub struct ApplyReport {
     /// Changes of held groups discarded because every row they write was
     /// deleted.
     pub discarded: usize,
-    /// Changes of groups refused because their hold scope is full: neither
-    /// applied nor held, sent again by a later pull.
+    /// Changes neither applied nor held that a later pull sends again:
+    /// those of groups refused because their hold scope is full, and cells
+    /// of an unknown signer left out beside a held group.
     pub refused: usize,
     /// Changes of groups refused because a change of the group has no valid
     /// signature. Progress passes them; nothing sends them again.
@@ -109,14 +113,15 @@ pub struct ApplyOutcome {
 impl ApplyOutcome {
     /// The indices of the changes the policy or the core refused. A change
     /// that only lost LWW (`Stale`, `SupersededInBatch`) is not among them:
-    /// the store has seen it and holds that state or a newer one.
+    /// the store has seen it and holds that state or a newer one. Neither is
+    /// a value for a dropped column, which the store is done with.
     pub(crate) fn refused_indices(&self) -> std::collections::HashSet<usize> {
         self.skipped
             .iter()
             .filter(|skipped| {
                 !matches!(
                     skipped.reason,
-                    SkipReason::Stale | SkipReason::SupersededInBatch
+                    SkipReason::Stale | SkipReason::SupersededInBatch | SkipReason::DroppedColumn
                 )
             })
             .map(|skipped| skipped.input_index)
@@ -150,6 +155,8 @@ pub enum SkipReason {
     ReservedColumn,
     /// The column carries a `_no_sync` name, which never ships.
     NoSyncColumn,
+    /// The store dropped the column and has not added it again.
+    DroppedColumn,
     /// Lost LWW against the value already persisted from a previous call.
     Stale,
     /// Lost LWW against a later change to the same column within this call.

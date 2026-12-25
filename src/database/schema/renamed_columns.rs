@@ -17,13 +17,16 @@
 use rusqlite::{OptionalExtension, Transaction};
 use sqlparser::ast::{AlterTableOperation, Statement};
 
-use super::{baseline_added_columns, crdt_table, main_table, renamed_to, trigger_gate};
+use super::delete_log::move_delete_log;
+use super::{
+    added_columns, baseline_added_columns, crdt_table, main_table, renamed_to, trigger_gate,
+};
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, SIGN_FUNCTION_NAME};
 use crate::crdt::trigger::{
     delete_trigger_of, drop_column_triggers, get_table_schema, has_misplaced_triggers,
-    is_safe_identifier, recreate_misplaced_column_triggers, setup_triggers_for_table,
-    CrdtSetupError,
+    is_safe_identifier, recreate_misplaced_column_triggers, retarget_triggers,
+    setup_triggers_for_table, CrdtSetupError,
 };
 use crate::db::core::parse_sql_statements;
 use crate::db::core::parsing::bare_words;
@@ -46,6 +49,7 @@ pub(crate) struct ColumnRename {
 /// table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ColumnChange {
+    Added { table: String, column: String },
     Renamed(ColumnRename),
     Dropped { table: String, column: String },
     TableRenamed { from: String, to: String },
@@ -156,6 +160,12 @@ pub(crate) fn column_changes_in(tx: &Transaction, sql: &str) -> Result<Vec<Colum
                     column,
                 }),
         );
+        changes.extend(added_columns(&alter.operations).into_iter().map(|column| {
+            ColumnChange::Added {
+                table: actual.clone(),
+                column,
+            }
+        }));
     }
     Ok(changes)
 }
@@ -192,7 +202,9 @@ pub(crate) fn run_column_changes(
     let mut stale = None;
     if let Some(table) = changes.iter().find_map(|change| match change {
         ColumnChange::Dropped { table, .. } => Some(table),
-        ColumnChange::Renamed(_) | ColumnChange::TableRenamed { .. } => None,
+        ColumnChange::Added { .. }
+        | ColumnChange::Renamed(_)
+        | ColumnChange::TableRenamed { .. } => None,
     }) {
         if drop_column_triggers(tx, table).map_err(DatabaseError::from)? {
             stale = delete_trigger_of(tx, table).map_err(DatabaseError::from)?;
@@ -206,11 +218,16 @@ pub(crate) fn run_column_changes(
                     stale = Some(trigger);
                 }
             }
-            ColumnChange::Dropped { table, column } => {
+            // Added: an earlier column of the name may have left records in a
+            // rebuild, which copies them unchanged.
+            ColumnChange::Added { table, column } | ColumnChange::Dropped { table, column } => {
                 drop_column_records(tx, table, std::slice::from_ref(column))?;
             }
             // The migration's end signs the table again as a whole.
-            ColumnChange::TableRenamed { .. } => {}
+            ColumnChange::TableRenamed { from, to } => {
+                move_delete_log(tx, from, to)?;
+                retarget_triggers(tx, to).map_err(DatabaseError::from)?;
+            }
         }
     }
     match stale {
@@ -280,7 +297,7 @@ pub(crate) fn drop_column_records(tx: &Transaction, table: &str, columns: &[Stri
 }
 
 /// Runs `f` with the triggers switched off, so that it stamps nothing.
-fn without_triggers(tx: &Transaction, f: impl FnOnce() -> Result<()>) -> Result<()> {
+pub(super) fn without_triggers(tx: &Transaction, f: impl FnOnce() -> Result<()>) -> Result<()> {
     let previous = trigger_gate(tx)?;
     toggle_triggers(tx, "0")?;
     let done = f();

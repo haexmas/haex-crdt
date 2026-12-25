@@ -20,7 +20,7 @@ use super::guard::{
     QueryRows, SqlGuard,
 };
 use super::read::query_rows;
-use super::schema::{self, SchemaChange};
+use super::schema::{self, SchemaChange, SchemaLog};
 use super::Database;
 use crate::crdt::cleanup::{foreign_key_check, foreign_key_violations};
 use crate::crdt::hlc::HlcService;
@@ -64,6 +64,8 @@ pub struct CrdtTransaction<'a> {
     /// The HLC every write of the transaction stamps, taken at the first
     /// rewritten write (spec 009, R2).
     transaction_hlc: Option<Timestamp>,
+    /// The schema changes, settled before the commit (spec 014).
+    schema_log: SchemaLog,
 }
 
 /// The SQL to run for one statement, the schema change it makes and
@@ -172,6 +174,9 @@ impl CrdtTransaction<'_> {
     ) -> Result<T> {
         self.ensure_open()?;
         let prepared = self.prepare(sql, params)?;
+        if prepared.schema.is_some() || prepared.drops_table {
+            self.schema_log.begin(&self.tx)?;
+        }
         if let Some(change) = &prepared.schema {
             schema::begin(&self.tx, change)?;
         }
@@ -248,6 +253,7 @@ impl CrdtTransaction<'_> {
                 )?;
             }
             schema::release(&self.tx)?;
+            self.schema_log.note(change);
             Ok(value)
         });
         if result.is_err() {
@@ -415,21 +421,22 @@ impl CrdtTransaction<'_> {
 impl Database {
     /// Runs `f` in one `IMMEDIATE` transaction on the CRDT write path and
     /// commits when it returns `Ok`. On `Err` or a panic the transaction
-    /// rolls back and nothing is written.
+    /// rolls back and nothing is written. A schema change is followed by a
+    /// retry of the held remote changes, see [`Self::last_retry`].
     pub fn write<R>(&self, f: impl FnOnce(&mut CrdtTransaction<'_>) -> Result<R>) -> Result<R> {
-        self.with_locked_conn(|conn| self.run_write(conn, None, GuardedWriteOptions::default(), f))
-    }
-
-    /// The write-size limit per transaction from
-    /// [`super::DatabaseConfig::max_transaction_bytes`].
-    pub fn max_transaction_bytes(&self) -> usize {
-        self.inner.max_transaction_bytes
-    }
-
-    /// The upper bound for one value or row, see
-    /// [`super::DatabaseConfig::max_value_bytes`].
-    pub fn max_value_bytes(&self) -> usize {
-        self.inner.max_value_bytes
+        self.with_locked_conn(|conn| {
+            let mut schema_changed = false;
+            let result = self.run_write(conn, None, GuardedWriteOptions::default(), |tx| {
+                let result = f(tx);
+                schema_changed = tx.schema_log.has_begun();
+                result
+            })?;
+            if schema_changed {
+                // The schema may now have what held changes wait for.
+                self.retry_after_schema_change(conn);
+            }
+            Ok(result)
+        })
     }
 
     /// The transaction behind [`Self::write`] and [`Self::write_guarded_with`]:
@@ -465,12 +472,14 @@ impl Database {
             aborted: None,
             reuse: ReuseTable::default(),
             transaction_hlc: None,
+            schema_log: SchemaLog::default(),
         };
         let value = f(&mut crdt_tx)?;
         crdt_tx.ensure_open()?;
         if let Some(before) = &orphans_before {
             foreign_key_check(&crdt_tx.tx, before)?;
         }
+        crdt_tx.schema_log.finish(&crdt_tx.tx, &self.inner.hlc)?;
         sign_pending(
             &crdt_tx.tx,
             &self.inner.context,
