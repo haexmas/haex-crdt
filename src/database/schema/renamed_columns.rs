@@ -327,13 +327,19 @@ fn stored_key(table: &str) -> String {
     )
 }
 
+/// The map left when its last entry goes. An empty map would say that every
+/// column carries the row's HLC, but the columns still there never arrived.
+/// No column can have an empty name.
+const NO_COLUMN_HLCS: &str = r#"{"":""}"#;
+
 fn drop_records(tx: &Transaction, table: &str, old: &str) -> Result<()> {
     let key = stored_key(table);
     let path = format!("'$.\"' || {key} || '\"'");
     tx.execute(
         &format!(
             "UPDATE \"{table}\" SET \
-             {COLUMN_HLCS_COLUMN} = json_remove({COLUMN_HLCS_COLUMN}, {path}), \
+             {COLUMN_HLCS_COLUMN} = COALESCE(\
+             NULLIF(json_remove({COLUMN_HLCS_COLUMN}, {path}), '{{}}'), '{NO_COLUMN_HLCS}'), \
              {COLUMN_SIGS_COLUMN} = json_remove({COLUMN_SIGS_COLUMN}, {path}) \
              WHERE {key} IS NOT NULL"
         ),

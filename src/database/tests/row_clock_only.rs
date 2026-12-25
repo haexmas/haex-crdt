@@ -130,3 +130,44 @@ fn an_edit_does_not_ship_a_column_a_partial_row_never_received() {
 
     assert_eq!(clock_of(&shipped(&db), "body"), None);
 }
+
+/// Losing its only clock does not turn a partial row into one whose columns
+/// all carry the row clock.
+#[test]
+fn a_partial_row_does_not_ship_the_rest_once_its_column_is_gone() {
+    for migration in [
+        "ALTER TABLE items DROP COLUMN title;",
+        "ALTER TABLE items RENAME COLUMN title TO title_no_sync;",
+    ] {
+        let sender = Database::open(Fixture::with_source(source(&[ITEMS])).config).unwrap();
+        sender
+            .write(|tx| {
+                tx.execute(
+                    "INSERT INTO items (id, title, body) VALUES ('r1', 't', 'b')",
+                    &[],
+                )
+            })
+            .unwrap();
+        let sent = sender
+            .scan_table_for_local_changes("items", None, ScanFilters::default())
+            .unwrap();
+        let (title, body): (Vec<_>, Vec<_>) =
+            sent.into_iter().partition(|c| c.column_name == "title");
+        let fx = Fixture::with_source(source(&[ITEMS]));
+        let db = Database::open(fx.config.clone()).unwrap();
+        db.apply_remote_changes(title).unwrap();
+        drop(db);
+
+        let db = Database::open(DatabaseConfig {
+            migration_source: source(&[ITEMS, ("0002_change", migration)]),
+            ..fx.config.clone()
+        })
+        .unwrap();
+
+        assert_eq!(shipped(&db), [], "{migration}");
+        // The rest still arrives, and ships with its own clock.
+        let clock = body[0].hlc_timestamp.clone();
+        db.apply_remote_changes(body).unwrap();
+        assert_eq!(shipped(&db), [("body".to_string(), clock)], "{migration}");
+    }
+}
