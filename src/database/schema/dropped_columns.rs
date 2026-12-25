@@ -279,10 +279,16 @@ pub(crate) fn retire_deletes(
     from: &str,
     to: &str,
 ) -> Result<()> {
-    match takers(previous, changes).get(&from.to_ascii_lowercase()) {
-        Some(table) if !table.eq_ignore_ascii_case(to) => remove_delete_log(tx, to),
-        _ => Ok(()),
+    let takers = takers(previous, changes);
+    let Some(table) = takers.get(&from.to_ascii_lowercase()) else {
+        return Ok(());
+    };
+    // The deletes under the name are those of the last table that had it.
+    let last = takers.get(&to.to_ascii_lowercase()).copied().unwrap_or(to);
+    if table.eq_ignore_ascii_case(last) {
+        return Ok(());
     }
+    remove_delete_log(tx, to)
 }
 
 /// The synced table that continues `table`: the one it was renamed to, or

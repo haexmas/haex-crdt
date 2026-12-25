@@ -241,7 +241,8 @@ write, one of them signed by an unknown key.
 - A synced table that takes the name of a dropped one is not a rebuild of it. The dropped table's
   recorded deletes go, so they cannot hit the new table's rows. A rebuild therefore belongs into one
   migration: if one creates the new table and a later one swaps the names, deletes that a peer has not
-  pulled by then are lost.
+  pulled by then are lost. A table the migration itself creates and gives the dropped one's name does
+  count as its rebuild, since nothing tells the two apart.
 - **Known limit**: a peer that has not run such a change yet still sends deletes of the dropped table
   under the shared name.
 - Drops made before this version are not known to the store. Values already held for them stay held.

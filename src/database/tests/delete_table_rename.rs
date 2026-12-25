@@ -389,6 +389,29 @@ fn a_table_that_takes_the_name_of_a_dropped_one_does_not_take_its_deletes() {
 }
 
 #[test]
+fn a_table_that_gets_its_name_back_does_not_take_the_deletes_of_the_one_between() {
+    const RETURN: (&str, &str) = (
+        "0002_return",
+        "ALTER TABLE items RENAME TO tmp;\n--> statement-breakpoint\n\
+         ALTER TABLE notes RENAME TO items;\n--> statement-breakpoint\n\
+         DROP TABLE items;\n--> statement-breakpoint\n\
+         ALTER TABLE tmp RENAME TO items;",
+    );
+    for route in ROUTES {
+        let (a, b) = pair();
+        a.store
+            .write("INSERT INTO items (id, title) VALUES ('b', 't')");
+        b.take(own_changes(&a.store.db, None));
+        a.store.write("DELETE FROM notes WHERE id = 'a'");
+        a.store.write("DELETE FROM items WHERE id = 'b'");
+        let (a, b) = (a.migrate(route, RETURN), b.migrate(route, RETURN));
+        b.take(own_changes(&a.store.db, None));
+        let left = b.store.text("SELECT group_concat(id) FROM items");
+        assert_eq!(left.as_deref(), Some("a"), "{route:?}");
+    }
+}
+
+#[test]
 fn a_queued_delete_goes_with_its_table_and_those_of_the_new_one_stay() {
     const RETIRE: (&str, &str) = (
         "0003_retire",
