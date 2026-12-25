@@ -224,7 +224,7 @@ write, one of them signed by an unknown key.
 
 ## Assumptions and scope
 
-- The change ships as part of 0.10.0 and may break compatibility. The only consumer upgrades all its
+- The change ships as part of 0.11.0 and may break compatibility. The only consumer upgrades all its
   devices together and is switched afterwards, tested on a copy of its data first.
 - **Known limit**: a device that has not run the drop yet can send an old value after the column was
   added again elsewhere. The value then lands in the new column until it is overwritten. Every
