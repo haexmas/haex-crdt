@@ -9,11 +9,12 @@
   kept. Every device computes the same clock for the same value, so equal results tie and nothing
   has to be exchanged. It also works while a store opens, when its device id is not known yet.
   A clock of the migrating device was rejected for both reasons.
-- **Trigger, not a later pass.** Only the trigger sees which cells changed. A row in the crate's
-  configuration marks a running migration; it is written and removed in the same transaction.
-- **Triggers before migrations.** The first open with a new version runs consumer migrations before
-  it renews triggers. The crate's own migration is pending exactly then, so triggers are renewed
-  right after it. A table the new rules refuse keeps its old triggers until the usual check.
+- **Trigger, not a later pass.** Only the trigger sees which cells changed. Its extra work
+  made every ordinary `UPDATE` about 70 % slower, so the ordinary trigger stays as it was. A migration's first writing statement installs triggers with that work on all synced
+  tables, and its end puts the ordinary ones back, in the same transaction. A row in the crate's
+  configuration tells triggers created meanwhile which kind to be.
+- **No new trigger version.** The first open with a new version runs consumer migrations before it
+  renews triggers; the migration installs its own, whatever an earlier version left.
 - **Delivery stamps.** Entries queued while no clock is available carry an empty stamp and get one
   before the transaction commits, or on open as soon as the clock exists. An interrupted open leaves
   them for the next one.

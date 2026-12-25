@@ -12,7 +12,7 @@ one spelling where values become JSON.
 ## Technical context and structure
 
 Rust 2021 library, rusqlite, SQLCipher, sqlparser, serde_json, uhlc. No new dependency and no change
-of the wire format. One crate migration adds a table; the trigger version rises.
+of the wire format. One crate migration adds a table.
 
 ## Constitution check
 

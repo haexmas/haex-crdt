@@ -7,5 +7,5 @@ again or its table is gone.
 `haex_crdt_resend_no_sync.delivered_at` may be empty inside a transaction, or after an interrupted
 open: queued, stamp still to be assigned.
 
-`haex_crdt_configs_no_sync` holds two new keys: `consumer_migration` while one runs, never
+`haex_crdt_configs_no_sync` holds two new keys: `consumer_migration` while one writes, never
 committed, and `negative_zero_signatures`, set to `complete` once the upgrade pass is through.
