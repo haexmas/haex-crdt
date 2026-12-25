@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0](https://github.com/haexmas/haex-crdt/compare/v0.10.0...v0.11.0) - 2026-12-25
+
+### Added
+
+- [**breaking**] keep synced values through schema changes and resends
+
+### Fixed
+
+- *(db)* wait for SQLCipher when another connection initializes it
+- *(db)* initialize SQLCipher before databases are opened at once
+- *(crdt)* remove the deletes of a table that held a name in between
+- *(crdt)* remove the deletes of a dropped table whose name is taken
+- *(crdt)* keep deletes of a dropped table off the one that takes its name
+- *(crdt)* follow more table rebuilds and check renames before commit
+- *(hlc)* reserve migration ticks after a large clock setback
+- *(crdt)* keep held values of a column a rebuild adds and copies
+- *(crdt)* close gaps in schema changes, resends and held groups
+- *(sign)* renew only signatures that were valid with a negative zero
+
+### Other
+
+- file the schema change notes under the 0.11 upgrade ([#143](https://github.com/haexmas/haex-crdt/pull/143))
+- *(spaex)* update atoms to 748284c
+- move the notes on schema changes to the 0.11 upgrade
+- Merge pull request #139 from haexmas/014-column-lifecycle
+- Merge pull request #140 from haexmas/chore/update-atoms-8a707d3
+- *(spaex)* update atoms to 8a707d3
+- *(specs)* record the outcome of the column lifecycle work
+- *(specs)* plan column lifecycle and resend semantics
+- *(specs)* specify column lifecycle and resend semantics
+
 ## [0.10.0](https://github.com/haexmas/haex-crdt/compare/v0.9.1...v0.10.0) - 2026-12-25
 
 ### Fixed
