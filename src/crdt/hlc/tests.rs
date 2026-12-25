@@ -3,6 +3,8 @@
 //! Split out of `hlc.rs` to keep both files under the repo's 500-LoC cap.
 //! Every `uhlc::HLC` a test needs comes from [`super::build_hlc`], so a test
 //! can never pin a drift tolerance other than [`super::MAX_REMOTE_HLC_DRIFT`].
+//! The one exception needs a wall clock it can set back, and names the same
+//! tolerance.
 
 use super::*;
 use rusqlite::Connection;
@@ -367,4 +369,27 @@ fn a_drawn_timestamp_leaves_room_for_migrations_when_the_wall_clock_lags() {
     let reopened = HlcService::try_initialize(&conn, device).unwrap();
     let next = reopened.new_timestamp().unwrap();
     assert!(time(&next) - time(&persisted) >= RESERVED_TICKS);
+}
+
+#[test]
+fn a_drawn_timestamp_leaves_room_after_the_wall_clock_was_set_back_beyond_the_tolerance() {
+    thread_local! {
+        static SET_BACK: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+    }
+    fn wall_clock() -> NTP64 {
+        system_time_clock() - NTP64::from(SET_BACK.get())
+    }
+    let hlc = HLCBuilder::new()
+        .with_max_delta(MAX_REMOTE_HLC_DRIFT)
+        .with_clock(wall_clock)
+        .build();
+    let time = |ts: Timestamp| ts.get_time().as_u64();
+
+    let before = time(draw(&hlc));
+    SET_BACK.set(MAX_REMOTE_HLC_DRIFT + MARGIN);
+    let first = time(draw(&hlc));
+    let second = time(draw(&hlc));
+
+    assert!(first - before >= RESERVED_TICKS);
+    assert!(second - first >= RESERVED_TICKS);
 }

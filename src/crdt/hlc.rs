@@ -79,12 +79,19 @@ fn draw(hlc: &HLC) -> Timestamp {
     timestamp
 }
 
-/// Moves `hlc` past the ticks reserved after `timestamp`. That fails only for
-/// a wall clock set back further than [`MAX_REMOTE_HLC_DRIFT`] while the store
-/// is open; the timestamps then still ascend, one tick apart.
+/// Moves `hlc` past the ticks reserved after `timestamp`, which it has issued
+/// or observed. `uhlc` refuses to do that in one step when the wall clock was
+/// set back further than [`MAX_REMOTE_HLC_DRIFT`] while the store is open.
+/// Every timestamp drawn then moves the HLC by one tick, so the reserved ones
+/// are used up.
 fn reserve_after(hlc: &HLC, timestamp: &Timestamp) {
     let end = timestamp.get_time().as_u64().saturating_add(RESERVED_TICKS);
-    let _ = hlc.update_with_timestamp(&Timestamp::new(NTP64(end), *timestamp.get_id()));
+    let end = Timestamp::new(NTP64(end), *timestamp.get_id());
+    if hlc.update_with_timestamp(&end).is_err() {
+        for _ in 0..RESERVED_TICKS {
+            hlc.new_timestamp();
+        }
+    }
 }
 
 /// How far `hlc` lies beyond local now, or `None` if it does not lie beyond
