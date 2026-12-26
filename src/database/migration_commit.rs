@@ -14,9 +14,9 @@ use super::{schema, sign_upgrade, DatabaseInner};
 use crate::crdt::resend;
 use crate::crdt::sign::commit::sign_pending;
 use crate::crdt::trigger::{
-    check_synced_table, has_misplaced_triggers, has_no_crdt_triggers, renew_triggers,
+    check_synced_table, has_no_crdt_triggers, renew_triggers, tables_with_misplaced_triggers,
 };
-use crate::database::schema::{settle_schema_change, ColumnChange, SyncedColumns};
+use crate::database::schema::{settle_schema_change, ColumnChange, ColumnReader, SyncedColumns};
 use crate::db::connection_context::ConnectionContext;
 use crate::db::error::DatabaseError;
 use crate::db::migrations::{run_migrations_with, MigrationHooks, MigrationReport};
@@ -38,14 +38,15 @@ pub(super) fn run_on_open(
     context: &ConnectionContext,
 ) -> Result<MigrationReport> {
     let _unsigned = context.leave_unsigned();
-    let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
+    let columns = RefCell::new(ColumnReader::default());
+    let previous_schema = RefCell::new(columns.borrow_mut().read(conn)?);
     run_migrations_with(
         conn,
         source,
         &MigrationHooks {
             changed: &|_| {},
             before_commit: &|tx, changes, last| {
-                let current_schema = schema::synced_table_columns(tx)?;
+                let current_schema = columns.borrow_mut().read(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
                 let mut changed = HashSet::new();
@@ -69,7 +70,8 @@ pub(super) fn run_on_open(
 /// which ends with the first commit, and in their triggers after that.
 pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result<MigrationReport> {
     let _signing = inner.context.defer_signing();
-    let previous_schema = RefCell::new(schema::synced_table_columns(conn)?);
+    let columns = RefCell::new(ColumnReader::default());
+    let previous_schema = RefCell::new(columns.borrow_mut().read(conn)?);
     run_migrations_with(
         conn,
         inner.migration_source.as_ref(),
@@ -86,7 +88,7 @@ pub(super) fn run_signed(inner: &DatabaseInner, conn: &mut Connection) -> Result
                 ColumnChange::TableRenamed { .. } => {}
             },
             before_commit: &|tx, changes, _| {
-                let current_schema = schema::synced_table_columns(tx)?;
+                let current_schema = columns.borrow_mut().read(tx)?;
                 let previous = previous_schema.borrow().clone();
                 settle_schema_change(tx, &previous, &current_schema, changes)?;
                 resend::assign_deliveries(tx, &inner.hlc)?;
@@ -148,9 +150,10 @@ fn baseline_new_columns<'a>(
 ) -> Result<HashSet<&'a str>> {
     let (moved, freed) = moved_and_freed(changes);
     let earlier_names = earlier_names(changes);
+    let misplaced = tables_with_misplaced_triggers(tx).map_err(DatabaseError::from)?;
     let mut renamed_tables = HashSet::new();
     for (table, columns) in current {
-        if has_misplaced_triggers(tx, table).map_err(DatabaseError::from)? {
+        if misplaced.contains(table) {
             renamed_tables.insert(table.as_str());
         }
         if earlier_names.contains_key(&table.to_ascii_lowercase()) {

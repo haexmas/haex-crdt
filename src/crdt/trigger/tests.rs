@@ -8,6 +8,7 @@
 mod blob_pk;
 mod firing;
 mod key_rules;
+mod misplaced;
 mod no_sync;
 mod null_column_hlcs;
 mod unique_rules;
