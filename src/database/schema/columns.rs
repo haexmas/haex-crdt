@@ -6,7 +6,7 @@ use rusqlite::Connection;
 
 use super::SyncedColumns;
 use crate::crdt::columns::HLC_TIMESTAMP_COLUMN;
-use crate::crdt::trigger::get_table_schema;
+use crate::crdt::trigger::is_safe_identifier;
 use crate::db::core::execute::is_crdt_meta_column;
 use crate::db::error::DatabaseError;
 use crate::error::Result;
@@ -60,22 +60,33 @@ fn definitions(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
         .collect()
 }
 
+/// Read from `main`, as the definition is: a temporary table of the same name
+/// would otherwise answer, and its columns stay known after it is gone.
 fn shipped_columns(conn: &Connection, table: &str) -> Result<Option<Vec<String>>> {
-    // Asked first: a table that is not synced may have any name, also one
-    // `get_table_schema` refuses.
-    let synced = conn
-        .prepare_cached("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")
-        .and_then(|mut statement| statement.exists([table, HLC_TIMESTAMP_COLUMN]))
+    let columns = conn
+        .prepare_cached("SELECT name FROM pragma_table_info(?1, 'main') ORDER BY cid")
+        .and_then(|mut statement| {
+            statement
+                .query_map([table], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })
         .map_err(DatabaseError::from)?;
-    if !synced {
+    if !columns.iter().any(|name| name == HLC_TIMESTAMP_COLUMN) {
         return Ok(None);
     }
+    // The triggers of a synced table could not use such a name.
+    if !is_safe_identifier(table) {
+        return Err(
+            DatabaseError::from(rusqlite::Error::InvalidParameterName(format!(
+                "Invalid or unsafe table name provided: {table}"
+            )))
+            .into(),
+        );
+    }
     Ok(Some(
-        get_table_schema(conn, table)
-            .map_err(DatabaseError::from)?
+        columns
             .into_iter()
-            .filter(|column| !is_crdt_meta_column(&column.name))
-            .map(|column| column.name)
+            .filter(|name| !is_crdt_meta_column(name))
             .collect(),
     ))
 }

@@ -43,3 +43,50 @@ fn a_kept_reader_sees_every_schema_change() {
         [("pages".to_string(), columns)]
     );
 }
+
+/// A temporary table hides the synced one of its name from an unqualified
+/// query; the synced table's definition does not change when it goes.
+#[test]
+fn a_temporary_table_of_the_same_name_does_not_answer_for_the_synced_one() {
+    let conn = Connection::open_in_memory().expect("open");
+    let mut reader = ColumnReader::default();
+    let expected = |columns: &[&str]| {
+        let columns = columns.iter().map(|name| name.to_string()).collect();
+        [("notes".to_string(), columns)].into()
+    };
+    conn.execute_batch(&format!(
+        "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT, {CRDT_COLUMNS});
+         CREATE TEMP TABLE notes (id TEXT);"
+    ))
+    .expect("both tables");
+    assert_eq!(
+        reader.read(&conn).expect("hidden"),
+        expected(&["id", "body"])
+    );
+
+    conn.execute_batch("ALTER TABLE main.notes ADD COLUMN extra TEXT")
+        .expect("add");
+    assert_eq!(
+        reader.read(&conn).expect("hidden, changed"),
+        expected(&["id", "body", "extra"])
+    );
+
+    conn.execute_batch("DROP TABLE temp.notes").expect("drop");
+    assert_eq!(
+        reader.read(&conn).expect("no longer hidden"),
+        expected(&["id", "body", "extra"])
+    );
+}
+
+#[test]
+fn a_synced_table_with_an_unsafe_name_is_refused() {
+    let conn = Connection::open_in_memory().expect("open");
+    conn.execute_batch(&format!(
+        "CREATE TABLE \"a b\" (id TEXT PRIMARY KEY NOT NULL, {CRDT_COLUMNS})"
+    ))
+    .expect("create");
+
+    let error = synced_table_columns(&conn).expect_err("unsafe name");
+
+    assert!(error.to_string().contains("a b"), "{error}");
+}
