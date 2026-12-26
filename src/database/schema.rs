@@ -26,7 +26,7 @@
 //! stamped anew and concurrent changes from other devices keep winning or
 //! losing exactly as before.
 
-use rusqlite::{Connection, OptionalExtension, Transaction};
+use rusqlite::{OptionalExtension, Transaction};
 use sqlparser::ast::{
     AlterTableOperation, Expr, Ident, ObjectName, RenameTableNameKind, SelectItem, SetExpr,
     Statement, TableFactor, TableObject,
@@ -34,7 +34,7 @@ use sqlparser::ast::{
 
 use crate::crdt::apply::toggle_triggers;
 use crate::crdt::columns::{COLUMN_HLCS_COLUMN, COLUMN_SIGS_COLUMN, HLC_TIMESTAMP_COLUMN};
-use crate::crdt::trigger::{drop_triggers_for_table, get_table_schema, setup_triggers_for_table};
+use crate::crdt::trigger::{drop_triggers_for_table, setup_triggers_for_table};
 use crate::db::core::execute::is_crdt_meta_column;
 use crate::db::error::DatabaseError;
 use crate::db::init::CONFIG_KEY_TRIGGERS_ENABLED;
@@ -42,11 +42,13 @@ use crate::error::Result;
 use crate::table_names::TABLE_CRDT_CONFIGS;
 
 mod baseline;
+mod columns;
 mod delete_log;
 mod dropped_columns;
 mod renamed_columns;
 
 pub(crate) use baseline::baseline_added_columns;
+pub(crate) use columns::{synced_table_columns, ColumnReader};
 pub(crate) use dropped_columns::{retire_deletes, settle_schema_change, SchemaLog, SyncedColumns};
 pub(crate) use renamed_columns::{
     column_changes_in, drop_column_records, move_renamed_columns, restore_triggers,
@@ -55,21 +57,6 @@ pub(crate) use renamed_columns::{
 
 const SAVEPOINT: &str = "haex_crdt_schema_change";
 pub(crate) const NO_SYNC_SUFFIX: &str = "_no_sync";
-
-/// Shipped columns of every table that currently carries CRDT metadata.
-pub(crate) fn synced_table_columns(conn: &Connection) -> Result<SyncedColumns> {
-    let mut tables = SyncedColumns::new();
-    for table in crate::db::init::discover_crdt_tables(conn)? {
-        let columns = get_table_schema(conn, &table)
-            .map_err(DatabaseError::from)?
-            .into_iter()
-            .filter(|column| !is_crdt_meta_column(&column.name))
-            .map(|column| column.name)
-            .collect();
-        tables.insert(table, columns);
-    }
-    Ok(tables)
-}
 
 /// A statement that changes the schema of a synced table.
 #[derive(Debug)]

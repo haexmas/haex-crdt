@@ -39,7 +39,7 @@ use crate::crdt::transformer::CrdtTransformer;
 use crate::crdt::trigger::{check_primary_key, get_table_schema};
 use crate::database::schema::{
     column_changes_in, restore_triggers, retire_deletes, run_column_changes, synced_table_columns,
-    ColumnChange,
+    ColumnChange, SyncedColumns,
 };
 use crate::db::core::parsing::bare_words;
 use crate::db::core::DRIZZLE_STATEMENT_BREAKPOINT;
@@ -350,7 +350,13 @@ fn execute_statements(
     } else {
         None
     };
-    let previous = synced_table_columns(tx)?;
+    // Only a table rename asks for it, and reading every table's columns in
+    // each migration makes opening a new store slow.
+    let previous = if content.to_ascii_uppercase().contains("RENAME") {
+        synced_table_columns(tx)?
+    } else {
+        SyncedColumns::new()
+    };
     let mut changes = Vec::new();
     // Delete triggers of the tables whose other triggers wait.
     let mut waiting: Vec<String> = Vec::new();

@@ -1,6 +1,8 @@
 //! Triggers a table carries under another table's name, because a rename took
 //! them along. Part of [`super`].
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, Transaction};
 
 use super::{
@@ -164,9 +166,30 @@ pub(crate) fn has_misplaced_triggers(
     Ok(!misplaced_triggers(conn, table_name)?.is_empty())
 }
 
+/// Every table [`has_misplaced_triggers`] holds for, read at once: a question
+/// per table after each migration makes opening a new store slow.
+pub(crate) fn tables_with_misplaced_triggers(
+    conn: &Connection,
+) -> rusqlite::Result<HashSet<String>> {
+    let triggers = conn
+        .prepare("SELECT tbl_name, name FROM sqlite_master WHERE type = 'trigger'")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    Ok(triggers
+        .into_iter()
+        .filter(|(table, name)| is_crdt_trigger(name) && !own_triggers(table).contains(name))
+        .map(|(table, _)| table)
+        .collect())
+}
+
+/// The names of the triggers made for `table_name`.
+fn own_triggers(table_name: &str) -> [String; 3] {
+    [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
+        .map(|template| template.replace("{TABLE_NAME}", table_name))
+}
+
 fn misplaced_triggers(conn: &Connection, table_name: &str) -> rusqlite::Result<Vec<String>> {
-    let own = [INSERT_TRIGGER_TPL, UPDATE_TRIGGER_TPL, DELETE_TRIGGER_TPL]
-        .map(|template| template.replace("{TABLE_NAME}", table_name));
+    let own = own_triggers(table_name);
     conn.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1")?
         .query_map([table_name], |row| row.get::<_, String>(0))?
         .filter(|name| {
