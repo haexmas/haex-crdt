@@ -34,11 +34,13 @@ $ARGUMENTS
 
 2. **Check every "Extended" entry against `tasks.md`.** There must be a task
    that extends the artifact and covers each caller the entry names, ordered
-   before every task that depends on the extension.
+   before every task that depends on the extension. Where `plan.md` has a
+   `## UI Building Blocks` section, its "Extended" entries count here too.
 
 3. **Check for second versions.** No task may write a second implementation of
    an artifact listed as "Reused as it is" or "Extended". Every "New" one is
-   created in the file its entry names.
+   created in the file its entry names. The entries of `## UI Building Blocks`
+   count here too.
 
 4. **Repair `tasks.md`** where a check fails, in its own format, and list what
    changed. Right after `/speckit-tasks` any task may be rewritten. Later the list
@@ -47,7 +49,8 @@ $ARGUMENTS
    tasks with unused IDs. Stop for the operator instead when adding tasks cannot
    repair the list, for example because an existing task writes a second version,
    or when the failure shows that the decision itself is wrong. With their consent
-   existing tasks may be rewritten too.
+   existing tasks may be rewritten too; say that an issue already exported for such
+   a task keeps its old text until someone updates it.
 
 5. **Mark a list that is not ready.** Whenever a step above stops, first write
    this line directly below the title of `tasks.md`, in place of an earlier one, so that no later session

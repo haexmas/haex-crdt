@@ -153,7 +153,11 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
     file = require(raw, "file", str, where)
     problem_key = require(raw, "key", str, where)
     anchor = normalize(require(raw, "anchor", str, where))
-    if not anchor or len(anchor) > MAX_ANCHOR_LINES:
+    removed = raw.get("removed_code", False)
+    if not isinstance(removed, bool):
+        raise LedgerError(f"{where}: `removed_code` must be true or false")
+    # Old lines around a deletion have to be found nowhere else, however long that takes.
+    if not anchor or len(anchor) > MAX_ANCHOR_LINES and not removed:
         raise LedgerError(
             f"{where}: `anchor` must be 1 to {MAX_ANCHOR_LINES} non-blank source lines"
         )
@@ -172,9 +176,6 @@ def parse_finding(raw: Any, index: int) -> dict[str, Any]:
             f"{where}: `start_line` and `end_line` must be lines, end not before start"
         )
     path = _repo_file(file)  # refuses a path that leaves the repository
-    removed = raw.get("removed_code", False)
-    if not isinstance(removed, bool):
-        raise LedgerError(f"{where}: `removed_code` must be true or false")
     if path is not None:
         try:
             _git("ls-files", "--error-unmatch", "--", file)

@@ -82,14 +82,18 @@ def _end_of_literal(data: bytes, found: re.Match[bytes]) -> int | None:
     return len(data) if close < 0 else close + 1 + len(found.group(1))
 
 
-def mask_comments_and_literals(data: bytes) -> bytes:
-    """``data`` with comments and literals blanked; length and line breaks stay."""
+def mask_comments_and_literals(data: bytes, *, literals: bool = True) -> bytes:
+    """``data`` with comments and, unless ``literals`` is off, literals blanked; length and
+    line breaks stay."""
     masked = bytearray(data)
     index = 0
     while (found := _OPENING.search(data, index)) is not None:
         end = _end_of_literal(data, found)
         if end is None:
             index = found.end()
+            continue
+        if not literals and found.group() not in (b"//", b"/*"):
+            index = end
             continue
         for offset in range(found.start(), end):
             if masked[offset] not in b"\r\n":
@@ -100,7 +104,7 @@ def mask_comments_and_literals(data: bytes) -> bytes:
 
 def _is_test_only(predicate: bytes, source: bytes) -> bool:
     """Whether a ``cfg`` predicate builds an item only for tests, or for tests and a feature
-    that exists for them. ``source`` is the predicate before its literals were blanked.
+    that exists for them. ``source`` is the predicate with its literals but without its comments.
 
     That is ``test``, ``all(...)`` with ``test`` as one of its own arguments, and ``any(...)``
     of ``test`` and test features only. ``any(target_os = "linux", test)`` and
@@ -137,8 +141,9 @@ def _is_test_only(predicate: bytes, source: bytes) -> bool:
 def rust_inline_tests(data: bytes) -> re.Match[bytes] | None:
     """First test-only item in the code of a Rust file, ``None`` if there is none."""
     masked = mask_comments_and_literals(data)
+    uncommented = mask_comments_and_literals(data, literals=False)
     for cfg in re.finditer(_CFG, masked):
-        if _is_test_only(cfg["predicate"], data[slice(*cfg.span("predicate"))]):
+        if _is_test_only(cfg["predicate"], uncommented[slice(*cfg.span("predicate"))]):
             item = _INLINE_TEST.match(masked, cfg.start())
             if item:
                 return item
