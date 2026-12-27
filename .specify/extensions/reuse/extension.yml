@@ -3,7 +3,7 @@ schema_version: "1.0"
 extension:
   id: reuse
   name: "Reuse Before Planning"
-  version: "0.2.2"
+  version: "0.3.0"
   description: "Makes every plan name the existing code it reuses, extends or adds"
   author: haexmas
   repository: https://github.com/haexmas/atoms
@@ -29,3 +29,11 @@ hooks:
     command: speckit.reuse.tasks
     optional: false
     description: "Check that the tasks carry out the Reuse section"
+  before_implement:
+    command: speckit.reuse.tasks
+    optional: false
+    description: "Check the tasks against the Reuse section before implementing them"
+  before_taskstoissues:
+    command: speckit.reuse.tasks
+    optional: false
+    description: "Check the tasks against the Reuse section before exporting them"
