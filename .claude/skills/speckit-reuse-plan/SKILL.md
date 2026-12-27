@@ -50,7 +50,8 @@ $ARGUMENTS
      extend it or draw the shared part out of it. Do not write a second one
      beside it that differs slightly.
    - **New**: what it is, the candidates that were looked at and why none of
-     them can be extended, and the file it will live in.
+     them can be extended, and the file it will live in. When the feature is
+     already partly implemented, the code its own tasks wrote belongs here.
 
 4. **Place what is new.** Name the file for every "New" and every "Extended"
    entry. When that file already holds more than one responsibility, or is
@@ -67,7 +68,9 @@ $ARGUMENTS
 6. **Hand over to the plan.** Output the three lists under the heading
    `## Reuse`. The plan written next MUST contain this section unchanged, and
    its tasks MUST make every "Extended" change, with its callers, before the
-   code that depends on it.
+   code that depends on it. When the feature already has a `plan.md` and this
+   command was run by itself, write the section into that file, in place of an
+   existing one.
 
    When the feature needs no code that could exist already (a configuration
    value, a text change), output `## Reuse` with the single line
