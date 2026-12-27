@@ -87,16 +87,20 @@ def _auto_comment(message: str) -> str:
     Git had a reason to pick: it takes the first one that starts no line of the message, so
     every earlier one has to start a line. Empty otherwise.
     """
+    lines = message.rstrip().splitlines()
+    starts = {line[:1] for line in lines}
+
+    def pickable(prefix: str) -> bool:
+        return starts.issuperset(_AUTO_PREFIXES[: _AUTO_PREFIXES.index(prefix)])
+
     scissors = re.search(rf"(?m)^([{_AUTO_PREFIXES}]){re.escape(_SCISSORS)}[ \t]*$", message)
     if scissors:
-        return scissors[1]
-    lines = message.rstrip().splitlines()
+        return scissors[1] if pickable(scissors[1]) else ""
     last = re.match(rf"([{_AUTO_PREFIXES}])(?:[ \t]|$)", lines[-1]) if lines else None
     if not last:
         return ""
     prefix = last[1]
-    starts = {line[:1] for line in lines}
-    if not starts.issuperset(_AUTO_PREFIXES[: _AUTO_PREFIXES.index(prefix)]):
+    if not pickable(prefix):
         return ""
     block = []
     for line in reversed(lines):
@@ -202,7 +206,8 @@ def message_findings(
             and bool(below)
             and re.search(r"(?m)^(?:diff --git |Submodule \S+ )", below[0]) is not None
         )
-        if cleanup == "scissors" or verbose_diff:
+        # An unknown prefix proves no scissors line: keep what stands below it in view.
+        if cleanup == "scissors" and comment or verbose_diff:
             scissors_message = above
     attributed = scissors_message
     if not stored and cleanup == "strip" and comment:
